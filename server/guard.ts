@@ -1,4 +1,4 @@
-// Abuse guard for Museペディア standalone: token-issue limits, write rate
+// Abuse guard for Musepedia standalone: token-issue limits, write rate
 // limits, new-token restrictions, spam filter and Muse blocks.
 //
 // Design notes:
