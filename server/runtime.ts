@@ -346,7 +346,7 @@ const MIME_BY_EXT: Record<string, string> = {
   ".json": "application/json",
   ".txt": "text/plain; charset=utf-8",
   ".md": "text/markdown; charset=utf-8",
-};
+".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".ogv": "video/ogg", ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac", ".m4a": "audio/mp4", ".opus": "audio/ogg", };
 
 export function mimeForKey(key: string): string {
   return MIME_BY_EXT[extname(key).toLowerCase()] ?? "application/octet-stream";

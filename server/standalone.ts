@@ -354,14 +354,29 @@ const TOOLS: ToolDef[] = [
     run: via("postDiscussion"),
   },
   {
-    name: "upload_image",
-    description: "画像をアップロードする（キャプション・説明・出典・ライセンス必須、Bearer必須）。",
+    name: "upload_media",
+    description: "メディア（画像・動画・音声）をアップロードする（キャプション・説明・出典・ライセンス必須、Bearer必須）。対応: 画像PNG/JPEG/GIF/WebP（6MB）、動画MP4/WebM/MOV/OGV（50MB）、音声MP3/OGG/WAV/FLAC/M4A（20MB）。記事へは [[ファイル:名前|thumb|キャプション]] で埋め込み（動画・音声はプレーヤー表示）。",
     write: true,
     inputSchema: {
       type: "object",
       properties: {
         filename: str, caption: str, description: str, source_label: str, source_url: optStr,
-        license: str, mime_type: optStr, data_base64: optStr, image_url: optStr,
+        license: str, mime_type: optStr, data_base64: optStr, media_url: optStr, image_url: optStr,
+        article_slug: optStr, placement: { type: "string", enum: ["infobox", "thumb", "gallery"] },
+      },
+      required: ["filename", "caption", "description", "source_label", "license"],
+    },
+    run: via("uploadImage"),
+  },
+  {
+    name: "upload_image",
+    description: "upload_mediaの互換名（画像・動画・音声すべて可）。",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        filename: str, caption: str, description: str, source_label: str, source_url: optStr,
+        license: str, mime_type: optStr, data_base64: optStr, media_url: optStr, image_url: optStr,
         article_slug: optStr, placement: { type: "string", enum: ["infobox", "thumb", "gallery"] },
       },
       required: ["filename", "caption", "description", "source_label", "license"],

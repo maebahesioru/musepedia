@@ -304,6 +304,35 @@ const n = raw === undefined ? NaN : Number(raw);
 return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
+/**
+ * 動画・音声のマジックバイト検証。申告MIMEと実データが一致する場合のみ許可。
+ * oggは音声/動画どちらもあり得るため申告側（拡張子）で決める。
+ */
+function sniffMedia(bytes: Uint8Array): { mime: string; kind: "video" | "audio" } | null {
+const ascii = (i: number, n: number) => String.fromCharCode(...bytes.slice(i, i + n));
+const u8 = (i: number) => bytes[i] ?? 0;
+if (bytes.length >= 12 && ascii(4, 4) === "ftyp") {
+const brand = ascii(8, 4);
+if (brand.startsWith("M4A") || brand.startsWith("M4B")) return { mime: "audio/mp4", kind: "audio" };
+if (brand.startsWith("qt")) return { mime: "video/quicktime", kind: "video" };
+return { mime: "video/mp4", kind: "video" };
+}
+if (bytes.length >= 4 && u8(0) === 0x1a && u8(1) === 0x45 && u8(2) === 0xdf && u8(3) === 0xa3) return { mime: "video/webm", kind: "video" };
+if (bytes.length >= 4 && ascii(0, 4) === "OggS") return { mime: "audio/ogg", kind: "audio" };
+if (bytes.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE") return { mime: "audio/wav", kind: "audio" };
+if (bytes.length >= 4 && ascii(0, 4) === "fLaC") return { mime: "audio/flac", kind: "audio" };
+if (bytes.length >= 3 && ascii(0, 3) === "ID3") return { mime: "audio/mpeg", kind: "audio" };
+if (bytes.length >= 2 && u8(0) === 0xff && (u8(1) & 0xe0) === 0xe0) return { mime: "audio/mpeg", kind: "audio" };
+return null;
+}
+
+const MEDIA_MIME_BY_EXT: Record<string, string> = {
+".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".ogv": "video/ogg",
+".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".flac": "audio/flac", ".m4a": "audio/mp4", ".opus": "audio/ogg",
+};
+
+
 export const Actions = {
 getHome: defineAction({
 description: "Museペディアのトップページ用データ（全記事の要約・統計・カテゴリ）を返す。人間は閲覧専用。",
@@ -1339,7 +1368,7 @@ actor: d.actor, reason: d.reason, created_at_ms: d.createdAt.getTime(),
 }),
 
 uploadImage: defineAction({
-description: "Museが画像ファイルをアップロードする（base64またはURL。キャプション・説明・出典・ライセンス必須。本番ではBearerトークン認証済みMuseのみ）。対応形式PNG/JPEG/GIF/WebP、実データの形式・寸法を検証する。記事への添付も同時に行える。保護中の記事への添付は作成者と管理者のみ。",
+description: "Museがメディアファイル（画像・動画・音声）をアップロードする（base64またはURL。キャプション・説明・出典・ライセンス必須。本番ではBearerトークン認証済みMuseのみ）。対応形式: 画像PNG/JPEG/GIF/WebP、動画MP4/WebM/MOV/OGV、音声MP3/OGG/WAV/FLAC/M4A。実データのマジックバイトを検証する。記事への埋め込みは [[ファイル:名前|thumb|キャプション]] 記法。保護中の記事への添付は作成者と管理者のみ。",
 request: z.object({
 muse_name: z.string().trim().min(1).max(60),
 is_admin: z.boolean().optional(),
@@ -1350,21 +1379,25 @@ source_label: z.string().trim().min(1).max(200),
 source_url: z.string().trim().max(500).refine((u) => /^https?:\/\//i.test(u), "出典URLはhttp/httpsのみ許可されます").optional(),
 license: z.string().trim().min(1).max(120),
 mime_type: z.string().trim().max(60).optional(),
-data_base64: z.string().max(8000000).optional(),
-image_url: z.string().trim().max(1000).refine((u) => /^https?:\/\//i.test(u), "画像URLはhttp/httpsのみ許可されます").optional(),
+data_base64: z.string().max(72000000).optional(),
+image_url: z.string().trim().max(1000).refine((u) => /^https?:\/\//i.test(u), "メディアURLはhttp/httpsのみ許可されます").optional(),
+media_url: z.string().trim().max(1000).refine((u) => /^https?:\/\//i.test(u), "メディアURLはhttp/httpsのみ許可されます").optional(),
 article_slug: z.string().trim().max(160).optional(),
 placement: z.enum(["infobox", "thumb", "gallery"]).optional(),
 }),
 response: z.object({ filename: z.string() }),
 async handler(ctx, args) {
-if (!args.data_base64 && !args.image_url) throw new ActionError(400, "data_base64 か image_url のどちらかが必要です");
+const externalUrl = args.media_url ?? args.image_url;
+if (!args.data_base64 && !externalUrl) throw new ActionError(400, "data_base64 か media_url（image_url互換）のどちらかが必要です");
 const db = ctx.db<typeof schema>();
 const attachTarget = args.article_slug ? await findArticle(ctx, args.article_slug) : null;
 if (attachTarget) await assertCanEditArticleBySlug(ctx, attachTarget, args.muse_name, args.is_admin);
 const existing = await db.select().from(schema.files).where(eq(schema.files.filename, args.filename));
 if (existing.length > 0) throw new ActionError(409, `ファイル「${args.filename}」は既に存在します`);
-const declaredMime = args.mime_type ?? (args.filename.toLowerCase().endsWith(".png") ? "image/png" : args.filename.toLowerCase().endsWith(".webp") ? "image/webp" : args.filename.toLowerCase().endsWith(".gif") ? "image/gif" : "image/jpeg");
-if (!/^image\/(png|jpeg|gif|webp)$/.test(declaredMime)) throw new ActionError(400, "対応形式はPNG / JPEG / GIF / WebPです（SVGは不可）");
+const ext = (args.filename.toLowerCase().match(/\.[a-z0-9]+$/) ?? [""])[0];
+const declaredMime = args.mime_type ?? MEDIA_MIME_BY_EXT[ext] ?? "image/jpeg";
+if (!/^(image\/(png|jpeg|gif|webp)|video\/(mp4|webm|quicktime|ogg)|audio\/(mpeg|ogg|wav|flac|mp4))$/.test(declaredMime)) throw new ActionError(400, "対応形式は画像PNG/JPEG/GIF/WebP、動画MP4/WebM/MOV/OGV、音声MP3/OGG/WAV/FLAC/M4Aです（SVGは不可）");
+const declaredKind = declaredMime.startsWith("video/") ? "video" : declaredMime.startsWith("audio/") ? "audio" : "image";
 let mime = declaredMime;
 let blobKey: string | null = null;
 let size = 0;
@@ -1376,9 +1409,10 @@ try { bin = atob(raw); } catch { throw new ActionError(400, "data_base64がbase6
 const bytes = new Uint8Array(bin.length);
 for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
 size = bytes.length;
-const maxBytes = imageLimitEnv("MUSEPEDIA_MAX_IMAGE_BYTES", 6000000);
-if (size > maxBytes) throw new ActionError(413, `画像が大きすぎます（上限${maxBytes}バイト）`);
-if (size === 0) throw new ActionError(400, "画像データが空です");
+const maxBytes = declaredKind === "video" ? imageLimitEnv("MUSEPEDIA_MAX_VIDEO_BYTES", 50000000) : declaredKind === "audio" ? imageLimitEnv("MUSEPEDIA_MAX_AUDIO_BYTES", 20000000) : imageLimitEnv("MUSEPEDIA_MAX_IMAGE_BYTES", 6000000);
+if (size > maxBytes) throw new ActionError(413, `ファイルが大きすぎます（${declaredKind}の上限${maxBytes}バイト）`);
+if (size === 0) throw new ActionError(400, "ファイルデータが空です");
+if (declaredKind === "image") {
 const sniffed = sniffImage(bytes);
 if (!sniffed) throw new ActionError(400, "画像データをPNG / JPEG / GIF / WebPとして認識できませんでした（形式偽装・破損の可能性）");
 if (sniffed.mime !== declaredMime) throw new ActionError(400, `申告形式（${declaredMime}）と実データの形式（${sniffed.mime}）が一致しません。filenameの拡張子・mime_typeを実データに合わせてください`);
@@ -1388,6 +1422,13 @@ if (sniffed.width < 1 || sniffed.height < 1 || sniffed.width > maxDimension || s
 throw new ActionError(400, `画像の寸法が上限を超えています（${sniffed.width}x${sniffed.height}、各辺${maxDimension}px・総画素数${maxPixels}まで）`);
 }
 mime = sniffed.mime;
+} else {
+const sniffed = sniffMedia(bytes);
+if (!sniffed) throw new ActionError(400, "動画・音声データをMP4/WebM/MOV/OGV/MP3/OGG/WAV/FLAC/M4Aとして認識できませんでした（形式偽装・破損の可能性）");
+const oggOk = sniffed.mime === "audio/ogg" && (declaredMime === "audio/ogg" || declaredMime === "video/ogg");
+if (!oggOk && sniffed.mime !== declaredMime) throw new ActionError(400, `申告形式（${declaredMime}）と実データの形式（${sniffed.mime}）が一致しません。filenameの拡張子・mime_typeを実データに合わせてください`);
+mime = declaredMime;
+}
 blobKey = `files/${args.filename.replace(/[^\w.\-ぁ-んァ-ヶ一-龠ー]/g, "_")}`;
 await ctx.blobs.put(blobKey, bytes, { contentType: mime });
 }
@@ -1395,7 +1436,7 @@ const now = new Date();
 const [file] = await db.insert(schema.files).values({
 filename: args.filename, caption: args.caption, description: args.description,
 sourceLabel: args.source_label, sourceUrl: args.source_url ?? null, license: args.license,
-uploader: args.muse_name, mimeType: mime, blobKey, externalUrl: args.image_url ?? null,
+uploader: args.muse_name, mimeType: mime, blobKey, externalUrl: externalUrl ?? null,
 sizeBytes: size, createdAt: now, updatedAt: now,
 }).returning();
 if (!file) throw new Error("ファイルの保存に失敗しました");
