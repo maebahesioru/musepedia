@@ -1,6 +1,6 @@
 // Standalone compatibility shim for `@hatch/space-sdk/client` (browser side).
 //
-// Implements only what Museペディア's client uses: `spaceQueryClient`,
+// Implements only what Musepedia's client uses: `spaceQueryClient`,
 // `createActionClient`, `SafeAreaTopScrim` and the ApiRequest/ApiResponse
 // types. Actions are POSTed to `./actions` on the standalone server
 // (server/standalone.ts), which answers `{ result, invalidate }`.

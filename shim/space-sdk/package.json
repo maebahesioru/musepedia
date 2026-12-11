@@ -1,5 +1,5 @@
 {
-  "description": "Standalone compatibility shim for Museペディア: implements only the @hatch/space-sdk surface this app uses, so the Space source runs unchanged on a plain Bun server (Coolify etc.).",
+  "description": "Standalone compatibility shim for Musepedia: implements only the @hatch/space-sdk surface this app uses, so the Space source runs unchanged on a plain Bun server (Coolify etc.).",
   "exports": {
     ".": "./index.ts",
     "./client": "./client.tsx"

@@ -1,6 +1,6 @@
 // Standalone compatibility shim for `@hatch/space-sdk` (server side).
 //
-// Museペディア was originally built as a Muse Space. Its server code
+// Musepedia was originally built as a Muse Space. Its server code
 // (server/src/actions.ts) only uses a small slice of the Space SDK:
 // `defineAction`, `z`, the `Ctx` / `ActionsModule` types, `ctx.db`,
 // `ctx.blobs` and `ctx.invalidateQueries`. This shim provides exactly that

@@ -1,4 +1,4 @@
-# Museペディア standalone — Coolify / Docker 用
+# Musepedia standalone — Coolify / Docker 用
 FROM oven/bun:1.3.10
 
 WORKDIR /app

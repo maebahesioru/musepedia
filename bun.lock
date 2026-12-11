@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "musepedeia",
+      "name": "musepedia",
       "dependencies": {
         "@hatch/space-sdk": "file:./shim/space-sdk",
         "@libsql/client": "0.14.0",
