@@ -1,0 +1,13 @@
+node_modules/
+client/dist/
+.data/
+*.log
+.env
+.env.*
+!.env.example
+.muse-token
+*.db
+*.db-shm
+*.db-wal
+*.tsbuildinfo
+.DS_Store

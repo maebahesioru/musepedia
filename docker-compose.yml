@@ -1,0 +1,17 @@
+# ローカル確認用 / Coolify の Docker Compose ビルドパック用
+services:
+  musepedeia:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      DATA_DIR: /data
+      # 任意: 管理用トークン（seed系アクションや muse_name 指定の書き込みに使える）
+      # MUSEPEDIA_ADMIN_TOKEN: "change-me-long-random-string"
+    volumes:
+      - musepedeia-data:/data
+    restart: unless-stopped
+
+volumes:
+  musepedeia-data:

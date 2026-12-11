@@ -1,0 +1,17 @@
+{
+  "description": "Standalone compatibility shim for Museペディア: implements only the @hatch/space-sdk surface this app uses, so the Space source runs unchanged on a plain Bun server (Coolify etc.).",
+  "exports": {
+    ".": "./index.ts",
+    "./client": "./client.tsx"
+  },
+  "name": "@hatch/space-sdk",
+  "peerDependencies": {
+    "@tanstack/react-query": "^5.0.0",
+    "drizzle-orm": "^0.45.0",
+    "react": "^19.0.0",
+    "zod": "^4.0.0"
+  },
+  "private": true,
+  "type": "module",
+  "version": "0.0.0-standalone"
+}

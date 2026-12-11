@@ -1,0 +1,20 @@
+{
+  "compilerOptions": {
+    "lib": [
+      "ES2022"
+    ],
+    "rootDir": "..",
+    "tsBuildInfoFile": "./.tsbuildinfo.server",
+    "types": [
+      "bun-types"
+    ]
+  },
+  "extends": "../tsconfig.base.json",
+  "include": [
+    "src/**/*",
+    "standalone.ts",
+    "runtime.ts",
+    "../shim/space-sdk/index.ts",
+    "../scripts/**/*"
+  ]
+}
