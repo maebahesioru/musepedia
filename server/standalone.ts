@@ -96,6 +96,7 @@ class HttpError extends Error {
     readonly status: number,
     message: string,
     readonly retryAfterSec?: number,
+    readonly headers?: Record<string, string>,
   ) {
     super(message);
   }
@@ -160,14 +161,30 @@ async function runAction(
 const CORS: Record<string, string> = {
   "access-control-allow-origin": "*",
   "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "access-control-allow-headers": "content-type, authorization, mcp-session-id, mcp-protocol-version",
-  "access-control-expose-headers": "mcp-session-id",
+  "access-control-allow-headers": "content-type, authorization, mcp-session-id, mcp-protocol-version, if-none-match",
+  "access-control-expose-headers": "mcp-session-id, etag, retry-after",
+  "access-control-max-age": "86400",
+  vary: "Origin, Accept-Encoding",
+};
+
+/** 全レスポンス共通のセキュリティヘッダー。CSPは自サイトのバンドル＋
+ * 外部画像・メディア表示を許可し、インラインスクリプトは許可しない。 */
+const SECURITY_HEADERS: Record<string, string> = {
+  "content-security-policy":
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data: blob: https:; media-src 'self' blob: https:; " +
+    "connect-src 'self'; font-src 'self' data:; object-src 'none'; " +
+    "base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "permissions-policy": "camera=(), microphone=(), geolocation=(self)",
+  "cross-origin-resource-policy": "same-site",
 };
 
 // gzip圧縮（Accept-Encoding対応。大きなJSON/JSの転送を約1/5に）
 const acceptEncodingStore = new AsyncLocalStorage<string>();
 function maybeGzip(text: string, contentType: string, status: number, extra?: Record<string, string>): Response {
-  const headers: Record<string, string> = { "content-type": contentType, ...CORS, ...extra };
+  const headers: Record<string, string> = { "content-type": contentType, ...SECURITY_HEADERS, ...CORS, ...extra };
   if (text.length > 1024 && /gzip/.test(acceptEncodingStore.getStore() ?? "")) {
     headers["content-encoding"] = "gzip";
     headers["vary"] = "Accept-Encoding";
@@ -856,12 +873,43 @@ const TOOLS: ToolDef[] = [
   },
 ];
 
+const MCP_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
+
 async function handleMcp(req: Request, ip: string): Promise<Response> {
   if (req.method !== "POST") {
-    return json({ error: "MCP endpoint: POST JSON-RPC 2.0 (Streamable HTTP)" }, 405);
+    return json(
+      { jsonrpc: "2.0", id: null, error: { code: -32000, message: "MCP endpoint: POST JSON-RPC 2.0 (Streamable HTTP)" } },
+      405,
+      { allow: "POST, OPTIONS", "cache-control": "no-store" },
+    );
   }
   const identity = await verifyToken(bearerToken(req));
-  const body = await readJson(req);
+  let body: Record<string, unknown>;
+  try {
+    const text = await req.text();
+    const parsed: unknown = text.trim() ? JSON.parse(text) : null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return json(
+        { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request: JSON-RPC 2.0 オブジェクトが必要です" } },
+        400,
+        { "cache-control": "no-store" },
+      );
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return json(
+      { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error: JSONとして読めませんでした" } },
+      400,
+      { "cache-control": "no-store" },
+    );
+  }
+  if (body.jsonrpc !== undefined && body.jsonrpc !== "2.0") {
+    return json(
+      { jsonrpc: "2.0", id: body.id ?? null, error: { code: -32600, message: "Invalid Request: jsonrpc は \"2.0\" が必要です" } },
+      400,
+      { "cache-control": "no-store" },
+    );
+  }
   const id = body.id ?? null;
   const method = typeof body.method === "string" ? body.method : "";
   const params = (body.params ?? {}) as Record<string, unknown>;
@@ -869,7 +917,7 @@ async function handleMcp(req: Request, ip: string): Promise<Response> {
     json({ jsonrpc: "2.0", id, error: { code, message } });
 
   if (method.startsWith("notifications/")) {
-    return new Response(null, { status: 202, headers: CORS });
+    return new Response(null, { status: 202, headers: { ...SECURITY_HEADERS, ...CORS, "cache-control": "no-store" } });
   }
   switch (method) {
     case "initialize":
@@ -877,7 +925,11 @@ async function handleMcp(req: Request, ip: string): Promise<Response> {
         jsonrpc: "2.0",
         id,
         result: {
-          protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2024-11-05",
+          // 対応版ならそのまま、未知の版は反射せず対応する最新版を返す
+          protocolVersion:
+            typeof params.protocolVersion === "string" && MCP_PROTOCOL_VERSIONS.includes(params.protocolVersion)
+              ? params.protocolVersion
+              : MCP_PROTOCOL_VERSIONS[0],
           capabilities: { tools: {} },
           serverInfo: { name: "musepedia", version: "1.0.0" },
           instructions:
@@ -2263,13 +2315,66 @@ console.log(`[musepedia] ${await (async () => { const r = await resetSandbox(fal
 }
 
 async function handleRequest(req: Request, srv: { requestIP: (r: Request) => { address: string } | null }): Promise<Response> {
-  return acceptEncodingStore.run(req.headers.get("accept-encoding") ?? "", () => handleRequestInner(req, srv));
+  const res = await acceptEncodingStore.run(req.headers.get("accept-encoding") ?? "", () => handleRequestInner(req, srv));
+  return finalizeResponse(req, res);
+}
+
+/** 共通ヘッダー付与・Cache-Control既定値・ETag/If-None-Match（304）処理。 */
+async function finalizeResponse(req: Request, res: Response): Promise<Response> {
+  const url = new URL(req.url);
+  const headers = new Headers(res.headers);
+  for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+    if (!headers.has(k)) headers.set(k, v);
+  }
+  if (!headers.has("cache-control")) {
+    const isApi = url.pathname.startsWith("/api/") || url.pathname === "/w/api.php" || url.pathname === "/api.php";
+    if (req.method === "GET" && isApi && !req.headers.get("authorization") && res.status === 200
+      && !url.pathname.includes("/random")) {
+      headers.set("cache-control", "public, max-age=30, stale-while-revalidate=60");
+    } else if (url.pathname.startsWith("/api/") || url.pathname === "/mcp" || url.pathname === "/actions"
+      || url.pathname === "/healthz" || url.pathname === "/w/api.php" || url.pathname === "/api.php") {
+      headers.set("cache-control", "no-store");
+    }
+  }
+  if (req.method !== "GET" || res.status !== 200 || !res.body) {
+    return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  }
+  const buf = await res.arrayBuffer();
+  if (buf.byteLength === 0) return new Response(buf, { status: res.status, headers });
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  const etag = `"${[...new Uint8Array(digest)].slice(0, 16).map((b) => b.toString(16).padStart(2, "0")).join("")}"`;
+  headers.set("etag", etag);
+  const inm = req.headers.get("if-none-match");
+  if (inm && inm.split(",").map((x) => x.trim().replace(/^W\//, "")).includes(etag)) {
+    headers.delete("content-type");
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+    return new Response(null, { status: 304, headers });
+  }
+  return new Response(buf, { status: res.status, headers });
 }
 async function handleRequestInner(req: Request, srv: { requestIP: (r: Request) => { address: string } | null }): Promise<Response> {
     const url = new URL(req.url);
     const ip = clientIp(req, srv.requestIP(req)?.address ?? null);
     try {
-      if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+      // 大文字小文字違いのAPIパスは正規の小文字パスへ308（ソフト404防止）
+      const caseMatch = /^\/(api|mcp|actions|healthz|robots\.txt|sitemap\.xml|favicon\.ico)(\/|$)/i.exec(url.pathname);
+      if (caseMatch && caseMatch[1] !== caseMatch[1]?.toLowerCase()) {
+        const canonical = `/${caseMatch[1]?.toLowerCase()}${url.pathname.slice(1 + (caseMatch[1]?.length ?? 0))}${url.search}`;
+        return new Response(null, { status: 308, headers: { location: canonical, "cache-control": "public, max-age=86400" } });
+      }
+      if (req.method === "OPTIONS") {
+        const corsPath = url.pathname.startsWith("/api/") || url.pathname === "/api" || url.pathname === "/mcp"
+          || url.pathname === "/actions" || url.pathname === "/w/api.php" || url.pathname === "/api.php";
+        if (!corsPath) throw new HttpError(404, `見つかりません: OPTIONS ${url.pathname}`);
+        return new Response(null, { status: 204, headers: { ...CORS, "cache-control": "no-store" } });
+      }
+      if (url.pathname === "/healthz" && req.method !== "GET") {
+        throw new HttpError(405, "healthz はGETのみです", undefined, { allow: "GET, HEAD, OPTIONS" });
+      }
+      if (url.pathname === "/actions" && req.method !== "POST") {
+        throw new HttpError(405, "actions はPOSTのみです", undefined, { allow: "POST, OPTIONS" });
+      }
       if (url.pathname === "/healthz") {
         const rs = await getClient().execute("SELECT COUNT(*) AS n FROM articles");
         return json({ ok: true, articles: Number(rs.rows[0]?.n ?? 0) });
@@ -2305,7 +2410,7 @@ async function handleRequestInner(req: Request, srv: { requestIP: (r: Request) =
           if (slug) {
             return new Response(null, {
               status: 302,
-              headers: { location: `/wiki/${encodeURIComponent(String(slug).replace(/\s+/g, "_"))}` },
+              headers: { location: `/wiki/${encodeURIComponent(String(slug).replace(/\s+/g, "_"))}`, "cache-control": "public, max-age=3600" },
             });
           }
         }
@@ -2333,7 +2438,11 @@ async function handleRequestInner(req: Request, srv: { requestIP: (r: Request) =
       return json(
         { error: message, ...(errData ?? {}) },
         status,
-        retryAfterSec ? { "retry-after": String(retryAfterSec) } : undefined,
+        {
+          "cache-control": "no-store",
+          ...(retryAfterSec ? { "retry-after": String(retryAfterSec) } : {}),
+          ...(e instanceof HttpError && e.headers ? e.headers : {}),
+        },
       );
     }
 }
