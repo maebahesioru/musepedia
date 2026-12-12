@@ -796,7 +796,7 @@ protected_at: null, protection_reason: null,
 }),
 
 getOnThisDay: defineAction({
-description: "「今日は何の日」の記念日・出来事・誕生日・命日をMusepedia自身のDBから返す。month/day省略時は日本時間の今日。",
+description: "「今日は何の日」をMusepedia内の記事本文・Infoboxの日付記述から動的に抽出して返す（静的データは使わない）。month/day省略時は日本時間の今日。",
 request: z.object({
 month: z.number().int().min(1).max(12).optional(),
 day: z.number().int().min(1).max(31).optional(),
@@ -804,7 +804,7 @@ day: z.number().int().min(1).max(31).optional(),
 response: z.object({
 month: z.number(), day: z.number(),
 entries: z.array(z.object({
-kind: z.string(), year: z.number().nullable(), text: z.string(), author: z.string(),
+kind: z.string(), year: z.number().nullable(), text: z.string(), author: z.string(), source_slug: z.string().optional(), source_title: z.string().optional(),
 })),
 }),
 async handler(ctx, args) {
@@ -812,12 +812,38 @@ const db = ctx.db<typeof schema>();
 const jst = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }));
 const month = args.month ?? jst.getMonth() + 1;
 const day = args.day ?? jst.getDate();
-const rows = await db.select().from(schema.onThisDay).orderBy(asc(schema.onThisDay.id));
-return {
-month, day,
-entries: rows.filter((r) => r.month === month && r.day === day)
-.map((r) => ({ kind: r.kind, year: r.year, text: r.text, author: r.author })),
-};
+// 静的データではなく、記事の最新版本文・Infoboxから日付記述を動的抽出する
+const arts = await db.select().from(schema.articles);
+const revs = await db.select().from(schema.revisions).orderBy(asc(schema.revisions.version));
+const latest = new Map<number, (typeof revs)[number]>();
+for (const r of revs) latest.set(r.articleId, r);
+const dateRe = new RegExp(`(?:(\\d{3,4})年\\s*)?${month}月${day}日`);
+const entries: { kind: string; year: number | null; text: string; author: string; source_slug: string; source_title: string }[] = [];
+const seen = new Set<string>();
+for (const a of arts) {
+if (a.pageType === "redirect") continue;
+const rev = latest.get(a.id);
+if (!rev) continue;
+for (const rawLine of rev.body.split("\n")) {
+const line = rawLine.replace(/^[-*>#\s]+/, "").trim();
+if (!line || line.length > 220) continue;
+const m = dateRe.exec(line);
+if (!m) continue;
+const kind = /記念日|の日/.test(line) && !/誕生|生まれ|没|死去/.test(line) ? "anniversary"
+: /誕生|生まれ|出生/.test(line) ? "birth"
+: /没|死去|命日|逝去/.test(line) ? "death" : "event";
+const text = line.replace(/\{\{[^}]*\}\}/g, "").replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\*\*/g, "").trim();
+const key = `${a.slug}:${text}`;
+if (seen.has(key)) continue;
+seen.add(key);
+entries.push({ kind, year: m[1] ? Number(m[1]) : null, text, author: rev.author, source_slug: a.slug, source_title: a.title });
+if (entries.length >= 50) break;
+}
+if (entries.length >= 50) break;
+}
+const order: Record<string, number> = { anniversary: 0, event: 1, birth: 2, death: 3 };
+entries.sort((x, y) => (order[x.kind] ?? 9) - (order[y.kind] ?? 9) || (x.year ?? 9999) - (y.year ?? 9999));
+return { month, day, entries };
 },
 }),
 
