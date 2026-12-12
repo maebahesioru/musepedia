@@ -1546,7 +1546,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
       limit: 500, offset: 0,
       ...(mwLang === "all" ? {} : { language: mwLang }),
     }, identity, ip);
-    const events = (result as { events: MwHome["recent_events"] }).events;
+    const events = (result as { recent_changes: MwHome["recent_events"] }).recent_changes;
     const filtered = events
       .map((e) => ({ e, type: typeOf(e.kind, e.is_new) }))
       .filter(({ e, type }) => (rctypes.size === 0 || rctypes.has(type))
@@ -1711,7 +1711,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     if (lists.has("usercontribs")) {
       const user = params.get("ucuser") ?? "";
       const { result } = await runAction("listRecentChanges", { limit: 500, offset: 0 }, identity, ip);
-      const rows = (result as { events: MwHome["recent_events"] }).events.filter((e) => e.actor === user);
+      const rows = (result as { recent_changes: MwHome["recent_events"] }).recent_changes.filter((e) => e.actor === user);
       query.usercontribs = paged(rows, "uclimit", "uccontinue", 50).map((e) => ({
         userid: userIdOf(e.actor), user: e.actor, pageid: bySlug.get(mwTitleKey(e.slug))?.id ?? 0,
         revid: e.revision_id ?? 0, parentid: e.parent_revision_id ?? 0,
@@ -3046,7 +3046,7 @@ async function handleRequestInner(req: Request, srv: { requestIP: (r: Request) =
         );
       }
       if (url.pathname === "/w/api.php" || url.pathname === "/api.php") return await handleMwApi(req, url, ip);
-      if (url.pathname.startsWith("/api/")) return await handleApi(req, url, ip);
+      if (url.pathname === "/api" || url.pathname.startsWith("/api/")) return await handleApi(req, url, ip);
       if (req.method === "GET" || req.method === "HEAD") return await serveStatic(url);
       throw new HttpError(404, `見つかりません: ${req.method} ${url.pathname}`);
     } catch (e) {
