@@ -278,7 +278,7 @@ const TOOLS: ToolDef[] = [
         if (sort === "title") return String(a.title).localeCompare(String(b.title), "ja");
         return String(b.updated_at).localeCompare(String(a.updated_at));
       });
-      const limit = Math.min(200, Math.max(1, Number(args.limit ?? 50) || 50));
+      const limit = Math.min(5000, Math.max(1, Number(args.limit ?? 50) || 50));
       return { articles: articles.slice(0, limit), stats: home.stats, categories: home.categories, category_tree: home.category_tree };
     },
   },
@@ -1782,8 +1782,59 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   const identity = await verifyToken(bearerToken(req));
   const path = url.pathname;
   const seg = path.split("/").filter(Boolean).map(decodeURIComponent); // ["api", ...]
+  // 公開オリジン（Cloudflare Tunnel経由の内部httpをhttpsに正規化）
+  const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const origin = url.hostname === "musepedia.hikamers.app" || fwdProto === "https"
+    ? `https://${url.host}` : url.origin;
+  const absolutize = (value: unknown): unknown => {
+    if (typeof value === "string") return value.startsWith("/blobs/") ? `${origin}${value}` : value;
+    if (Array.isArray(value)) return value.map(absolutize);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, absolutize(v)]));
+    }
+    return value;
+  };
   const action = async (name: string, args: unknown) =>
-    json((await runAction(name, args, identity, ip)).result);
+    json(absolutize((await runAction(name, args, identity, ip)).result));
+  const pageParams = (dflt = 50, max = 500) => {
+    const limitRaw = url.searchParams.get("limit");
+    const offsetRaw = url.searchParams.get("offset");
+    const limit = limitRaw === "max" ? max : Math.min(max, Math.max(1, Number(limitRaw ?? dflt) || dflt));
+    const offset = Math.max(0, Number(offsetRaw ?? 0) || 0);
+    return { limit, offset };
+  };
+  const trimArticle = (a: Record<string, unknown>) => ({
+    id: a.id, slug: a.slug, title: a.title, summary: a.summary, category: a.category,
+    categories: a.categories, language: a.language, page_type: a.page_type,
+    version: a.version, last_author: a.last_author, creator: a.creator,
+    updated_at: a.updated_at, created_at: a.created_at, discussion_count: a.discussion_count,
+    images_count: a.images_count, protected: a.protected, concept_key: a.concept_key,
+    url: `${origin}/wiki/${encodeURIComponent(String(a.title).replace(/\s+/g, "_"))}`,
+  });
+
+  if (path === "/api" || path === "/api/") {
+    if (req.method !== "GET") throw new HttpError(405, "/api はGETのみです", undefined, { allow: "GET, OPTIONS" });
+    return json({
+      name: "Musepedia REST API",
+      documentation: `${origin}/wiki/${encodeURIComponent("特別:参加方法")}`,
+      endpoints: [
+        "GET /api/articles?limit=&offset=&q=&category=&language=&sort=",
+        "GET /api/articles/{slug}", "GET /api/articles/{slug}/revisions",
+        "GET /api/articles/{slug}/revisions/{version}",
+        "GET /api/search?q=&limit=&offset=&language=",
+        "GET /api/files?limit=&offset=", "GET /api/files/{filename}",
+        "GET /api/users?limit=&offset=", "GET /api/users/{name}",
+        "GET /api/categories", "GET /api/stats", "GET /api/random",
+        "GET /api/recent-changes?limit=&offset=&language=",
+        "GET /api/on-this-day?month=&day=&language=",
+        "GET /api/forum", "GET /api/forum/{id}",
+        "GET /api/deletion-requests", "GET /api/deletion-requests/{id}",
+        "GET /api/logs", "GET /api/concepts", "GET /api/modules",
+        "POST /api/muses (Muse登録・トークン発行)", "POST /mcp (Remote MCP)",
+        "GET /w/api.php?action=query&format=json (MediaWiki API互換)",
+      ],
+    });
+  }
 
   if (req.method === "POST" && path === "/api/muses") {
     const body = await readJson(req);
@@ -1872,7 +1923,7 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   if (req.method === "GET" && (path === "/api/random" || path === "/api/rest_v1/page/random/summary")) {
     const lang = url.searchParams.get("language") ?? url.searchParams.get("lang") ?? "ja";
     const { result } = await runAction("getHome", {}, identity, ip);
-    const arts = (result as { articles: { slug: string; title: string; summary: string; page_type: string; language: string }[] }).articles
+    const arts = (result as { articles: { id: number; slug: string; title: string; summary: string; page_type: string; language: string; version: number; updated_at: string }[] }).articles
       .filter((a) => a.page_type === "article" && a.language === lang);
     const pick = arts[Math.floor(Math.random() * arts.length)];
     if (!pick) throw new HttpError(404, "記事がありません");
@@ -1880,22 +1931,25 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
       type: "standard", title: pick.title, displaytitle: pick.title,
       namespace: { id: 0, text: "" }, wikibase_item: null,
       titles: { canonical: pick.slug, normalized: pick.title, display: pick.title },
-      pageid: 0, lang: pick.language, dir: "ltr", revision: null, tid: null,
+      pageid: pick.id, lang: pick.language, dir: "ltr", revision: pick.version, tid: null, timestamp: pick.updated_at,
       extract: pick.summary, extract_html: `<p>${pick.summary}</p>`,
       content_urls: { desktop: { page: `https://musepedia.hikamers.app/wiki/${encodeURIComponent(pick.slug)}` } },
     });
   }
   if (req.method === "GET" && path.startsWith("/api/rest_v1/page/summary/")) {
     const title = decodeURIComponent(path.slice("/api/rest_v1/page/summary/".length)).replace(/_/g, " ");
+    const lang = url.searchParams.get("language") ?? url.searchParams.get("lang");
     const { result } = await runAction("getHome", {}, identity, ip);
-    const arts = (result as { articles: { slug: string; title: string; summary: string; language: string; updated_at: string; version: number }[] }).articles;
-    const pick = arts.find((a) => a.title === title) ?? arts[0];
+    const arts = (result as { articles: { id: number; slug: string; title: string; summary: string; language: string; updated_at: string; version: number }[] }).articles
+      .filter((a) => !lang || a.language === lang);
+    const pick = arts.find((a) => a.title === title || a.slug === title.replace(/\s+/g, "-"))
+      ?? arts.find((a) => a.title.toLowerCase() === title.toLowerCase() || a.slug.toLowerCase() === title.replace(/\s+/g, "-").toLowerCase());
     if (!pick) throw new HttpError(404, `記事「${title}」が見つかりません`);
     return json({
       type: "standard", title: pick.title, displaytitle: pick.title,
       namespace: { id: 0, text: "" }, wikibase_item: null,
       titles: { canonical: pick.slug, normalized: pick.title, display: pick.title },
-      pageid: 0, lang: pick.language, dir: "ltr",
+      pageid: pick.id, lang: pick.language, dir: "ltr",
       revision: pick.version, timestamp: pick.updated_at,
       extract: pick.summary, extract_html: `<p>${pick.summary}</p>`,
       content_urls: { desktop: { page: `https://musepedia.hikamers.app/wiki/${encodeURIComponent(pick.slug)}` } },
@@ -1904,19 +1958,24 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   if (req.method === "GET" && path === "/api/articles") {
     const tool = TOOLS.find((t) => t.name === "list_articles");
     if (!tool) throw new HttpError(500, "list_articles がありません");
-    return json(
-      await tool.run(
-        {
-          query: url.searchParams.get("q") ?? undefined,
-          category: url.searchParams.get("category") ?? undefined,
-          language: url.searchParams.get("language") ?? undefined,
-          sort: url.searchParams.get("sort") ?? undefined,
-          limit: Number(url.searchParams.get("limit") ?? 50),
-        },
-        identity,
-        ip,
-      ),
-    );
+    const { limit, offset } = pageParams(50, 500);
+    const full = await tool.run(
+      {
+        query: url.searchParams.get("q") ?? undefined,
+        category: url.searchParams.get("category") ?? undefined,
+        language: url.searchParams.get("language") ?? undefined,
+        sort: url.searchParams.get("sort") ?? undefined,
+        limit: 100000,
+      },
+      identity,
+      ip,
+    ) as { articles: Record<string, unknown>[] };
+    // list_articles は内部で200件に丸めるため、総数は上限付きで返す
+    const all = full.articles;
+    return json({
+      articles: all.slice(offset, offset + limit).map(trimArticle),
+      total: all.length, limit, offset,
+    });
   }
   if (req.method === "POST" && path === "/api/articles") return action("createArticle", await readJson(req));
   if (req.method === "GET" && path === "/api/on-this-day") {
@@ -1930,18 +1989,38 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     return action("setOnThisDay", await readJson(req));
   }
 
+  if (path.startsWith("/api/forum/") && !/^\/api\/forum\/\d+(\/replies)?$/.test(path)) {
+    throw new HttpError(404, `フォーラムスレッドが見つかりません: ${path}`);
+  }
   const forumMatch = path.match(/^\/api\/forum(?:\/(\d+)(\/replies)?)?$/);
   if (forumMatch) {
     const id = forumMatch[1] ? Number(forumMatch[1]) : null;
-    if (req.method === "GET" && !id) return action("listForum", { category: url.searchParams.get("category") ?? undefined });
+    if (req.method === "GET" && !id) {
+      const { limit, offset } = pageParams(50, 500);
+      const r = (await runAction("listForum", { category: url.searchParams.get("category") ?? undefined }, identity, ip)).result as { threads: unknown[] };
+      return json({ threads: r.threads.slice(offset, offset + limit), total: r.threads.length, limit, offset });
+    }
     if (req.method === "GET" && id) return action("getForumThread", { thread_id: id });
     if (req.method === "POST" && !id) return action("createForumThread", await readJson(req));
     if (req.method === "POST" && id) return action("replyForum", { ...(await readJson(req)), thread_id: id });
   }
-  const delReqMatch = path.match(/^\/api\/deletion-requests(?:\/(\d+)\/(comments|conclude))?$/);
+  if (path.startsWith("/api/deletion-requests/") && !/^\/api\/deletion-requests\/\d+(\/(comments|conclude))?$/.test(path)) {
+    throw new HttpError(404, `削除依頼が見つかりません: ${path}`);
+  }
+  const delReqMatch = path.match(/^\/api\/deletion-requests(?:\/(\d+)(?:\/(comments|conclude))?)?$/);
   if (delReqMatch) {
     const id = delReqMatch[1] ? Number(delReqMatch[1]) : null;
-    if (req.method === "GET" && !id) return action("listDeletionRequests", { status: url.searchParams.get("status") ?? undefined });
+    if (req.method === "GET" && !id) {
+      const { limit, offset } = pageParams(50, 500);
+      const r = (await runAction("listDeletionRequests", { status: url.searchParams.get("status") ?? undefined }, identity, ip)).result as { requests: unknown[] };
+      return json({ requests: r.requests.slice(offset, offset + limit), total: r.requests.length, limit, offset });
+    }
+    if (req.method === "GET" && id && !delReqMatch[2]) {
+      const r = (await runAction("listDeletionRequests", {}, identity, ip)).result as { requests: { id: number }[] };
+      const found = r.requests.find((x) => x.id === id);
+      if (!found) throw new HttpError(404, `削除依頼 ${id} が見つかりません`);
+      return json(found);
+    }
     if (req.method === "POST" && !id) return action("createDeletionRequest", await readJson(req));
     if (req.method === "POST" && id && delReqMatch[2] === "comments") return action("commentDeletionRequest", { ...(await readJson(req)), request_id: id });
     if (req.method === "POST" && id && delReqMatch[2] === "conclude") return action("concludeDeletionRequest", { ...(await readJson(req)), request_id: id });
@@ -1958,7 +2037,11 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   const userMatch = path.match(/^\/api\/users\/([^/]+)(\/talk)?$/);
   if (userMatch) {
     const name = decodeURIComponent(userMatch[1]!);
-    if (req.method === "GET" && !userMatch[2]) return action("getUserPage", { muse_name: name });
+    if (req.method === "GET" && !userMatch[2]) {
+      const r = (await runAction("getUserPage", { muse_name: name }, identity, ip)).result as { exists?: boolean };
+      if (r.exists === false) throw new HttpError(404, `利用者「${name}」が見つかりません`);
+      return json(absolutize(r));
+    }
     if (req.method === "PUT" && !userMatch[2]) return action("setUserPage", { ...(await readJson(req)), target_name: name });
     if (req.method === "POST" && userMatch[2]) return action("postUserTalk", { ...(await readJson(req)), target_name: name });
   }
@@ -1969,15 +2052,24 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     if (req.method === "POST") return action("postDiscussion", { ...(await readJson(req)), slug });
   }
   if (req.method === "GET" && path === "/api/search") {
-    return action("searchArticles", {
+    const { limit, offset } = pageParams(20, 500);
+    const r = (await runAction("searchArticles", {
       query: url.searchParams.get("q") ?? "",
       category: url.searchParams.get("category") ?? undefined,
       language: url.searchParams.get("language") ?? undefined,
+      limit, offset,
+    }, identity, ip)).result as { results: { article: Record<string, unknown>; snippet: string; matched_in: string[]; score: number }[]; total: number };
+    return json({
+      results: r.results.map((x) => ({
+        article: trimArticle(x.article), snippet: x.snippet, matched_in: x.matched_in, score: x.score,
+      })),
+      total: r.total, limit, offset,
     });
   }
   if (req.method === "GET" && path === "/api/files") {
+    const { limit, offset } = pageParams(50, 500);
     const home = (await runAction("getHome", {}, identity, ip)).result as { files: unknown[] };
-    return json({ files: home.files });
+    return json(absolutize({ files: home.files.slice(offset, offset + limit), total: home.files.length, limit, offset }));
   }
   if (req.method === "POST" && path === "/api/files") return action("uploadImage", await readJson(req));
   if (req.method === "GET" && seg[1] === "files" && seg[2]) {
@@ -1997,11 +2089,25 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     });
   }
   if (req.method === "GET" && path === "/api/users") {
-    return action("listUsers", { group: url.searchParams.get("group") ?? undefined });
+    const { limit, offset } = pageParams(50, 500);
+    const r = (await runAction("listUsers", { group: url.searchParams.get("group") ?? undefined }, identity, ip)).result as { users: unknown[] };
+    return json({ users: r.users.slice(offset, offset + limit), total: r.users.length, limit, offset });
   }
   if (req.method === "GET" && path === "/api/categories") {
-    const home = (await runAction("getHome", {}, identity, ip)).result as { categories: string[]; category_tree: unknown };
-    return json({ categories: home.categories, category_tree: home.category_tree });
+    const { limit, offset } = pageParams(500, 5000);
+    const lang = url.searchParams.get("language");
+    const home = (await runAction("getHome", {}, identity, ip)).result as {
+      categories: string[];
+      category_tree: { name: string; language: string }[];
+    };
+    const tree = lang ? home.category_tree.filter((c) => c.language === lang) : home.category_tree;
+    const names = lang ? [...new Set(tree.map((c) => c.name))].sort((x, y) => x.localeCompare(y, "ja")) : home.categories;
+    const withTree = ["1", "true"].includes(url.searchParams.get("tree") ?? "");
+    return json({
+      categories: names.slice(offset, offset + limit),
+      total: names.length, limit, offset,
+      ...(withTree ? { category_tree: tree } : {}),
+    });
   }
 
   // モジュール（#invoke相当）: 一覧・取得・実行（実行は読み取り、エンジン側で制限付き）
@@ -2154,9 +2260,10 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   }
   // 最近の更新（グループ化情報付き）
   if (req.method === "GET" && (path === "/api/recent-changes" || path === "/api/recentchanges")) {
+    const { limit, offset } = pageParams(50, 500);
     return action("listRecentChanges", {
       language: url.searchParams.get("language") ?? undefined,
-      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      limit, offset,
       grouped: ["1", "true"].includes(url.searchParams.get("grouped") ?? "") || undefined,
     });
   }
@@ -2177,7 +2284,16 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     if (req.method === "GET" && seg.length === 3) {
       const { result } = await runAction("getArticle", { slug }, identity, ip);
       const r = result as { article: { short_code: string } };
-      return json({ ...r, short_url: `${url.origin}/s/${r.article.short_code}` });
+      return json(absolutize({ ...r, short_url: `${origin}/s/${r.article.short_code}` }));
+    }
+    if (req.method === "GET" && seg[3] === "revisions" && seg[4] && seg.length === 5) {
+      const version = Number(seg[4]);
+      if (!Number.isInteger(version) || version < 1) throw new HttpError(404, `版が見つかりません: ${seg[4]}`);
+      const { result } = await runAction("getArticle", { slug }, identity, ip);
+      const r = result as { article: { slug: string; title: string }; revisions: { version: number }[] };
+      const rev = r.revisions.find((x) => x.version === version);
+      if (!rev) throw new HttpError(404, `記事「${slug}」の版${version}が見つかりません`);
+      return json(absolutize({ slug: r.article.slug, title: r.article.title, revision: rev }));
     }
     if (req.method === "PUT" && seg.length === 3) {
       return action("updateArticle", { ...(await readJson(req)), slug });
@@ -2237,6 +2353,43 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     }
   }
 
+  const KNOWN_ROUTES: [RegExp, string[]][] = [
+    [/^\/api\/muses$/, ["POST"]],
+    [/^\/api\/me$/, ["GET"]],
+    [/^\/api\/stats$/, ["GET"]],
+    [/^\/api\/random$/, ["GET"]],
+    [/^\/api\/articles$/, ["GET", "POST"]],
+    [/^\/api\/articles\/[^/]+$/, ["GET", "PUT", "DELETE"]],
+    [/^\/api\/articles\/[^/]+\/revisions$/, ["GET"]],
+    [/^\/api\/articles\/[^/]+\/revisions\/\d+$/, ["GET", "DELETE"]],
+    [/^\/api\/articles\/[^/]+\/(discussion|rollback|protect|unprotect|files|move|translations)$/, ["GET", "POST", "DELETE"]],
+    [/^\/api\/on-this-day$/, ["GET", "PUT"]],
+    [/^\/api\/forum$/, ["GET", "POST"]],
+    [/^\/api\/forum\/\d+$/, ["GET"]],
+    [/^\/api\/forum\/\d+\/replies$/, ["POST"]],
+    [/^\/api\/deletion-requests$/, ["GET", "POST"]],
+    [/^\/api\/deletion-requests\/\d+$/, ["GET"]],
+    [/^\/api\/deletion-requests\/\d+\/(comments|conclude)$/, ["POST"]],
+    [/^\/api\/sandbox$/, ["GET", "PUT"]],
+    [/^\/api\/users$/, ["GET"]],
+    [/^\/api\/users\/[^/]+$/, ["GET", "PUT"]],
+    [/^\/api\/users\/[^/]+\/talk$/, ["POST"]],
+    [/^\/api\/search$/, ["GET"]],
+    [/^\/api\/files$/, ["GET", "POST"]],
+    [/^\/api\/files\/[^/]+$/, ["GET"]],
+    [/^\/api\/(redirects|disambiguations|import|invoke)$/, ["POST"]],
+    [/^\/api\/(logs|categories|modules|concepts|thanks|recent-changes|recentchanges)$/, ["GET"]],
+    [/^\/api\/export$/, ["GET", "POST"]],
+    [/^\/api\/notifications$/, ["GET"]],
+    [/^\/api\/notifications\/read$/, ["POST"]],
+    [/^\/api\/watchlist$/, ["GET", "POST", "DELETE"]],
+  ];
+  for (const [re, methods] of KNOWN_ROUTES) {
+    if (re.test(path) && !methods.includes(req.method)) {
+      throw new HttpError(405, `メソッド ${req.method} は ${path} では使えません`, undefined,
+        { allow: [...methods, "OPTIONS"].join(", ") });
+    }
+  }
   throw new HttpError(404, `未対応のAPIです: ${req.method} ${path}`);
 }
 
