@@ -2910,6 +2910,38 @@ function canonicalTemplate(name: string): string {
   const n = name.trim().replace(/^(Template|テンプレート):/, "").replace(/_/g, " ");
   const hit = TEMPLATE_ALIASES[n] ?? TEMPLATE_ALIASES[n.toLowerCase()];
   if (hit) return hit;
+  const EN_INFOBOX: Record<string, string> = {
+    "infobox military conflict": "Infobox戦争", "infobox war": "Infobox戦争",
+    "infobox battle": "Infobox戦闘", "infobox settlement": "Infobox市区町村",
+    "infobox country": "Infobox国", "infobox company": "Infobox企業",
+    "infobox film": "Infobox映画", "infobox book": "Infobox書籍",
+    "infobox album": "Infoboxアルバム", "infobox single": "Infoboxシングル",
+    "infobox musical artist": "Infoboxミュージシャン", "infobox sportsperson": "Infoboxスポーツ選手",
+    "infobox football biography": "Infoboxサッカー選手", "infobox baseball biography": "Infobox野球選手",
+    "infobox animanga": "Infoboxアニメ", "infobox television": "Infoboxテレビ番組",
+    "infobox video game": "Infoboxゲーム", "infobox university": "Infobox大学",
+    "infobox school": "Infobox学校", "infobox mountain": "Infobox山",
+    "infobox river": "Infobox川", "infobox station": "Infobox駅",
+    "infobox airport": "Infobox空港", "infobox road": "Infobox道路",
+    "infobox bridge": "Infobox橋", "infobox dam": "Infoboxダム",
+    "infobox lake": "Infobox湖", "infobox island": "Infobox島",
+    "infobox element": "Infobox化学物質", "infobox chemical": "Infobox化学物質",
+    "infobox ship": "Infobox船舶", "infobox aircraft": "Infobox航空機",
+    "infobox automobile": "Infobox自動車", "infobox train": "Infobox鉄道車両",
+    "infobox election": "Infobox選挙", "infobox political party": "Infobox政党",
+    "infobox scientist": "Infobox人物", "infobox writer": "Infobox作家",
+    "infobox actor": "Infobox俳優", "infobox stadium": "Infobox競技場",
+    "infobox park": "Infobox公園", "infobox museum": "Infobox博物館",
+    "infobox library": "Infobox図書館", "infobox hospital": "Infobox病院",
+    "infobox church": "Infobox寺院", "infobox temple": "Infobox寺院",
+    "infobox castle": "Infobox城", "infobox software": "Infoboxソフトウェア",
+    "infobox language": "Infobox言語", "infobox currency": "Infobox通貨",
+    "infobox ethnic group": "Infobox民族", "infobox religion": "Infobox宗教",
+    "infobox planet": "Infobox惑星", "infobox animal": "Infobox動物",
+    "infobox plant": "Infobox植物", "infobox species": "Infobox生物",
+    "基礎情報戦争": "Infobox戦争", "基礎情報軍事紛争": "Infobox戦争",
+  };
+  if (EN_INFOBOX[n.toLowerCase()]) return EN_INFOBOX[n.toLowerCase()] as string;
   if (/^infobox\b/i.test(n) || n.startsWith("基礎情報")) return "Infobox";
   if (AMBOX[n]) return n;
   const cap = n.charAt(0).toUpperCase() + n.slice(1);

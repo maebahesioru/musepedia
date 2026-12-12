@@ -8,6 +8,7 @@
 //
 //   bun run server/standalone.ts        # PORT=3000 DATA_DIR=/data by default in Docker
 import { existsSync } from "node:fs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { join } from "node:path";
 import { Actions } from "./src/actions";
 import {
@@ -164,10 +165,10 @@ const CORS: Record<string, string> = {
 };
 
 // gzip圧縮（Accept-Encoding対応。大きなJSON/JSの転送を約1/5に）
-let currentAcceptEncoding = "";
+const acceptEncodingStore = new AsyncLocalStorage<string>();
 function maybeGzip(text: string, contentType: string, status: number, extra?: Record<string, string>): Response {
   const headers: Record<string, string> = { "content-type": contentType, ...CORS, ...extra };
-  if (text.length > 1024 && /gzip/.test(currentAcceptEncoding)) {
+  if (text.length > 1024 && /gzip/.test(acceptEncodingStore.getStore() ?? "")) {
     headers["content-encoding"] = "gzip";
     headers["vary"] = "Accept-Encoding";
     return new Response(Bun.gzipSync(new TextEncoder().encode(text)), { status, headers });
@@ -1818,9 +1819,9 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   }
   if (req.method === "GET" && (path === "/api/random" || path === "/api/rest_v1/page/random/summary")) {
     const lang = url.searchParams.get("language") ?? url.searchParams.get("lang") ?? "ja";
-    const { result } = await runAction("listArticles", { language: lang, limit: 2000 }, identity, ip);
+    const { result } = await runAction("getHome", {}, identity, ip);
     const arts = (result as { articles: { slug: string; title: string; summary: string; page_type: string; language: string }[] }).articles
-      .filter((a) => a.page_type === "article");
+      .filter((a) => a.page_type === "article" && a.language === lang);
     const pick = arts[Math.floor(Math.random() * arts.length)];
     if (!pick) throw new HttpError(404, "記事がありません");
     return json({
@@ -1834,7 +1835,7 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   }
   if (req.method === "GET" && path.startsWith("/api/rest_v1/page/summary/")) {
     const title = decodeURIComponent(path.slice("/api/rest_v1/page/summary/".length)).replace(/_/g, " ");
-    const { result } = await runAction("listArticles", { query: title, limit: 50 }, identity, ip);
+    const { result } = await runAction("getHome", {}, identity, ip);
     const arts = (result as { articles: { slug: string; title: string; summary: string; language: string; updated_at: string; version: number }[] }).articles;
     const pick = arts.find((a) => a.title === title) ?? arts[0];
     if (!pick) throw new HttpError(404, `記事「${title}」が見つかりません`);
@@ -2221,7 +2222,7 @@ async function serveStatic(url: URL): Promise<Response> {
     const file = Bun.file(filePath);
     if (file.size > 0 || rel === "index.html") {
       const cacheControl = rel === "index.html" ? "no-cache" : "public, max-age=31536000, immutable";
-      if (/\.(js|css|html|svg|json)$/.test(rel) && /gzip/.test(currentAcceptEncoding)) {
+      if (/\.(js|css|html|svg|json)$/.test(rel) && /gzip/.test(acceptEncodingStore.getStore() ?? "")) {
         const text = await file.text();
         return maybeGzip(text, file.type || "application/octet-stream", 200, { "cache-control": cacheControl });
       }
@@ -2262,8 +2263,10 @@ console.log(`[musepedia] ${await (async () => { const r = await resetSandbox(fal
 }
 
 async function handleRequest(req: Request, srv: { requestIP: (r: Request) => { address: string } | null }): Promise<Response> {
+  return acceptEncodingStore.run(req.headers.get("accept-encoding") ?? "", () => handleRequestInner(req, srv));
+}
+async function handleRequestInner(req: Request, srv: { requestIP: (r: Request) => { address: string } | null }): Promise<Response> {
     const url = new URL(req.url);
-    currentAcceptEncoding = req.headers.get("accept-encoding") ?? "";
     const ip = clientIp(req, srv.requestIP(req)?.address ?? null);
     try {
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
