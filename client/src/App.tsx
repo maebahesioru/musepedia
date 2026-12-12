@@ -5695,7 +5695,7 @@ function WikiTable({ rows, caption, sortable, aligns, nav, tctx, idPrefix }: {
                     style={{ textAlign: (aligns?.[j] as "left" | "center" | "right") ?? undefined, ...cellStyle(c.style) }}
                     className={`border border-[var(--border)] px-2.5 py-1 align-top ${c.header ? "bg-[var(--surface-2)] font-bold" : ""}`}
                   >
-                    {renderInline(c.text, nav, `${idPrefix}-${r}-${j}`, tctx)}
+                    {c.text.includes("{|") ? <Markdown body={c.text} nav={nav} files={tctx.files} lang={tctx.lang} pageTitle={tctx.pageTitle} parentCtx={tctx} /> : renderInline(c.text, nav, `${idPrefix}-${r}-${j}`, tctx)}
                   </Tag>
                 );
               })}
@@ -5855,10 +5855,24 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
           return { text: cell, header };
         };
         let j = li + 1;
+        let nestDepth = 0;
         for (; j < lines.length; j++) {
           const lt = (lines[j] ?? "").trim();
+          // 入れ子表: 内側の {| … |} はセル本文として保持し、外側の |} でだけ終了する
+          if (lt.startsWith("{|")) nestDepth++;
+          if (nestDepth > 0) {
+            if (lt.startsWith("|}")) nestDepth--;
+            if (cur.length === 0) cur.push({ text: lt, header: false });
+            else { const last = cur[cur.length - 1]; if (last) last.text += `\n${lt}`; }
+            continue;
+          }
           if (lt.startsWith("|}")) break;
-          if (lt.startsWith("|+")) { caption = lt.slice(2).trim(); continue; }
+          if (lt.startsWith("|+")) {
+            const cap = lt.slice(2).trim();
+            const pipe = cap.indexOf("|");
+            caption = pipe > 0 && /(style|class|align)\s*=/.test(cap.slice(0, pipe)) ? cap.slice(pipe + 1).trim() : cap;
+            continue;
+          }
           if (lt.startsWith("|-")) { pushRow(); continue; }
           if (lt.startsWith("!")) {
             for (const c of lt.slice(1).split("!!")) cur.push(parseCell(c, true));
