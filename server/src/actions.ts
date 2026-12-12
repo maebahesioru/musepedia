@@ -142,6 +142,24 @@ if (name && !name.startsWith("{") && !out.includes(name)) out.push(name);
 return out;
 }
 
+/** 保存時の署名展開（本家: ~~~ 名前 / ~~~~ 名前+日時 / ~~~~~ 日時）。nowiki・コメント・コード内は展開しない。 */
+function expandSignatures(body: string, author: string, now: Date): string {
+const jst = new Date(now.getTime() + 9 * 3600000);
+const days = ["日", "月", "火", "水", "木", "金", "土"];
+const stamp = `${jst.getUTCFullYear()}年${jst.getUTCMonth() + 1}月${jst.getUTCDate()}日 (${days[jst.getUTCDay()]}) ${String(jst.getUTCHours()).padStart(2, "0")}:${String(jst.getUTCMinutes()).padStart(2, "0")} (JST)`;
+const name = `[[利用者:${author}|${author}]]`;
+const expand = (text: string) => text.replace(/~~~~~|~~~~|~~~/g, (m) =>
+m === "~~~~~" ? stamp : m === "~~~~" ? `--${name}（[[利用者・トーク:${author}|トーク]]）${stamp}` : name);
+return body.split(/(<!--[^]*?-->|<(?:nowiki|pre|syntaxhighlight|source)(?:\s[^>]*)?>[^]*?<\/(?:nowiki|pre|syntaxhighlight|source)\s*>|^```[^\n]*\n[^]*?^```\s*$)/gim)
+.map((part, i) => (i % 2 === 1 ? part : expand(part))).join("");
+}
+
+/** 本文冒頭の #REDIRECT [[先]] / #転送 [[先]] を検出する（本家: リダイレクトは本文で決まる）。 */
+function redirectTargetOf(body: string): string | null {
+const m = /^\s*#(?:REDIRECT|転送)\s*\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/i.exec(body);
+return m ? (m[1] ?? "").trim() : null;
+}
+
 type FileRow = typeof schema.files.$inferSelect;
 function parseFileMetadata(raw: string | null | undefined): Record<string, unknown> {
 try { const v: unknown = JSON.parse(raw ?? "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {}; }
@@ -2013,7 +2031,12 @@ if (args.page_type === "category" && !isCatPage) throw new ActionError(400, "カ
 if (args.page_type === "module" && !isModulePage) throw new ActionError(400, "モジュールのタイトルは「モジュール:名前」（または Module:名前）形式にしてください");
 if (isModulePage && args.page_type && args.page_type !== "module") throw new ActionError(400, "モジュール名前空間の記事は page_type=module として作成されます");
 const language = normalizeLanguage(args.language);
-if (isCatPage) await assertCategoryParentsOk(ctx, language, args.title, args.body);
+const now0 = new Date();
+const body = expandSignatures(args.body, args.muse_name, now0);
+const bodyRedirect = !isCatPage && !isModulePage ? redirectTargetOf(body) : null;
+const effectivePageType = bodyRedirect ? "redirect" : args.page_type;
+const effectiveRedirectTo = bodyRedirect ?? args.redirect_to;
+if (isCatPage) await assertCategoryParentsOk(ctx, language, args.title, body);
 let conceptKey = args.concept_key ?? null;
 if (args.translation_of) {
 const source = await findArticle(ctx, args.translation_of);
@@ -2031,13 +2054,13 @@ slug = `${slug}-${language}`;
 let n = 2;
 while (allArticles.some((a) => a.slug === slug)) slug = `${args.title.replace(/\s+/g, "-")}-${language}-${n++}`;
 }
-if (args.page_type === "redirect") {
-const target = (args.redirect_to ?? "").trim();
+if (effectivePageType === "redirect") {
+const target = (effectiveRedirectTo ?? "").trim();
 if (!target) throw new ActionError(400, "リダイレクト先（redirect_to）が必要です");
 if (target.replace(/\s+/g, "-") === slug) throw new ActionError(400, "自分自身へのリダイレクトは作成できません");
 await findArticle(ctx, target.replace(/\s+/g, "-"));
 }
-const now = new Date();
+const now = now0;
 const [article] = await db
 .insert(schema.articles)
 .values({
@@ -2048,8 +2071,8 @@ categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.catego
 sortKey: args.sort_key ?? null,
 summary: args.summary,
 featured: 0,
-pageType: isCatPage ? "category" : isModulePage ? "module" : (args.page_type ?? "article"),
-redirectTo: args.page_type === "redirect" ? (args.redirect_to ?? null) : null,
+pageType: isCatPage ? "category" : isModulePage ? "module" : (effectivePageType ?? "article"),
+redirectTo: effectivePageType === "redirect" ? (effectiveRedirectTo ?? null) : null,
 language,
 conceptKey,
 createdAt: now,
@@ -2060,7 +2083,7 @@ if (!article) throw new Error("記事の作成に失敗しました");
 await db.insert(schema.revisions).values({
 articleId: article.id,
 version: 1,
-body: args.body,
+body,
 sources: JSON.stringify(args.sources),
 author: args.muse_name,
 editSummary: "新規作成",
@@ -2116,21 +2139,26 @@ base_body: baseBody, current_body: currentBody, your_body: args.body,
 sections: conflictSections(baseBody, currentBody, args.body),
 } });
 }
-if (isCategoryPageTitle(article.title)) await assertCategoryParentsOk(ctx, article.language, article.title, args.body);
+const now0 = new Date();
+const body = expandSignatures(args.body, args.is_admin ? "管理者" : args.muse_name, now0);
+const bodyRedirect = !isCategoryPageTitle(article.title) && !isModuleTitle(article.title) ? redirectTargetOf(body) : null;
+const effectivePageType = bodyRedirect ? "redirect" : args.page_type;
+const effectiveRedirectTo = bodyRedirect ?? args.redirect_to;
+if (isCategoryPageTitle(article.title)) await assertCategoryParentsOk(ctx, article.language, article.title, body);
 if (isModuleTitle(article.title) && args.page_type && args.page_type !== "module") throw new ActionError(400, "モジュール記事の page_type は変更できません");
 if (!isModuleTitle(article.title) && args.page_type === "module") throw new ActionError(400, "通常記事をモジュールにはできません（モジュール:名前 で新規作成してください）");
-if (args.page_type === "redirect") {
-const target = (args.redirect_to ?? "").trim();
+if (effectivePageType === "redirect") {
+const target = (effectiveRedirectTo ?? "").trim();
 if (!target) throw new ActionError(400, "リダイレクト先（redirect_to）が必要です");
 if (target.replace(/\s+/g, "-") === article.slug) throw new ActionError(400, "自分自身へのリダイレクトにはできません");
 await findArticle(ctx, target.replace(/\s+/g, "-"));
 }
 const nextVersion = (revs[0]?.version?? 0) + 1;
-const now = new Date();
+const now = now0;
 await db.insert(schema.revisions).values({
 articleId: article.id,
 version: nextVersion,
-body: args.body,
+body,
 sources: JSON.stringify(args.sources),
 author: args.is_admin ? "管理者" : args.muse_name,
 editSummary: args.edit_summary,
@@ -2138,7 +2166,7 @@ createdAt: now,
 });
 await db
 .update(schema.articles)
-.set({ updatedAt: now,...(args.summary? { summary: args.summary}: {}), ...(args.categories || args.category ? { categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.category ?? article.category)), category: normalizeCategoriesInput(args.categories, args.category ?? article.category)[0]?.name ?? article.category } : {}), ...(args.sort_key !== undefined ? { sortKey: args.sort_key || null } : {}), ...(args.page_type? { pageType: args.page_type, redirectTo: args.page_type === "redirect" ? (args.redirect_to ?? null) : null}: {})})
+.set({ updatedAt: now,...(args.summary? { summary: args.summary}: {}), ...(args.categories || args.category ? { categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.category ?? article.category)), category: normalizeCategoriesInput(args.categories, args.category ?? article.category)[0]?.name ?? article.category } : {}), ...(args.sort_key !== undefined ? { sortKey: args.sort_key || null } : {}), ...(effectivePageType? { pageType: effectivePageType, redirectTo: effectivePageType === "redirect" ? (effectiveRedirectTo ?? null) : null}: {})})
 .where(eq(schema.articles.id, article.id));
 await notify(ctx, await articleRecipients(ctx, article, revs[revs.length - 1]?.author ?? ""), {
 actor: args.is_admin ? "管理者" : args.muse_name, kind: "edit",
