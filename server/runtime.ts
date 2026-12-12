@@ -93,6 +93,9 @@ export async function applyMigrations(): Promise<string[]> {
     if (!cols.rows.some((r) => String(r.name) === "categories")) {
       await runFile("0011_");
     }
+    if (!(await tableExists(c, "wiki_log"))) {
+      await runFile("0012_");
+    }
     for (const f of files) {
       await c.execute({ sql: "INSERT OR IGNORE INTO _migrations VALUES (?, ?)", args: [f, Date.now()] });
     }

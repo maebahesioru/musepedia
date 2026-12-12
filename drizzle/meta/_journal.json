@@ -71,6 +71,20 @@
       "when": 1797006000000,
       "tag": "0010_muse_blocks",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797006600000,
+      "tag": "0011_article_categories",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1797007200000,
+      "tag": "0012_revhide_and_wiki_log",
+      "breakpoints": true
     }
   ]
 }

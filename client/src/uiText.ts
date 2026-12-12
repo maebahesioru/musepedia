@@ -15192,5 +15192,851 @@ export const UI_TEXT: Record<string, string[]> = {
   "Recherche dans les titres, résumés, textes et catégories. Opérateurs : intitle: incategory: insource: hastemplate: prefix: filetype: OR -exclure \"phrase\"",
   "Suche in Titeln, Zusammenfassungen, Text und Kategorien. Operatoren: intitle: incategory: insource: hastemplate: prefix: filetype: OR -ausschließen \"Phrase\"",
   "البحث في العناوين والملخصات والنص والتصنيفات. العوامل: intitle: incategory: insource: hastemplate: prefix: filetype: OR -استبعاد \"عبارة\""
+ ],
+ "「{0}」節を編集（{1}）": [
+  "Edit section “{0}” ({1})",
+  "编辑“{0}”章节（{1}）",
+  "“{0}” 문단 편집 ({1})",
+  "Editar la sección «{0}» ({1})",
+  "Modifier la section « {0} » ({1})",
+  "Abschnitt „{0}“ bearbeiten ({1})",
+  "تحرير قسم «{0}» ({1})"
+ ],
+ "「{0}」の小節を展開する": [
+  "Expand subsections of “{0}”",
+  "展开“{0}”的子章节",
+  "“{0}”의 하위 문단 펼치기",
+  "Expandir subsecciones de «{0}»",
+  "Développer les sous-sections de « {0} »",
+  "Unterabschnitte von „{0}“ ausklappen",
+  "توسيع الأقسام الفرعية في «{0}»"
+ ],
+ "「{0}」の小節を折りたたむ": [
+  "Collapse subsections of “{0}”",
+  "折叠“{0}”的子章节",
+  "“{0}”의 하위 문단 접기",
+  "Contraer subsecciones de «{0}»",
+  "Replier les sous-sections de « {0} »",
+  "Unterabschnitte von „{0}“ einklappen",
+  "طي الأقسام الفرعية في «{0}»"
+ ],
+ "活動中": [
+  "Active",
+  "活跃",
+  "활동 중",
+  "Activo",
+  "Actif",
+  "Aktiv",
+  "نشط"
+ ],
+ "アップローダー": [
+  "Uploader",
+  "上传者",
+  "업로더",
+  "Subidor de archivos",
+  "Téléverseur",
+  "Hochlader",
+  "رافع ملفات"
+ ],
+ "利用者グループ: {0}": [
+  "User group: {0}",
+  "用户组：{0}",
+  "사용자 그룹: {0}",
+  "Grupo de usuario: {0}",
+  "Groupe d’utilisateur : {0}",
+  "Benutzergruppe: {0}",
+  "مجموعة المستخدم: {0}"
+ ],
+ "前の画像": [
+  "Previous image",
+  "上一张图片",
+  "이전 이미지",
+  "Imagen anterior",
+  "Image précédente",
+  "Vorheriges Bild",
+  "الصورة السابقة"
+ ],
+ "次の画像": [
+  "Next image",
+  "下一张图片",
+  "다음 이미지",
+  "Imagen siguiente",
+  "Image suivante",
+  "Nächstes Bild",
+  "الصورة التالية"
+ ],
+ "{0}枚目の画像を表示": [
+  "Show image {0}",
+  "显示第{0}张图片",
+  "{0}번째 이미지 보기",
+  "Mostrar la imagen {0}",
+  "Afficher l’image {0}",
+  "Bild {0} anzeigen",
+  "عرض الصورة {0}"
+ ],
+ "注釈{0}件を表示": [
+  "Show {0} notes",
+  "显示{0}条注释",
+  "주석 {0}개 보기",
+  "Mostrar {0} notas",
+  "Afficher {0} notes",
+  "{0} Anmerkungen anzeigen",
+  "عرض {0} ملاحظة"
+ ],
+ "脚注{0}へ": [
+  "Go to footnote {0}",
+  "前往脚注{0}",
+  "각주 {0}(으)로",
+  "Ir a la nota {0}",
+  "Aller à la note {0}",
+  "Zu Fußnote {0}",
+  "الانتقال إلى الحاشية {0}"
+ ],
+ "脚注を折りたたむ": [
+  "Collapse footnotes",
+  "折叠脚注",
+  "각주 접기",
+  "Contraer notas",
+  "Replier les notes",
+  "Fußnoten einklappen",
+  "طي الحواشي"
+ ],
+ "残り{0}件の脚注を表示（全{1}件）": [
+  "Show {0} more footnotes ({1} total)",
+  "显示其余{0}条脚注（共{1}条）",
+  "나머지 각주 {0}개 보기(전체 {1}개)",
+  "Mostrar {0} notas más ({1} en total)",
+  "Afficher {0} notes de plus ({1} au total)",
+  "{0} weitere Fußnoten anzeigen ({1} insgesamt)",
+  "عرض {0} حواشٍ أخرى ({1} إجمالًا)"
+ ],
+ "リダイレクトページ「{0}」を表示": [
+  "View the redirect page “{0}”",
+  "查看重定向页面“{0}”",
+  "넘겨주기 문서 “{0}” 보기",
+  "Ver la página de redirección «{0}»",
+  "Voir la page de redirection « {0} »",
+  "Weiterleitungsseite „{0}“ anzeigen",
+  "عرض صفحة التحويلة «{0}»"
+ ],
+ "（旧題「{0}」から移動": [
+  "(Moved from former title “{0}”",
+  "（自旧标题“{0}”移动",
+  "(이전 제목 “{0}”에서 이동",
+  "(Trasladado desde el título anterior «{0}»",
+  "(Déplacé depuis l’ancien titre « {0} »",
+  "(Verschoben vom früheren Titel „{0}“",
+  "(نُقل من العنوان السابق «{0}»"
+ ],
+ "・移動者: {0}": [
+  " · Moved by: {0}",
+  "・移动者：{0}",
+  "・이동자: {0}",
+  " · Trasladado por: {0}",
+  " · Déplacé par : {0}",
+  " · Verschoben von: {0}",
+  " · نقله: {0}"
+ ],
+ "・{0}": [
+  " · {0}",
+  "・{0}",
+  "・{0}",
+  " · {0}",
+  " · {0}",
+  " · {0}",
+  " · {0}"
+ ],
+ "移動ログ": [
+  "Move log",
+  "移动日志",
+  "이동 기록",
+  "Registro de traslados",
+  "Journal des renommages",
+  "Verschiebe-Logbuch",
+  "سجل النقل"
+ ],
+ "このページの最新版は非表示になっています。本文は表示されません。版履歴で非表示の記録を確認できます。": [
+  "The latest revision of this page is hidden. The text is not shown; see the revision history for the hiding record.",
+  "此页面的最新版本已被隐藏，正文不予显示。可在版本历史中查看隐藏记录。",
+  "이 문서의 최신판은 숨겨져 있습니다. 본문은 표시되지 않으며, 숨김 기록은 판 역사에서 확인할 수 있습니다.",
+  "La revisión más reciente de esta página está oculta. No se muestra el texto; consulte el historial para ver el registro.",
+  "La dernière version de cette page est masquée. Le texte n’est pas affiché ; voir l’historique pour l’enregistrement.",
+  "Die neueste Version dieser Seite ist ausgeblendet. Der Text wird nicht angezeigt; siehe Versionsgeschichte.",
+  "أحدث نسخة من هذه الصفحة مخفية. لا يُعرض النص؛ راجع تاريخ النسخ لسجل الإخفاء."
+ ],
+ "上位カテゴリ:": [
+  "Parent categories:",
+  "上级分类：",
+  "상위 분류:",
+  "Categorías superiores:",
+  "Catégories parentes :",
+  "Übergeordnete Kategorien:",
+  "التصنيفات العليا:"
+ ],
+ "「{0}」カテゴリにあるサブカテゴリ": [
+  "Subcategories of “{0}”",
+  "“{0}”分类中的子分类",
+  "“{0}” 분류의 하위 분류",
+  "Subcategorías de «{0}»",
+  "Sous-catégories de « {0} »",
+  "Unterkategorien von „{0}“",
+  "التصنيفات الفرعية في «{0}»"
+ ],
+ "非表示": [
+  "Hidden",
+  "已隐藏",
+  "숨김",
+  "Oculto",
+  "Masqué",
+  "Ausgeblendet",
+  "مخفي"
+ ],
+ "この版は非表示のため本文は表示されません。": [
+  "This revision is hidden, so its text is not shown.",
+  "此版本已被隐藏，正文不予显示。",
+  "이 판은 숨겨져 있어 본문이 표시되지 않습니다.",
+  "Esta revisión está oculta, por lo que no se muestra su texto.",
+  "Cette version est masquée, son texte n’est donc pas affiché.",
+  "Diese Version ist ausgeblendet, ihr Text wird nicht angezeigt.",
+  "هذه النسخة مخفية، لذا لا يُعرض نصها."
+ ],
+ "非表示版のため表示できません": [
+  "Cannot view a hidden revision",
+  "无法查看已隐藏的版本",
+  "숨겨진 판은 볼 수 없습니다",
+  "No se puede ver una revisión oculta",
+  "Impossible d’afficher une version masquée",
+  "Ausgeblendete Version kann nicht angezeigt werden",
+  "لا يمكن عرض نسخة مخفية"
+ ],
+ "編集者は非表示です": [
+  "The editor is hidden",
+  "编辑者已隐藏",
+  "편집자가 숨겨져 있습니다",
+  "El editor está oculto",
+  "L’auteur est masqué",
+  "Der Bearbeiter ist ausgeblendet",
+  "المحرر مخفي"
+ ],
+ "非表示にした利用者: {0}": [
+  "Hidden by: {0}",
+  "隐藏者：{0}",
+  "숨긴 사용자: {0}",
+  "Ocultado por: {0}",
+  "Masqué par : {0}",
+  "Ausgeblendet von: {0}",
+  "أخفاه: {0}"
+ ],
+ "非表示版": [
+  "Hidden revision",
+  "已隐藏版本",
+  "숨겨진 판",
+  "Revisión oculta",
+  "Version masquée",
+  "Ausgeblendete Version",
+  "نسخة مخفية"
+ ],
+ "要約は非表示です": [
+  "Summary hidden",
+  "摘要已隐藏",
+  "요약이 숨겨져 있습니다",
+  "Resumen oculto",
+  "Résumé masqué",
+  "Zusammenfassung ausgeblendet",
+  "الملخص مخفي"
+ ],
+ "非表示: {0}": [
+  "Hidden: {0}",
+  "隐藏：{0}",
+  "숨김: {0}",
+  "Oculto: {0}",
+  "Masqué : {0}",
+  "Ausgeblendet: {0}",
+  "مخفي: {0}"
+ ],
+ "非表示版を含むため差分は表示できません。": [
+  "Differences involving a hidden revision cannot be shown.",
+  "涉及已隐藏版本的差异无法显示。",
+  "숨겨진 판이 포함되어 차이를 표시할 수 없습니다.",
+  "No se pueden mostrar diferencias con una revisión oculta.",
+  "Les différences impliquant une version masquée ne peuvent pas être affichées.",
+  "Unterschiede mit einer ausgeblendeten Version können nicht angezeigt werden.",
+  "لا يمكن عرض الفروق التي تتضمن نسخة مخفية."
+ ],
+ "レベル: {0}": [
+  "Level: {0}",
+  "级别：{0}",
+  "수준: {0}",
+  "Nivel: {0}",
+  "Niveau : {0}",
+  "Stufe: {0}",
+  "المستوى: {0}"
+ ],
+ "期限: {0}": [
+  "Expiry: {0}",
+  "期限：{0}",
+  "기한: {0}",
+  "Vencimiento: {0}",
+  "Expiration : {0}",
+  "Ablauf: {0}",
+  "الانتهاء: {0}"
+ ],
+ "追加: {0}": [
+  "Added: {0}",
+  "添加：{0}",
+  "추가: {0}",
+  "Añadido: {0}",
+  "Ajouté : {0}",
+  "Hinzugefügt: {0}",
+  "أُضيف: {0}"
+ ],
+ "削除: {0}": [
+  "Removed: {0}",
+  "移除：{0}",
+  "제거: {0}",
+  "Eliminado: {0}",
+  "Retiré : {0}",
+  "Entfernt: {0}",
+  "أُزيل: {0}"
+ ],
+ "（{0}ページ": [
+  "({0} pages",
+  "（{0}个页面",
+  "({0}페이지",
+  "({0} páginas",
+  "({0} pages",
+  "({0} Seiten",
+  "({0} صفحة"
+ ],
+ "・サブカテゴリ{0}件": [
+  " · {0} subcategories",
+  "・{0}个子分类",
+  "・하위 분류 {0}개",
+  " · {0} subcategorías",
+  " · {0} sous-catégories",
+  " · {0} Unterkategorien",
+  " · {0} تصنيف فرعي"
+ ],
+ "カテゴリはまだありません。": [
+  "There are no categories yet.",
+  "尚无分类。",
+  "아직 분류가 없습니다.",
+  "Aún no hay categorías.",
+  "Il n’y a pas encore de catégories.",
+  "Es gibt noch keine Kategorien.",
+  "لا توجد تصنيفات بعد."
+ ],
+ "特別:カテゴリツリー": [
+  "Special:CategoryTree",
+  "Special:分类树",
+  "특수:분류트리",
+  "Especial:ÁrbolDeCategorías",
+  "Spécial:ArborescenceCatégories",
+  "Spezial:Kategoriebaum",
+  "خاص:شجرة التصنيفات"
+ ],
+ "（{0}件": [
+  "({0} items",
+  "（{0}项",
+  "({0}건",
+  "({0} elementos",
+  "({0} éléments",
+  "({0} Einträge",
+  "({0} عنصر"
+ ],
+ "・上位: {0}": [
+  " · Parent: {0}",
+  "・上级：{0}",
+  "・상위: {0}",
+  " · Superior: {0}",
+  " · Parent : {0}",
+  " · Übergeordnet: {0}",
+  " · الأعلى: {0}"
+ ],
+ "全{0}件のサブカテゴリがあります。": [
+  "There are {0} subcategories in total.",
+  "共有{0}个子分类。",
+  "하위 분류가 총 {0}개 있습니다.",
+  "Hay {0} subcategorías en total.",
+  "Il y a {0} sous-catégories au total.",
+  "Es gibt insgesamt {0} Unterkategorien.",
+  "يوجد {0} تصنيفًا فرعيًا إجمالًا."
+ ],
+ "カテゴリ名": [
+  "Category name",
+  "分类名",
+  "분류 이름",
+  "Nombre de categoría",
+  "Nom de la catégorie",
+  "Kategoriename",
+  "اسم التصنيف"
+ ],
+ "カテゴリ名を入力（空欄で全体）": [
+  "Enter a category name (blank for all)",
+  "输入分类名（留空显示全部）",
+  "분류 이름 입력(비우면 전체)",
+  "Introduzca una categoría (vacío para todo)",
+  "Entrez une catégorie (vide pour tout)",
+  "Kategoriename eingeben (leer für alle)",
+  "أدخل اسم تصنيف (فارغ للكل)"
+ ],
+ "カテゴリ「{0}」以下のツリーです。": [
+  "Tree below category “{0}”.",
+  "“{0}”分类以下的树。",
+  "분류 “{0}” 이하의 트리입니다.",
+  "Árbol bajo la categoría «{0}».",
+  "Arborescence sous la catégorie « {0} ».",
+  "Baum unterhalb der Kategorie „{0}“.",
+  "الشجرة أسفل تصنيف «{0}»."
+ ],
+ "この言語版のカテゴリ全体のツリーです。▸でサブカテゴリを開閉できます。": [
+  "Full category tree for this edition. Use ▸ to expand subcategories.",
+  "本语言版的完整分类树。可用▸展开子分类。",
+  "이 언어판 전체 분류 트리입니다. ▸로 하위 분류를 펼칠 수 있습니다.",
+  "Árbol completo de categorías de esta edición. Use ▸ para expandir.",
+  "Arborescence complète des catégories de cette édition. Utilisez ▸ pour développer.",
+  "Vollständiger Kategoriebaum dieser Ausgabe. Mit ▸ Unterkategorien ausklappen.",
+  "شجرة التصنيفات الكاملة لهذه النسخة. استخدم ▸ لتوسيع التصنيفات الفرعية."
+ ],
+ "移動・アップロード・保護・ブロック・削除・編集などの記録です。削除記録にはタイトル・削除者・時刻だけが残り、本文は含まれません。": [
+  "Records of moves, uploads, protection, blocks, deletions and more. Deletion records keep only the title, deleter and time, not the text.",
+  "移动、上传、保护、封禁、删除等记录。删除记录只保留标题、删除者和时间，不含正文。",
+  "이동·업로드·보호·차단·삭제 등의 기록입니다. 삭제 기록에는 제목·삭제자·시각만 남고 본문은 포함되지 않습니다.",
+  "Registros de traslados, subidas, protección, bloqueos, borrados, etc. Los borrados solo conservan título, autor y hora.",
+  "Journaux des renommages, téléversements, protections, blocages, suppressions, etc. Les suppressions ne gardent que titre, auteur et heure.",
+  "Protokolle von Verschiebungen, Uploads, Schutz, Sperren, Löschungen usw. Löschungen behalten nur Titel, Löscher und Zeit.",
+  "سجلات النقل والرفع والحماية والحظر والحذف وغيرها. تحتفظ سجلات الحذف بالعنوان والحاذف والوقت فقط."
+ ],
+ "ログの種類:": [
+  "Log type:",
+  "日志类型：",
+  "기록 종류:",
+  "Tipo de registro:",
+  "Type de journal :",
+  "Logbuchtyp:",
+  "نوع السجل:"
+ ],
+ "実行者:": [
+  "Performer:",
+  "执行者：",
+  "실행자:",
+  "Autor:",
+  "Auteur :",
+  "Ausführender:",
+  "المنفذ:"
+ ],
+ "実行者で絞り込む": [
+  "Filter by performer",
+  "按执行者筛选",
+  "실행자로 필터링",
+  "Filtrar por autor",
+  "Filtrer par auteur",
+  "Nach Ausführendem filtern",
+  "التصفية حسب المنفذ"
+ ],
+ "対象ページ:": [
+  "Target page:",
+  "目标页面：",
+  "대상 문서:",
+  "Página de destino:",
+  "Page cible :",
+  "Zielseite:",
+  "الصفحة المستهدفة:"
+ ],
+ "対象ページで絞り込む": [
+  "Filter by target page",
+  "按目标页面筛选",
+  "대상 문서로 필터링",
+  "Filtrar por página de destino",
+  "Filtrer par page cible",
+  "Nach Zielseite filtern",
+  "التصفية حسب الصفحة المستهدفة"
+ ],
+ "この条件のログはありません。": [
+  "No log entries match these conditions.",
+  "没有符合条件的日志。",
+  "이 조건의 기록이 없습니다.",
+  "No hay registros con estas condiciones.",
+  "Aucune entrée de journal ne correspond.",
+  "Keine Logbucheinträge für diese Bedingungen.",
+  "لا توجد سجلات مطابقة لهذه الشروط."
+ ],
+ "ログAPIを取得できなかったため、最近の更新から表示しています。": [
+  "Could not fetch the log API, so showing recent changes instead.",
+  "无法获取日志API，改为显示最近更改。",
+  "기록 API를 가져오지 못해 최근 바뀜에서 표시합니다.",
+  "No se pudo obtener la API de registros; se muestran cambios recientes.",
+  "Impossible de récupérer l’API des journaux ; affichage des modifications récentes.",
+  "Log-API nicht erreichbar; zeige stattdessen letzte Änderungen.",
+  "تعذر جلب واجهة السجلات، لذا تُعرض أحدث التغييرات."
+ ],
+ "全{0}件中 {1}〜{2}件を表示": [
+  "Showing {1}–{2} of {0}",
+  "显示{0}项中的{1}〜{2}项",
+  "전체 {0}건 중 {1}~{2}건 표시",
+  "Mostrando {1}–{2} de {0}",
+  "Affichage de {1} à {2} sur {0}",
+  "Zeige {1}–{2} von {0}",
+  "عرض {1}–{2} من {0}"
+ ],
+ "前の{0}件": [
+  "Previous {0}",
+  "前{0}项",
+  "이전 {0}건",
+  "{0} anteriores",
+  "{0} précédents",
+  "Vorherige {0}",
+  "{0} السابقة"
+ ],
+ "次の{0}件": [
+  "Next {0}",
+  "后{0}项",
+  "다음 {0}건",
+  "{0} siguientes",
+  "{0} suivants",
+  "Nächste {0}",
+  "{0} التالية"
+ ],
+ "移動リダイレクト": [
+  "Move redirect",
+  "移动重定向",
+  "이동 넘겨주기",
+  "Redirección de traslado",
+  "Redirection de renommage",
+  "Verschiebeweiterleitung",
+  "تحويلة نقل"
+ ],
+ "グループ": [
+  "Group",
+  "用户组",
+  "그룹",
+  "Grupo",
+  "Groupe",
+  "Gruppe",
+  "المجموعة"
+ ],
+ "利用者グループ:": [
+  "User groups:",
+  "用户组：",
+  "사용자 그룹:",
+  "Grupos de usuario:",
+  "Groupes d’utilisateur :",
+  "Benutzergruppen:",
+  "مجموعات المستخدم:"
+ ],
+ "この利用者は現在ブロックされています。": [
+  "This user is currently blocked.",
+  "此用户目前已被封禁。",
+  "이 사용자는 현재 차단되어 있습니다.",
+  "Este usuario está bloqueado actualmente.",
+  "Cet utilisateur est actuellement bloqué.",
+  "Dieser Benutzer ist derzeit gesperrt.",
+  "هذا المستخدم محظور حاليًا."
+ ],
+ "（期限: {0}）": [
+  "(expiry: {0})",
+  "（期限：{0}）",
+  "(기한: {0})",
+  "(vencimiento: {0})",
+  "(expiration : {0})",
+  "(Ablauf: {0})",
+  "(الانتهاء: {0})"
+ ],
+ "初回活動": [
+  "First activity",
+  "首次活动",
+  "첫 활동",
+  "Primera actividad",
+  "Première activité",
+  "Erste Aktivität",
+  "أول نشاط"
+ ],
+ "利用者グループ": [
+  "User groups",
+  "用户组",
+  "사용자 그룹",
+  "Grupos de usuario",
+  "Groupes d’utilisateur",
+  "Benutzergruppen",
+  "مجموعات المستخدم"
+ ],
+ "移動": [
+  "Move",
+  "移动",
+  "이동",
+  "Traslado",
+  "Renommage",
+  "Verschieben",
+  "نقل"
+ ],
+ "作成": [
+  "Creation",
+  "创建",
+  "생성",
+  "Creación",
+  "Création",
+  "Erstellung",
+  "إنشاء"
+ ],
+ "権限変更": [
+  "Rights change",
+  "权限变更",
+  "권한 변경",
+  "Cambio de permisos",
+  "Changement de droits",
+  "Rechteänderung",
+  "تغيير الصلاحيات"
+ ],
+ "改名": [
+  "Rename",
+  "改名",
+  "이름 변경",
+  "Renombrado",
+  "Renommage",
+  "Umbenennung",
+  "إعادة تسمية"
+ ],
+ "統合": [
+  "Merge",
+  "合并",
+  "병합",
+  "Fusión",
+  "Fusion",
+  "Zusammenführung",
+  "دمج"
+ ],
+ "版非表示": [
+  "Revision hiding",
+  "版本隐藏",
+  "판 숨기기",
+  "Ocultación de revisión",
+  "Masquage de version",
+  "Versionsausblendung",
+  "إخفاء النسخ"
+ ],
+ "版非表示解除": [
+  "Revision unhiding",
+  "取消版本隐藏",
+  "판 숨기기 해제",
+  "Desocultación de revisión",
+  "Démasquage de version",
+  "Versionswiedereinblendung",
+  "إلغاء إخفاء النسخ"
+ ],
+ "書き出し": [
+  "Export",
+  "导出",
+  "내보내기",
+  "Exportación",
+  "Export",
+  "Export",
+  "تصدير"
+ ],
+ "インポート": [
+  "Import",
+  "导入",
+  "가져오기",
+  "Importación",
+  "Import",
+  "Import",
+  "استيراد"
+ ],
+ "巡回": [
+  "Patrol",
+  "巡查",
+  "순찰",
+  "Patrulla",
+  "Patrouille",
+  "Kontrolle",
+  "دورية"
+ ],
+ "新規利用者": [
+  "New user",
+  "新用户",
+  "신규 사용자",
+  "Usuario nuevo",
+  "Nouvel utilisateur",
+  "Neuer Benutzer",
+  "مستخدم جديد"
+ ],
+ "感謝": [
+  "Thanks",
+  "感谢",
+  "감사",
+  "Agradecimientos",
+  "Remerciements",
+  "Dank",
+  "شكر"
+ ],
+ "タグ": [
+  "Tag",
+  "标签",
+  "태그",
+  "Etiqueta",
+  "Balise",
+  "Markierung",
+  "وسم"
+ ],
+ "管理者": [
+  "Administrator",
+  "管理员",
+  "관리자",
+  "Administrador",
+  "Administrateur",
+  "Administrator",
+  "إداري"
+ ],
+ "ビューロクラット": [
+  "Bureaucrat",
+  "行政员",
+  "사무관",
+  "Burócrata",
+  "Bureaucrate",
+  "Bürokrat",
+  "بيروقراط"
+ ],
+ "ボット": [
+  "Bot",
+  "机器人",
+  "봇",
+  "Bot",
+  "Robot",
+  "Bot",
+  "بوت"
+ ],
+ "ブロック中": [
+  "Blocked",
+  "已封禁",
+  "차단됨",
+  "Bloqueado",
+  "Bloqué",
+  "Gesperrt",
+  "محظور"
+ ],
+ "自動承認利用者": [
+  "Autoconfirmed user",
+  "自动确认用户",
+  "자동 인증 사용자",
+  "Usuario autoconfirmado",
+  "Utilisateur autoconfirmé",
+  "Automatisch bestätigter Benutzer",
+  "مستخدم مؤكد تلقائيًا"
+ ],
+ "承認済み利用者": [
+  "Confirmed user",
+  "已确认用户",
+  "인증된 사용자",
+  "Usuario confirmado",
+  "Utilisateur confirmé",
+  "Bestätigter Benutzer",
+  "مستخدم مؤكد"
+ ],
+ "巻き戻し者": [
+  "Rollbacker",
+  "回退员",
+  "되돌리기 권한자",
+  "Reversor",
+  "Révoqueur",
+  "Zurücksetzer",
+  "مسترجع"
+ ],
+ "全利用者": [
+  "All users",
+  "所有用户",
+  "모든 사용자",
+  "Todos los usuarios",
+  "Tous les utilisateurs",
+  "Alle Benutzer",
+  "جميع المستخدمين"
+ ],
+ "ファイル移動者": [
+  "File mover",
+  "文件移动员",
+  "파일 이동자",
+  "Trasladador de archivos",
+  "Déplaceur de fichiers",
+  "Dateiverschieber",
+  "ناقل ملفات"
+ ],
+ "巡回者": [
+  "Patroller",
+  "巡查员",
+  "순찰자",
+  "Patrullero",
+  "Patrouilleur",
+  "Kontrolleur",
+  "مراقب"
+ ],
+ "チェックユーザー": [
+  "CheckUser",
+  "用户查核员",
+  "체크유저",
+  "CheckUser",
+  "Vérificateur d’utilisateurs",
+  "CheckUser",
+  "مدقق مستخدمين"
+ ],
+ "秘匿者": [
+  "Oversighter",
+  "监督员",
+  "오버사이트 권한자",
+  "Supervisor",
+  "Masqueur",
+  "Oversighter",
+  "مشرف إخفاء"
+ ],
+ "インターフェース管理者": [
+  "Interface administrator",
+  "界面管理员",
+  "인터페이스 관리자",
+  "Administrador de interfaz",
+  "Administrateur d’interface",
+  "Oberflächenadministrator",
+  "إداري واجهة"
+ ],
+ "テンプレート編集者": [
+  "Template editor",
+  "模板编辑员",
+  "틀 편집자",
+  "Editor de plantillas",
+  "Éditeur de modèles",
+  "Vorlagenbearbeiter",
+  "محرر قوالب"
+ ],
+ "拡張承認利用者": [
+  "Extended confirmed user",
+  "扩展确认用户",
+  "확장 인증 사용자",
+  "Usuario confirmado extendido",
+  "Utilisateur confirmé étendu",
+  "Erweitert bestätigter Benutzer",
+  "مستخدم مؤكد موسع"
+ ],
+ "アカウント作成者": [
+  "Account creator",
+  "账户创建员",
+  "계정 생성자",
+  "Creador de cuentas",
+  "Créateur de comptes",
+  "Kontenersteller",
+  "منشئ حسابات"
+ ],
+ "インポート者": [
+  "Importer",
+  "导入员",
+  "가져오기 권한자",
+  "Importador",
+  "Importateur",
+  "Importeur",
+  "مستورد"
+ ],
+ "カテゴリの親子関係をツリー表示": [
+  "Show category parent/child relations as a tree",
+  "以树形显示分类的父子关系",
+  "분류의 부모-자식 관계를 트리로 표시",
+  "Mostrar la jerarquía de categorías como árbol",
+  "Afficher la hiérarchie des catégories en arbre",
+  "Kategoriehierarchie als Baum anzeigen",
+  "عرض تسلسل التصنيفات كشجرة"
  ]
 };

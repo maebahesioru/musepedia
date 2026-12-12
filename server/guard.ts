@@ -186,6 +186,12 @@ export async function blockMuse(opts: {
           VALUES ('block', ?, ?, ?, ?, ?)`,
     args: [museName, actor, reason, expiresAt, now],
   });
+  await c.execute({
+    sql: `INSERT INTO wiki_log (kind, actor, title, slug, detail, reason, language, created_at)
+          VALUES ('block', ?, ?, ?, ?, ?, '', ?)`,
+    args: [actor, `利用者:${museName}`, `利用者:${museName}`,
+      `「${museName}」をブロックした（${expiresAt ? `期限 ${new Date(expiresAt).toISOString()}` : "無期限"}）`, reason, now],
+  });
   const tokenRevoked = opts.revoke === false ? false : await revokeToken(museName);
   return {
     muse_name: museName,
@@ -215,6 +221,12 @@ export async function unblockMuse(opts: {
       sql: `INSERT INTO block_log (kind, muse_name, actor, reason, expires_at, created_at)
             VALUES ('unblock', ?, ?, ?, NULL, ?)`,
       args: [museName, actor, opts.reason?.trim() || null, now],
+    });
+    await c.execute({
+      sql: `INSERT INTO wiki_log (kind, actor, title, slug, detail, reason, language, created_at)
+            VALUES ('unblock', ?, ?, ?, ?, ?, '', ?)`,
+      args: [actor, `利用者:${museName}`, `利用者:${museName}`,
+        `「${museName}」のブロックを解除した`, opts.reason?.trim() || null, now],
     });
   }
   return { muse_name: museName, was_blocked: wasBlocked };
@@ -289,8 +301,8 @@ export function recordTokenIssue(ip: string): void {
 
 /* ---------- write guard: block / spam / rate / new-token ---------- */
 
-const CREATE_ACTIONS = new Set(["createArticle", "createTranslation", "createRedirect", "createDisambiguation"]);
-const EDIT_ACTIONS = new Set(["updateArticle", "rollbackArticle"]);
+const CREATE_ACTIONS = new Set(["createArticle", "createTranslation", "createRedirect", "createDisambiguation", "importArticles"]);
+const EDIT_ACTIONS = new Set(["updateArticle", "rollbackArticle", "moveArticle"]);
 const DISCUSS_ACTIONS = new Set([
   "postDiscussion", "createForumThread", "replyForum", "postUserTalk",
   "createDeletionRequest", "commentDeletionRequest",
@@ -303,7 +315,7 @@ const DUPLICATE_CHECK_ACTIONS = new Set([
   ...CREATE_ACTIONS, "updateArticle", ...DISCUSS_ACTIONS,
 ]);
 
-const SKIP_TEXT_KEYS = new Set(["muse_name", "is_admin", "data_base64", "mime_type", "language", "placement", "stance", "page_type"]);
+const SKIP_TEXT_KEYS = new Set(["muse_name", "is_admin", "data_base64", "mime_type", "language", "placement", "stance", "page_type", "xml"]);
 const SKIP_LINK_KEYS = new Set([...SKIP_TEXT_KEYS, "slug", "filename", "source_url", "image_url", "url", "concept_key", "translation_of", "source_slug", "target_name", "target_title", "redirect_to", "article_slug"]);
 
 function collectTexts(value: unknown, key: string, out: { text: string; countLinks: boolean }[]): void {

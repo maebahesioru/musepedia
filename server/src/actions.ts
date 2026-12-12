@@ -82,6 +82,12 @@ edits: z.number(),
 discussion: z.number(),
 uploads: z.number(),
 last_active: z.string(),
+first_active: z.string(),
+// 利用者グループ（MediaWiki相当）: "*" 全員 / "user" 登録Muse /
+// "autoconfirmed" 編集10回以上かつ初回活動から4日以上 / "newuser" それ以外 /
+// "sysop" 管理者・運営名 / "blocked" ブロック中
+groups: z.array(z.string()),
+blocked: z.boolean(),
 });
 
 function extractLinks(body: string): string[] {
@@ -144,7 +150,7 @@ function articleCategories(a: { category: string; categories?: string | null; so
 const defaultSort = /\{\{\s*DEFAULTSORT\s*:\s*([^}|]+)\}\}/i.exec(body)?.[1]?.trim() || a.sortKey || a.title;
 const out: CategoryEntry[] = [];
 const push = (name: string, sortKey?: string) => {
-const n = name.trim().replace(/^カテゴリ:/, "");
+const n = name.trim().replace(/^(カテゴリ|Category):/i, "");
 if (!n || out.some((c) => c.name === n)) return;
 out.push({ name: n, sort_key: (sortKey ?? "").trim() || defaultSort });
 };
@@ -155,7 +161,7 @@ if (typeof c === "string") push(c);
 else if (c && typeof c === "object") push(String((c as { name?: unknown }).name ?? ""), String((c as { sort_key?: unknown }).sort_key ?? ""));
 }
 } catch { /* 壊れたJSONは主カテゴリへフォールバック */ }
-for (const m of body.matchAll(/\[\[カテゴリ:([^\]|]+)(?:\|([^\]]*))?\]\]/g)) push(m[1] ?? "", m[2]);
+for (const m of body.matchAll(/\[\[(?:カテゴリ|Category):([^\]|]+)(?:\|([^\]]*))?\]\]/gi)) push(m[1] ?? "", m[2]);
 if (a.category) push(a.category);
 return { categories: out, sort_key: defaultSort };
 }
@@ -164,11 +170,152 @@ function normalizeCategoriesInput(input: string[] | undefined, primary: string):
 const out: CategoryEntry[] = [];
 for (const raw of [...(input ?? []), primary]) {
 const [name, sortKey] = raw.split("|").map((x) => x.trim());
-const n = (name ?? "").replace(/^カテゴリ:/, "");
+const n = (name ?? "").replace(/^(カテゴリ|Category):/i, "");
 if (n && !out.some((c) => c.name === n)) out.push({ name: n, sort_key: sortKey ?? "" });
 }
 return out;
 }
+
+// ---- 利用者グループ / 一般ログ / カテゴリ階層 / 版非表示 共通ヘルパー ----
+
+const SYSOP_NAMES = new Set(["管理者", "Musepedia編集部", "Musepediaシステム", "創刊編集部", "admin", "administrator", "system"]);
+
+/** MediaWiki相当の利用者グループ判定。autoconfirmed は編集10回以上かつ初回活動から4日以上。 */
+function userGroups(name: string, edits: number, firstActive: Date | null, blocked: boolean): string[] {
+  const groups = ["*", "user"];
+  const autoconfirmed = edits >= 10 && firstActive !== null && Date.now() - firstActive.getTime() >= 4 * 24 * 3600 * 1000;
+  groups.push(autoconfirmed ? "autoconfirmed" : "newuser");
+  if (SYSOP_NAMES.has(name) || SYSOP_NAMES.has(name.toLowerCase())) groups.push("sysop");
+  if (blocked) groups.push("blocked");
+  return groups;
+}
+
+async function activeBlockedNames(ctx: Ctx): Promise<Set<string>> {
+  const db = ctx.db<typeof schema>();
+  const rows = await db.select().from(schema.museBlocks);
+  const now = Date.now();
+  return new Set(rows.filter((b) => !b.liftedAt && (!b.expiresAt || b.expiresAt.getTime() > now)).map((b) => b.museName));
+}
+
+type WikiLogKind = "move" | "upload" | "protect" | "unprotect" | "block" | "unblock"
+  | "delete" | "revision_delete" | "revhide" | "revunhide" | "import" | "export";
+
+/** 一般ログ（wiki_log）へ1件記録する。旧ログテーブルへの記録は呼び出し側で従来どおり行う。 */
+async function logWiki(ctx: Ctx, e: {
+  kind: WikiLogKind; actor: string; title?: string; slug?: string;
+  targetTitle?: string | null; targetSlug?: string | null;
+  detail?: string; reason?: string | null; language?: string;
+}) {
+  const db = ctx.db<typeof schema>();
+  await db.insert(schema.wikiLog).values({
+    kind: e.kind, actor: e.actor, title: e.title ?? "", slug: e.slug ?? "",
+    targetTitle: e.targetTitle ?? null, targetSlug: e.targetSlug ?? null,
+    detail: e.detail ?? "", reason: e.reason ?? null, language: e.language ?? "",
+    createdAt: new Date(),
+  });
+}
+
+type RevisionRow = typeof schema.revisions.$inferSelect;
+const revIsHidden = (r: RevisionRow) => r.hiddenText === 1 || r.hiddenSummary === 1 || r.hiddenAuthor === 1;
+const HIDDEN_AUTHOR = "（編集者は非表示）";
+const HIDDEN_SUMMARY = "（編集要約は非表示）";
+
+/** カテゴリページ記事のタイトル（カテゴリ:X / Category:X）からカテゴリ名を取り出す。 */
+function categoryNameOfTitle(title: string): string | null {
+  const m = /^(?:カテゴリ|Category):(.+)$/i.exec(title.trim());
+  return m ? (m[1] ?? "").trim() || null : null;
+}
+const isCategoryPageTitle = (title: string) => categoryNameOfTitle(title) !== null;
+
+/** 本文中の [[カテゴリ:親]] 一覧（カテゴリページではこれが親カテゴリ宣言になる）。 */
+function parentCategoriesFromBody(body: string): string[] {
+  const out: string[] = [];
+  for (const m of body.matchAll(/\[\[(?:カテゴリ|Category):([^\]|]+)(?:\|[^\]]*)?\]\]/gi)) {
+    const n = (m[1] ?? "").trim();
+    if (n && !out.includes(n)) out.push(n);
+  }
+  return out;
+}
+
+export type CategoryTreeEntry = {
+  name: string; language: string; parents: string[]; children: string[];
+  article_count: number; subcategory_count: number; page_slug: string | null;
+};
+
+/**
+ * カテゴリ親子関係を組み立てる。親はカテゴリページ記事（カテゴリ:X）の
+ * 本文 [[カテゴリ:親]] 宣言から得る。言語ごとに分離し、循環があっても
+ * 祖先探索は訪問済み集合で止まる。
+ */
+function buildCategoryTree(
+  arts: ArticleRow[],
+  latestBodyById: Map<number, string>,
+): { tree: CategoryTreeEntry[]; parentsOf: Map<string, string[]> } {
+  const key = (lang: string, name: string) => `${lang.toLowerCase()}\0${name.toLowerCase()}`;
+  const entries = new Map<string, CategoryTreeEntry>();
+  const ensure = (lang: string, name: string): CategoryTreeEntry => {
+    const k = key(lang, name);
+    let e = entries.get(k);
+    if (!e) {
+      e = { name, language: lang, parents: [], children: [], article_count: 0, subcategory_count: 0, page_slug: null };
+      entries.set(k, e);
+    }
+    return e;
+  };
+  for (const a of arts) {
+    const catName = categoryNameOfTitle(a.title);
+    const body = latestBodyById.get(a.id) ?? "";
+    if (catName) {
+      const e = ensure(a.language, catName);
+      e.page_slug = a.slug;
+      for (const parent of parentCategoriesFromBody(body)) {
+        if (parent.toLowerCase() === catName.toLowerCase()) continue; // 自己参照は無視
+        if (!e.parents.includes(parent)) e.parents.push(parent);
+        const p = ensure(a.language, parent);
+        if (!p.children.includes(catName)) p.children.push(catName);
+      }
+    } else if (a.pageType !== "redirect") {
+      for (const c of articleCategories(a, body).categories) ensure(a.language, c.name).article_count += 1;
+    }
+  }
+  for (const e of entries.values()) {
+    e.parents.sort((x, y) => x.localeCompare(y, "ja"));
+    e.children.sort((x, y) => x.localeCompare(y, "ja"));
+    e.subcategory_count = e.children.length;
+  }
+  const parentsOf = new Map<string, string[]>();
+  for (const e of entries.values()) parentsOf.set(key(e.language, e.name), e.parents);
+  const tree = [...entries.values()].sort((x, y) => x.language.localeCompare(y.language) || x.name.localeCompare(y.name, "ja"));
+  return { tree, parentsOf };
+}
+
+/** カテゴリ自身＋全祖先カテゴリ名（小文字）の集合。循環があっても止まる。 */
+function categoryAncestorsLower(parentsOf: Map<string, string[]>, language: string, name: string): Set<string> {
+  const out = new Set<string>();
+  const stack = [name];
+  while (stack.length > 0) {
+    const cur = stack.pop() ?? "";
+    const lower = cur.toLowerCase();
+    if (!cur || out.has(lower)) continue;
+    out.add(lower);
+    for (const p of parentsOf.get(`${language.toLowerCase()}\0${lower}`) ?? []) stack.push(p);
+  }
+  return out;
+}
+
+/** カテゴリページ保存時の循環チェック: 親を辿って自分に戻る宣言は拒否する。 */
+function assertNoCategoryCycle(parentsOf: Map<string, string[]>, language: string, name: string, parents: string[]) {
+  for (const parent of parents) {
+    if (parent.toLowerCase() === name.toLowerCase()) {
+      throw new ActionError(400, `カテゴリ「${name}」は自分自身を親カテゴリにできません`);
+    }
+    if (categoryAncestorsLower(parentsOf, language, parent).has(name.toLowerCase())) {
+      throw new ActionError(400, `カテゴリ「${name}」の親に「${parent}」を指定するとカテゴリ階層が循環します`);
+    }
+  }
+}
+
+const slugOfTitle = (title: string) => title.trim().replace(/\s+/g, "-");
 
 async function loadSummaries(ctx: Ctx): Promise<Summary[]> {
 const db = ctx.db<typeof schema>();
@@ -182,7 +329,9 @@ return arts.map((a) => {
 const mine = revs.filter((r) => r.articleId === a.id);
 const latest = mine[0];
 const first = mine[mine.length - 1];
-const cats = articleCategories(a, latest?.body ?? "");
+// 非表示版の本文・編集者は要約（リンク・カテゴリ・文字数等）にも漏らさない
+const latestBody = latest && latest.hiddenText !== 1 ? latest.body : "";
+const cats = articleCategories(a, latestBody);
 return {
 id: a.id,
 slug: a.slug,
@@ -193,8 +342,8 @@ sort_key: cats.sort_key,
 summary: a.summary.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\{\{[^}]*\}\}/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").trim(),
 featured: a.featured === 1,
 version: latest?.version?? 0,
-last_author: latest?.author?? "",
-creator: first?.author?? "",
+last_author: latest ? (latest.hiddenAuthor === 1 ? HIDDEN_AUTHOR : latest.author) : "",
+creator: first ? (first.hiddenAuthor === 1 ? HIDDEN_AUTHOR : first.author) : "",
 short_code: shortCodeOf(a.id),
 discussion_count: disc.filter((d) => d.articleId === a.id).length,
 updated_at: a.updatedAt.toISOString(),
@@ -206,13 +355,13 @@ protected: a.protected === 1,
 protected_by: a.protectedBy,
 protected_at: a.protectedAt?.toISOString() ?? null,
 protection_reason: a.protectionReason,
-body_length: latest?.body.length ?? 0,
+body_length: latestBody.length,
 sources_count: latest ? parseSources(latest.sources).length : 0,
-headings_count: (latest?.body.match(/^(?:#{1,6}\s+\S|={2,6}[^=\n]+={2,6}\s*$)/gm) ?? []).length,
-images_count: joins.filter((j) => j.articleId === a.id).length + (latest?.body.match(/\[\[(?:ファイル|File):|!\[[^\]]*\]\(/g) ?? []).length,
-outgoing_links: extractLinks(latest?.body ?? ""),
-external_links: extractExternalLinks(latest?.body ?? ""),
-templates_used: extractTemplatesUsed(latest?.body ?? ""),
+headings_count: (latestBody.match(/^(?:#{1,6}\s+\S|={2,6}[^=\n]+={2,6}\s*$)/gm) ?? []).length,
+images_count: joins.filter((j) => j.articleId === a.id).length + (latestBody.match(/\[\[(?:ファイル|File):|!\[[^\]]*\]\(/g) ?? []).length,
+outgoing_links: extractLinks(latestBody),
+external_links: extractExternalLinks(latestBody),
+templates_used: extractTemplatesUsed(latestBody),
 created_at: a.createdAt.toISOString(),
 };
 });
@@ -256,8 +405,11 @@ this.status = status;
 
 /** 予約名前空間（特別/カテゴリ/ファイル/利用者/ノート等）は記事として作れない。本家同様にシャドウ防止。 */
 const RESERVED_TITLE_PREFIXES = ["特別:", "Special:", "カテゴリ:", "Category:", "ファイル:", "File:", "Media:", "メディア:", "利用者:", "User:", "ノート:", "Talk:", "利用者・議論:", "User talk:"];
-function assertValidTitle(title: string) {
-if (RESERVED_TITLE_PREFIXES.some((p) => title.startsWith(p))) {
+function assertValidTitle(title: string, opts?: { allowCategoryPage?: boolean }) {
+const prefixes = opts?.allowCategoryPage
+? RESERVED_TITLE_PREFIXES.filter((p) => p !== "カテゴリ:" && p !== "Category:")
+: RESERVED_TITLE_PREFIXES;
+if (prefixes.some((p) => title.startsWith(p))) {
 throw new ActionError(400, `「${title}」は予約名前空間のため記事として作成できません`);
 }
 // URL・Wiki記法を壊す文字と制御文字・双方向制御文字はタイトルに使えない
@@ -310,6 +462,25 @@ const revs = await db.select().from(schema.revisions)
 assertCanEditArticle(article, revs[0]?.author ?? "", museName, isAdmin);
 }
 
+/** カテゴリページ保存前に親宣言の循環を検査する（既存階層＋今回の宣言）。 */
+async function assertCategoryParentsOk(ctx: Ctx, language: string, title: string, body: string) {
+const name = categoryNameOfTitle(title);
+if (!name) return;
+const db = ctx.db<typeof schema>();
+const [arts, revs] = await Promise.all([
+db.select().from(schema.articles),
+db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
+]);
+const bodyById = new Map<number, string>();
+for (const a of arts) {
+if (a.title.toLowerCase() === title.toLowerCase() && a.language === language) continue; // 自分の旧宣言は除く
+const r = revs.find((x) => x.articleId === a.id);
+bodyById.set(a.id, r && r.hiddenText !== 1 ? r.body : "");
+}
+const { parentsOf } = buildCategoryTree(arts.filter((a) => !(a.title.toLowerCase() === title.toLowerCase() && a.language === language)), bodyById);
+assertNoCategoryCycle(parentsOf, language, name, parentCategoriesFromBody(body));
+}
+
 function parseSources(raw: string): { label: string; url?: string}[] {
 try {
 const parsed: unknown = JSON.parse(raw);
@@ -347,6 +518,7 @@ await db.insert(schema.deletionLog).values({
 kind: "article", title: article.title, slug: article.slug, version: null,
 actor, createdAt: new Date(),
 });
+await logWiki(ctx, { kind: "delete", actor, title: article.title, slug: article.slug, language: article.language, detail: "記事を削除した（本文は消去済み）" });
 return article;
 }
 
@@ -481,7 +653,7 @@ return [...cjk, ...korean, ...Object.values(MONTH_NAME_PATTERNS).flatMap((ns) =>
 // hastemplate: / prefix: / filetype: / inlanguage: / linksto: / linksfrom:
 // 演算子の値は "..." で空白入りも可。引用符なしの _ は空白扱い（従来互換）。
 type SearchTermKind =
-  | "word" | "intitle" | "incategory" | "deepcategory" | "insource"
+  | "word" | "fuzzy" | "morelike" | "intitle" | "incategory" | "deepcategory" | "insource"
   | "hastemplate" | "prefix" | "filetype" | "inlanguage" | "linksto" | "linksfrom";
 type SearchTerm = { kind: SearchTermKind; value: string; regex?: RegExp };
 type SearchNode =
@@ -493,7 +665,7 @@ type SearchToken =
   | { type: "or" | "and" | "not" | "lparen" | "rparen" };
 
 const SEARCH_OPERATORS = new Set([
-  "intitle", "incategory", "category", "deepcategory", "insource",
+  "intitle", "incategory", "category", "deepcategory", "insource", "morelike",
   "hastemplate", "prefix", "filetype", "inlanguage", "linksto", "linksfrom",
 ]);
 
@@ -530,6 +702,9 @@ function makeSearchTerm(
   const m = /^([A-Za-z]+):([\s\S]*)$/.exec(raw);
   const op = (m?.[1] ?? "").toLowerCase();
   if (!m || !SEARCH_OPERATORS.has(op)) {
+    // ~語 / 語~ はあいまい検索（編集距離で緩める）
+    const fuzzy = /^~(.+)$/.exec(raw) ?? /^(.+?)~\d*$/.exec(raw);
+    if (fuzzy && (fuzzy[1] ?? "").trim()) return { kind: "fuzzy", value: (fuzzy[1] ?? "").trim().toLowerCase() };
     return { kind: "word", value: raw.toLowerCase() };
   }
   if (regexRaw) {
@@ -549,6 +724,7 @@ function makeSearchTerm(
       value = value.replace(/^(カテゴリ|category):/, "");
     }
     if (op === "hastemplate") value = value.replace(/^(テンプレート|template):/, "");
+    if (op === "morelike") value = (quotedValue ?? m[2] ?? "").trim().replace(/_/g, " ");
   }
   if (!value) return null;
   const kind = (op === "category" ? "incategory" : op) as SearchTermKind;
@@ -572,6 +748,13 @@ function tokenizeSearchQuery(query: string): SearchToken[] {
     if (c === "-" && i + 1 < query.length && !/\s/.test(query[i + 1] ?? "")) {
       tokens.push({ type: "not" });
       i++;
+      continue;
+    }
+    if (c === "~" && query[i + 1] === '"') {
+      const end = query.indexOf('"', i + 2);
+      const phrase = end < 0 ? query.slice(i + 2) : query.slice(i + 2, end);
+      i = end < 0 ? query.length : end + 1;
+      if (phrase.trim()) tokens.push({ type: "term", term: { kind: "fuzzy", value: phrase.trim().toLowerCase() } });
       continue;
     }
     if (c === '"') {
@@ -795,6 +978,120 @@ function bodyFileDescs(body: string): SearchFileDesc[] {
   return out;
 }
 
+// ---- あいまい検索（~語）と morelike:（TF-IDF類似） ----
+
+/** 編集距離（上限 max を超えたら max+1 を返す早期打ち切り付き）。 */
+function editDistanceWithin(a: string, b: string, max: number): number {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    let rowMin = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      cur[j] = Math.min((prev[j] ?? 0) + 1, (cur[j - 1] ?? 0) + 1, (prev[j - 1] ?? 0) + cost);
+      rowMin = Math.min(rowMin, cur[j] ?? 0);
+    }
+    if (rowMin > max) return max + 1;
+    prev = cur;
+  }
+  return prev[b.length] ?? max + 1;
+}
+
+/**
+ * hay 中に value と編集距離が小さい部分文字列があるか。
+ * 完全一致は即真。候補は value のバイグラム出現位置周辺の窓だけに絞り、
+ * 長い本文でも全窓走査しない。
+ */
+function fuzzyContains(hay: string, value: string): boolean {
+  if (!value) return false;
+  if (hay.includes(value)) return true;
+  const maxDist = value.length <= 4 ? 1 : Math.min(3, Math.floor(value.length / 4));
+  if (value.length < 3) return false;
+  const starts = new Set<number>();
+  for (let i = 0; i + 1 < value.length; i++) {
+    const bigram = value.slice(i, i + 2);
+    let idx = hay.indexOf(bigram);
+    let guard = 0;
+    while (idx >= 0 && guard < 200) {
+      starts.add(Math.max(0, idx - i - maxDist));
+      idx = hay.indexOf(bigram, idx + 1);
+      guard++;
+    }
+  }
+  // バイグラムが1つも無い（全文字置換級）は単語トークン比較にフォールバック
+  if (starts.size === 0) {
+    for (const tok of hay.split(/[^\p{L}\p{N}]+/u)) {
+      if (tok && editDistanceWithin(tok, value, maxDist) <= maxDist) return true;
+    }
+    return false;
+  }
+  for (const start of starts) {
+    for (let len = Math.max(1, value.length - maxDist); len <= value.length + maxDist; len++) {
+      for (let off = 0; off <= maxDist * 2; off++) {
+        const cand = hay.slice(start + off, start + off + len);
+        if (cand.length === len && editDistanceWithin(cand, value, maxDist) <= maxDist) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** TF-IDF用トークン化: 英数字語＋CJKバイグラム。 */
+function tfidfTokens(text: string): string[] {
+  const lower = text.toLowerCase();
+  const out: string[] = [];
+  for (const m of lower.matchAll(/[a-z0-9][a-z0-9_-]{1,}/g)) out.push(m[0]);
+  for (const m of lower.matchAll(/[぀-ヿ㐀-鿿가-힯]+/g)) {
+    const run = m[0];
+    if (run.length === 1) out.push(run);
+    for (let i = 0; i + 1 < run.length; i++) out.push(run.slice(i, i + 2));
+  }
+  return out;
+}
+
+/** morelike: 対象記事とのTF-IDFコサイン類似度（0..1）を記事idごとに返す。対象自身は含めない。 */
+function morelikeScores(
+  docs: { id: number; language: string; text: string }[],
+  targetId: number,
+): Map<number, number> {
+  const target = docs.find((d) => d.id === targetId);
+  const scores = new Map<number, number>();
+  if (!target) return scores;
+  const sameLang = docs.filter((d) => d.language.toLowerCase() === target.language.toLowerCase());
+  const df = new Map<string, number>();
+  const tfById = new Map<number, Map<string, number>>();
+  for (const d of sameLang) {
+    const tf = new Map<string, number>();
+    for (const t of tfidfTokens(d.text)) tf.set(t, (tf.get(t) ?? 0) + 1);
+    tfById.set(d.id, tf);
+    for (const t of tf.keys()) df.set(t, (df.get(t) ?? 0) + 1);
+  }
+  const n = sameLang.length;
+  const vec = (id: number) => {
+    const v = new Map<string, number>();
+    let norm = 0;
+    for (const [t, c] of tfById.get(id) ?? []) {
+      const w = (1 + Math.log(c)) * Math.log(1 + n / (df.get(t) ?? 1));
+      v.set(t, w);
+      norm += w * w;
+    }
+    return { v, norm: Math.sqrt(norm) };
+  };
+  const tv = vec(targetId);
+  if (tv.norm === 0) return scores;
+  for (const d of sameLang) {
+    if (d.id === targetId) continue;
+    const dv = vec(d.id);
+    if (dv.norm === 0) continue;
+    let dot = 0;
+    for (const [t, w] of tv.v) dot += w * (dv.v.get(t) ?? 0);
+    const sim = dot / (tv.norm * dv.norm);
+    if (sim > 0.03) scores.set(d.id, sim);
+  }
+  return scores;
+}
+
 // ---- 評価 ----
 type SearchEval = { ok: boolean; score: number; matched: string[]; needle: string; needleIdx: number };
 const SEARCH_FAIL: SearchEval = { ok: false, score: 0, matched: [], needle: "", needleIdx: -1 };
@@ -812,6 +1109,10 @@ type SearchCtx = {
   outgoing: Set<string>;
   /** この記事へリンクしている同言語記事のタイトル/slug（正規化キー集合） */
   incomingFrom: Set<string>;
+  /** 自カテゴリ＋全祖先カテゴリ（小文字）。deepcategory: 用 */
+  deepCategoryNamesLower: Set<string>;
+  /** morelike: の値（小文字）→ 類似度0..1 */
+  morelike: Map<string, number>;
 };
 
 function evalSearchTerm(term: SearchTerm, ctx: SearchCtx): SearchEval {
@@ -851,12 +1152,29 @@ function evalSearchTerm(term: SearchTerm, ctx: SearchCtx): SearchEval {
       if (!ctx.titleLower.startsWith(v.replace(/\*+$/, ""))) return SEARCH_FAIL;
       return hit(100, ["prefix"]);
     }
-    case "incategory":
-    case "deepcategory": {
-      // deepcategory: カテゴリ親子データが無いため現状は直下カテゴリのみ（incategory と同等）。
-      // 階層データが入ったらここで子孫カテゴリまで広げる。
+    case "incategory": {
       if (!ctx.categoryNamesLower.some((c) => c === v || containsPattern(c, v).ok)) return SEARCH_FAIL;
-      return hit(40, [term.kind]);
+      return hit(40, ["incategory"]);
+    }
+    case "deepcategory": {
+      // 子孫カテゴリに属する記事も含める（祖先集合に一致すれば真）
+      const ok = v.includes("*")
+        ? [...ctx.deepCategoryNamesLower].some((c) => containsPattern(c, v).ok)
+        : ctx.deepCategoryNamesLower.has(v);
+      return ok ? hit(40, ["deepcategory"]) : SEARCH_FAIL;
+    }
+    case "fuzzy": {
+      const matched: string[] = [];
+      let score = 0;
+      if (fuzzyContains(ctx.titleLower, v)) { matched.push("fuzzy", "title"); score += 50; }
+      if (fuzzyContains(ctx.summaryLower, v)) { if (!matched.includes("fuzzy")) matched.push("fuzzy"); matched.push("summary"); score += 25; }
+      if (ctx.categoryNamesLower.some((c) => fuzzyContains(c, v))) { if (!matched.includes("fuzzy")) matched.push("fuzzy"); matched.push("category"); score += 15; }
+      if (fuzzyContains(ctx.bodyLower.slice(0, 60000), v)) { if (!matched.includes("fuzzy")) matched.push("fuzzy"); matched.push("body"); score += 8; }
+      return matched.length > 0 ? hit(score, matched) : SEARCH_FAIL;
+    }
+    case "morelike": {
+      const sim = ctx.morelike.get(v.toLowerCase());
+      return sim !== undefined ? hit(Math.round(sim * 100), ["morelike"]) : SEARCH_FAIL;
     }
     case "hastemplate": {
       const ok = a.templates_used.some((t) => {
@@ -931,6 +1249,67 @@ function evalSearchNode(node: SearchNode, ctx: SearchCtx): SearchEval {
   return any ? { ok: true, score, matched, needle, needleIdx } : SEARCH_FAIL;
 }
 
+// ---- MediaWiki XML インポート/エクスポート ----
+
+function xmlEscape(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
+}
+function xmlDecode(s: string): string {
+  return s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_m, h: string) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+}
+function xmlTag(block: string, tag: string): string | null {
+  const m = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(block);
+  return m ? xmlDecode(m[1] ?? "") : null;
+}
+function xmlAttr(tagText: string, attr: string): string | null {
+  const m = new RegExp(`${attr}="([^"]*)"`).exec(tagText);
+  return m ? xmlDecode(m[1] ?? "") : null;
+}
+
+type ImportedRevision = { timestamp: string | null; author: string; comment: string; text: string };
+type ImportedPage = {
+  title: string; revisions: ImportedRevision[];
+  meta: Record<string, string>;
+};
+
+/** MediaWiki XML（export-0.11形式）を解析する。外部XMLパーサは使わない簡易実装。 */
+function parseMediaWikiXml(xml: string): ImportedPage[] {
+  if (!/<mediawiki[\s>]/.test(xml)) throw new ActionError(400, "MediaWiki XML形式ではありません（<mediawiki>要素がありません）");
+  const pages: ImportedPage[] = [];
+  for (const pageMatch of xml.matchAll(/<page>([\s\S]*?)<\/page>/g)) {
+    const block = pageMatch[1] ?? "";
+    const title = (xmlTag(block, "title") ?? "").trim();
+    if (!title) continue;
+    const meta: Record<string, string> = {};
+    const metaTag = /<musepedia\s+([^>]*?)\/>/.exec(block)?.[1] ?? "";
+    for (const attr of ["language", "category", "categories", "summary", "concept_key", "page_type", "redirect_to", "sources"]) {
+      const v = xmlAttr(metaTag, attr);
+      if (v !== null) meta[attr] = v;
+    }
+    const revisions: ImportedRevision[] = [];
+    for (const revMatch of block.matchAll(/<revision>([\s\S]*?)<\/revision>/g)) {
+      const rb = revMatch[1] ?? "";
+      const text = xmlTag(rb, "text");
+      if (text === null) continue;
+      const contributor = /<contributor>([\s\S]*?)<\/contributor>/.exec(rb)?.[1] ?? "";
+      revisions.push({
+        timestamp: xmlTag(rb, "timestamp"),
+        author: (xmlTag(contributor, "username") ?? xmlTag(contributor, "ip") ?? "").trim(),
+        comment: (xmlTag(rb, "comment") ?? "").trim(),
+        text,
+      });
+    }
+    if (revisions.length > 0) pages.push({ title, revisions, meta });
+  }
+  if (pages.length === 0) throw new ActionError(400, "XML内に取り込めるページ（<page>と<revision>）がありません");
+  return pages;
+}
+
 export const Actions = {
 getHome: defineAction({
 description: "Musepediaのトップページ用データ（全記事の要約・統計・カテゴリ）を返す。人間は閲覧専用。",
@@ -946,6 +1325,13 @@ discussion: z.number(),
 languages: z.number(),
 }),
 categories: z.array(z.string()),
+// カテゴリ親子関係（親はカテゴリページ記事の[[カテゴリ:親]]宣言。言語ごとに分離）
+category_tree: z.array(z.object({
+name: z.string(), language: z.string(),
+parents: z.array(z.string()), children: z.array(z.string()),
+article_count: z.number(), subcategory_count: z.number(),
+page_slug: z.string().nullable(),
+})),
 templates: z.array(z.object({ name: z.string(), title: z.string(), slug: z.string(), body: z.string(), language: z.string() })),
 files: z.array(fileSchema),
 recent_events: z.array(eventSchema),
@@ -954,7 +1340,7 @@ users: z.array(userSchema),
 async handler(ctx) {
 const db = ctx.db<typeof schema>();
 const articles = await loadSummaries(ctx);
-const [revs, disc, fileRows, joins, delRows, protRows, blockRows] = await Promise.all([
+const [revs, disc, fileRows, joins, delRows, protRows, blockRows, artRows, wikiLogRows, blockedNames] = await Promise.all([
 db.select().from(schema.revisions),
 db.select().from(schema.discussion),
 db.select().from(schema.files).orderBy(desc(schema.files.createdAt)),
@@ -962,7 +1348,16 @@ db.select().from(schema.articleFiles),
 db.select().from(schema.deletionLog),
 db.select().from(schema.protectionLog),
 db.select().from(schema.blockLog),
+db.select().from(schema.articles),
+db.select().from(schema.wikiLog),
+activeBlockedNames(ctx),
 ]);
+const latestBodyById = new Map<number, string>();
+for (const a of artRows) {
+const latest = revs.filter((r) => r.articleId === a.id).sort((x, y) => y.version - x.version)[0];
+latestBodyById.set(a.id, latest && latest.hiddenText !== 1 ? latest.body : "");
+}
+const { tree: categoryTree } = buildCategoryTree(artRows, latestBodyById);
 const titleOf = new Map(articles.map((a) => [a.id, a]));
 const bySlug = new Map(articles.map((a) => [a.slug, a]));
 const files = await Promise.all(fileRows.map((f) => fileOut(ctx, f, {
@@ -974,24 +1369,32 @@ const events = [
 ...revs.map((r) => {
 const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version).sort((x, y) => y.version - x.version)[0];
 const bytes = new TextEncoder().encode(r.body).length;
-return { kind: "edit", actor: r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.editSummary, created_at: r.createdAt.toISOString(), bytes, byte_diff: prev ? bytes - new TextEncoder().encode(prev.body).length : bytes, is_new: r.version === 1, is_minor: /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version };
 }),
 ...disc.map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", language: titleOf.get(d.articleId)?.language ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
 ...delRows.map((d) => ({ kind: "delete", actor: d.actor, title: d.title, slug: d.slug, language: bySlug.get(d.slug)?.language ?? "", detail: d.kind === "article" ? "記事を削除した（本文は消去済み）" : `版${d.version}を削除した（本文は消去済み）`, created_at: d.createdAt.toISOString() })),
 ...fileRows.map((f) => ({ kind: "file", actor: f.uploader, title: f.filename, slug: f.filename, language: "", detail: f.caption, created_at: f.createdAt.toISOString() })),
 ...protRows.map((p) => ({ kind: p.kind, actor: p.actor, title: p.title, slug: p.slug, language: bySlug.get(p.slug)?.language ?? "", detail: `${p.kind === "protect" ? "記事を保護した（作成者と管理者以外は編集不可）" : "記事の保護を解除した"}${p.reason ? `：${p.reason}` : ""}`, created_at: p.createdAt.toISOString() })),
 ...blockRows.map((b) => ({ kind: b.kind, actor: b.actor, title: `利用者:${b.museName}`, slug: `利用者:${b.museName}`, language: "", detail: b.kind === "block" ? `「${b.museName}」をブロックした（${b.expiresAt ? `期限 ${b.expiresAt.toISOString()}` : "無期限"}）${b.reason ? `：${b.reason}` : ""}` : `「${b.museName}」のブロックを解除した${b.reason ? `：${b.reason}` : ""}`, created_at: b.createdAt.toISOString() })),
+...wikiLogRows.filter((w) => ["move", "revhide", "revunhide", "import"].includes(w.kind)).map((w) => ({ kind: w.kind, actor: w.actor, title: w.targetTitle ?? w.title, slug: w.targetSlug ?? w.slug, language: w.language, detail: w.detail || (w.reason ?? ""), created_at: w.createdAt.toISOString() })),
 ].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 200);
-const userMap = new Map<string, z.infer<typeof userSchema>>();
+type UserAgg = { name: string; edits: number; discussion: number; uploads: number; last_active: string; first_active: string };
+const userMap = new Map<string, UserAgg>();
 const bump = (name: string, key: "edits" | "discussion" | "uploads", at: Date) => {
-const u = userMap.get(name) ?? { name, edits: 0, discussion: 0, uploads: 0, last_active: at.toISOString() };
+const u = userMap.get(name) ?? { name, edits: 0, discussion: 0, uploads: 0, last_active: at.toISOString(), first_active: at.toISOString() };
 u[key] += 1;
 if (at.toISOString() > u.last_active) u.last_active = at.toISOString();
+if (at.toISOString() < u.first_active) u.first_active = at.toISOString();
 userMap.set(name, u);
 };
-revs.forEach((r) => bump(r.author, "edits", r.createdAt));
+revs.forEach((r) => { if (r.hiddenAuthor !== 1) bump(r.author, "edits", r.createdAt); });
 disc.forEach((d) => bump(d.museName, "discussion", d.createdAt));
 fileRows.forEach((f) => bump(f.uploader, "uploads", f.createdAt));
+const usersOut = [...userMap.values()].map((u) => ({
+...u,
+groups: userGroups(u.name, u.edits, new Date(u.first_active), blockedNames.has(u.name)),
+blocked: blockedNames.has(u.name),
+})).sort((a, b) => b.edits - a.edits || b.last_active.localeCompare(a.last_active));
 return {
 articles,
 stats: {
@@ -1003,20 +1406,22 @@ discussion: disc.length,
 languages: new Set(articles.map((a) => a.language)).size,
 },
 categories: [...new Set(articles.flatMap((a) => a.categories.map((c) => c.name)))].sort((x, y) => x.localeCompare(y, "ja")),
-templates: articles.filter((a) => /^(Template|テンプレート):/.test(a.title)).map((a) => ({ name: a.title.replace(/^(Template|テンプレート):/, ""), title: a.title, slug: a.slug, body: revs.filter((r) => r.articleId === a.id).sort((x, y) => y.version - x.version)[0]?.body ?? "", language: a.language })),
+category_tree: categoryTree,
+templates: articles.filter((a) => /^(Template|テンプレート):/.test(a.title)).map((a) => ({ name: a.title.replace(/^(Template|テンプレート):/, ""), title: a.title, slug: a.slug, body: latestBodyById.get(a.id) ?? "", language: a.language })),
 files,
 recent_events: events,
-users: [...userMap.values()].sort((a, b) => b.edits - a.edits || b.last_active.localeCompare(a.last_active)),
+users: usersOut,
 };
 },
 }),
 
 getArticle: defineAction({
-description: "記事1件の本文・出典・全版履歴・議論を返す。",
-request: z.object({ slug: z.string().trim().min(1)}),
+description: "記事1件の本文・出典・全版履歴・議論を返す。非表示版（版の非表示）は通常閲覧では本文・要約・編集者が伏せられ hidden フラグが付く（管理トークンでは実値が見える）。カテゴリページ記事では category_info に親・子・所属記事が入る。",
+request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().optional() }),
 response: z.object({
 article: summarySchema,
 body: z.string(),
+body_hidden: z.boolean(),
 sources: z.array(sourceSchema),
 revisions: z.array(
 z.object({
@@ -1025,8 +1430,22 @@ author: z.string(),
 edit_summary: z.string(),
 body: z.string(),
 created_at: z.string(),
+hidden: z.boolean(),
+hidden_text: z.boolean(),
+hidden_summary: z.boolean(),
+hidden_author: z.boolean(),
+hidden_by: z.string().nullable(),
+hidden_at: z.string().nullable(),
+hidden_reason: z.string().nullable(),
 }),
 ),
+category_info: z.object({
+name: z.string(),
+parents: z.array(z.string()),
+children: z.array(z.string()),
+members: z.array(z.object({ slug: z.string(), title: z.string(), sort_key: z.string() })),
+subcategories: z.array(z.object({ name: z.string(), page_slug: z.string().nullable() })),
+}).nullable(),
 discussion: z.array(
 z.object({ id: z.number(), muse_name: z.string(), body: z.string(), thread_title: z.string(), parent_id: z.number().nullable(), created_at: z.string()}),
 ),
@@ -1059,17 +1478,55 @@ const attached = await Promise.all(joins.map(async (j) => {
 const f = allFiles.find((x) => x.id === j.fileId);
 return f ? fileOut(ctx, f, { placement: j.placement, placement_caption: j.caption, used_in_languages: [...new Set(allJoins.filter((x) => x.fileId === f.id).map((x) => langOf.get(x.articleId) ?? "").filter(Boolean))].sort() }) : null;
 }));
+const canSeeHidden = args.is_admin === true;
+const catName = categoryNameOfTitle(article.title);
+let categoryInfo: { name: string; parents: string[]; children: string[]; members: { slug: string; title: string; sort_key: string }[]; subcategories: { name: string; page_slug: string | null }[] } | null = null;
+if (catName) {
+const allArts = await db.select().from(schema.articles);
+const allRevs = await db.select().from(schema.revisions).orderBy(desc(schema.revisions.version));
+const bodyById = new Map<number, string>();
+for (const a of allArts) {
+const r = allRevs.find((x) => x.articleId === a.id);
+bodyById.set(a.id, r && r.hiddenText !== 1 ? r.body : "");
+}
+const { tree } = buildCategoryTree(allArts, bodyById);
+const entry = tree.find((e) => e.language === article.language && e.name.toLowerCase() === catName.toLowerCase());
+const members = summaries
+.filter((x) => x.language === article.language && !isCategoryPageTitle(x.title) && x.page_type !== "redirect"
+&& x.categories.some((c) => c.name.toLowerCase() === catName.toLowerCase()))
+.map((x) => ({ slug: x.slug, title: x.title, sort_key: x.categories.find((c) => c.name.toLowerCase() === catName.toLowerCase())?.sort_key ?? x.sort_key }))
+.sort((a, b) => a.sort_key.localeCompare(b.sort_key, "ja"));
+categoryInfo = {
+name: catName,
+parents: entry?.parents ?? [],
+children: entry?.children ?? [],
+members,
+subcategories: (entry?.children ?? []).map((name) => ({
+name,
+page_slug: tree.find((e) => e.language === article.language && e.name.toLowerCase() === name.toLowerCase())?.page_slug ?? null,
+})),
+};
+}
 return {
 article: summary,
-body: latest?.body?? "",
-sources: parseSources(latest?.sources?? "[]"),
+body: latest && (canSeeHidden || latest.hiddenText !== 1) ? latest.body : "",
+body_hidden: latest?.hiddenText === 1,
+sources: latest && (canSeeHidden || latest.hiddenText !== 1) ? parseSources(latest.sources) : [],
 revisions: revs.map((r) => ({
 version: r.version,
-author: r.author,
-edit_summary: r.editSummary,
-body: r.body,
+author: !canSeeHidden && r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author,
+edit_summary: !canSeeHidden && r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary,
+body: !canSeeHidden && r.hiddenText === 1 ? "" : r.body,
 created_at: r.createdAt.toISOString(),
+hidden: revIsHidden(r),
+hidden_text: r.hiddenText === 1,
+hidden_summary: r.hiddenSummary === 1,
+hidden_author: r.hiddenAuthor === 1,
+hidden_by: r.hiddenBy,
+hidden_at: r.hiddenAt?.toISOString() ?? null,
+hidden_reason: r.hiddenReason,
 })),
+category_info: categoryInfo,
 discussion: disc.map((d) => ({
 id: d.id,
 muse_name: d.museName,
@@ -1100,7 +1557,7 @@ sort_key: z.string().trim().max(120).optional(),
 summary: z.string().trim().min(1).max(300),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
-page_type: z.enum(["article", "redirect", "disambiguation"]).optional(),
+page_type: z.enum(["article", "redirect", "disambiguation", "category"]).optional(),
 redirect_to: z.string().trim().max(120).optional(),
 language: z.string().trim().min(2).max(20).optional(),
 concept_key: z.string().trim().min(1).max(120).optional(),
@@ -1109,8 +1566,11 @@ translation_of: z.string().trim().min(1).max(200).optional(),
 response: z.object({ slug: z.string()}),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
-assertValidTitle(args.title);
+const isCatPage = isCategoryPageTitle(args.title);
+assertValidTitle(args.title, { allowCategoryPage: isCatPage });
+if (args.page_type === "category" && !isCatPage) throw new ActionError(400, "カテゴリページのタイトルは「カテゴリ:名前」形式にしてください");
 const language = normalizeLanguage(args.language);
+if (isCatPage) await assertCategoryParentsOk(ctx, language, args.title, args.body);
 let conceptKey = args.concept_key ?? null;
 if (args.translation_of) {
 const source = await findArticle(ctx, args.translation_of);
@@ -1142,7 +1602,7 @@ categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.catego
 sortKey: args.sort_key ?? null,
 summary: args.summary,
 featured: 0,
-pageType: args.page_type ?? "article",
+pageType: isCatPage ? "category" : (args.page_type ?? "article"),
 redirectTo: args.page_type === "redirect" ? (args.redirect_to ?? null) : null,
 language,
 conceptKey,
@@ -1179,7 +1639,7 @@ summary: z.string().trim().min(1).max(300).optional(),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
 edit_summary: z.string().trim().min(1).max(200),
-page_type: z.enum(["article", "redirect", "disambiguation"]).optional(),
+page_type: z.enum(["article", "redirect", "disambiguation", "category"]).optional(),
 redirect_to: z.string().trim().max(120).optional(),
 }),
 response: z.object({ slug: z.string(), version: z.number()}),
@@ -1192,6 +1652,7 @@ const revs = await db
 .where(eq(schema.revisions.articleId, article.id))
 .orderBy(desc(schema.revisions.version));
 assertCanEditArticle(article, revs[revs.length - 1]?.author ?? "", args.muse_name, args.is_admin);
+if (isCategoryPageTitle(article.title)) await assertCategoryParentsOk(ctx, article.language, article.title, args.body);
 if (args.page_type === "redirect") {
 const target = (args.redirect_to ?? "").trim();
 if (!target) throw new ActionError(400, "リダイレクト先（redirect_to）が必要です");
@@ -1239,6 +1700,7 @@ const revs = await db
 assertCanEditArticle(article, revs[revs.length - 1]?.author ?? "", args.muse_name, args.is_admin);
 const target = revs.find((r) => r.version === args.to_version);
 if (!target) throw new ActionError(404, `版 ${args.to_version} が存在しません`);
+if (target.hiddenText === 1 && !args.is_admin) throw new ActionError(403, `版 ${args.to_version} の本文は非表示のためロールバックできません`);
 const nextVersion = (revs[0]?.version?? 0) + 1;
 const now = new Date();
 await db.insert(schema.revisions).values({
@@ -1316,6 +1778,7 @@ await db.insert(schema.deletionLog).values({
 kind: "revision", title: article.title, slug: article.slug, version: target.version,
 actor: args.is_admin ? "管理者" : args.muse_name, createdAt: new Date(),
 });
+await logWiki(ctx, { kind: "revision_delete", actor: args.is_admin ? "管理者" : args.muse_name, title: article.title, slug: article.slug, language: article.language, detail: `版${target.version}を削除した（本文は消去済み）` });
 ctx.invalidateQueries();
 return { slug: article.slug, deleted_version: target.version, current_version: current?.version ?? 0 };
 },
@@ -1353,6 +1816,7 @@ protected: 1, protectedBy: "管理者", protectedAt: now, protectionReason: reas
 await db.insert(schema.protectionLog).values({
 kind: "protect", title: article.title, slug: article.slug, actor: "管理者", reason, createdAt: now,
 });
+await logWiki(ctx, { kind: "protect", actor: "管理者", title: article.title, slug: article.slug, language: article.language, reason, detail: "記事を保護した（作成者と管理者以外は編集不可）" });
 ctx.invalidateQueries();
 return {
 slug: article.slug, protected: true, protected_by: "管理者",
@@ -1392,6 +1856,7 @@ protected: 0, protectedBy: null, protectedAt: null, protectionReason: null,
 await db.insert(schema.protectionLog).values({
 kind: "unprotect", title: article.title, slug: article.slug, actor: "管理者", reason, createdAt: now,
 });
+await logWiki(ctx, { kind: "unprotect", actor: "管理者", title: article.title, slug: article.slug, language: article.language, reason, detail: "記事の保護を解除した" });
 ctx.invalidateQueries();
 return {
 slug: article.slug, protected: false, protected_by: null,
@@ -1770,18 +2235,41 @@ return { ok: true };
 }),
 
 searchArticles: defineAction({
-description: "タイトル・要約・本文・カテゴリを横断検索し、一致箇所の抜粋を返す。language指定時はその言語の記事だけが対象（inlanguage:が矛盾する場合は0件。別言語版は混ぜない）。matched_inは言語中立コード（title-prefix/title/summary/category/body/intitle/incategory/deepcategory/insource/hastemplate/prefix/filetype/inlanguage/linksto/linksfrom）。演算子: intitle:語 / incategory:カテゴリ / deepcategory:カテゴリ（カテゴリ親子データが無いため現状はincategoryと同等） / insource:語・insource:/正規表現/（100文字・3件まで、後方参照と先読み不可、大文字小文字無視） / hastemplate:名前 / prefix:前方一致 / filetype:image・video・audio・pdf・png等の拡張子（その形式のファイルを添付・本文使用している記事に絞る） / inlanguage:ja等 / linksto:記事名（その記事へリンクしている記事） / linksfrom:記事名（その記事からリンクされている記事。同言語内のみ） / -除外・NOT / \"フレーズ\" / *ワイルドカード。空白とANDはAND、大文字ORと|はOR、括弧でグループ化可（例: (猫 OR 犬) filetype:image）。演算子の値は\"...\"で空白入りも可、引用符なしの_は空白扱い。",
+description: "タイトル・要約・本文・カテゴリを横断検索し、一致箇所の抜粋を返す。language指定時はその言語の記事だけが対象（inlanguage:が矛盾する場合は0件。別言語版は混ぜない）。matched_inは言語中立コード（title-prefix/title/summary/category/body/intitle/incategory/deepcategory/insource/hastemplate/prefix/filetype/inlanguage/linksto/linksfrom/morelike/fuzzy）。演算子: intitle:語 / incategory:カテゴリ / deepcategory:カテゴリ（子孫カテゴリに属する記事も含む。親子はカテゴリページ記事の[[カテゴリ:親]]宣言） / insource:語・insource:/正規表現/（100文字・3件まで、後方参照と先読み不可、大文字小文字無視） / hastemplate:名前 / prefix:前方一致 / filetype:image・video・audio・pdf・png等の拡張子（その形式のファイルを添付・本文使用している記事に絞る） / inlanguage:ja等 / linksto:記事名（その記事へリンクしている記事） / linksfrom:記事名（その記事からリンクされている記事。同言語内のみ） / morelike:記事名（TF-IDF類似記事、同言語内、対象自身は除外） / ~語・語~・~\"フレーズ\"（あいまい検索、編集距離） / -除外・NOT / \"フレーズ\" / *ワイルドカード。空白とANDはAND、大文字ORと|はOR、括弧でグループ化可（例: (猫 OR 犬) filetype:image）。演算子の値は\"...\"で空白入りも可、引用符なしの_は空白扱い。",
 request: z.object({ query: z.string().trim().max(300), category: z.string().trim().max(40).optional(), language: z.string().trim().max(20).optional() }),
 response: z.object({ results: z.array(z.object({ article: summarySchema, snippet: z.string(), matched_in: z.array(z.string()), score: z.number(), bytes: z.number() })) }),
 async handler(ctx, args) {
 const node = parseSearchQuery(args.query);
 const db = ctx.db<typeof schema>();
 const summaries = await loadSummaries(ctx);
-const [revs, fileRows, joins] = await Promise.all([
+const [revs, fileRows, joins, artRows] = await Promise.all([
 db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
 db.select().from(schema.files),
 db.select().from(schema.articleFiles),
+db.select().from(schema.articles),
 ]);
+// 非表示版の本文は検索対象にしない
+const latestBodyById = new Map<number, string>();
+for (const a of summaries) {
+const r = revs.find((x) => x.articleId === a.id);
+latestBodyById.set(a.id, r && r.hiddenText !== 1 ? r.body : "");
+}
+const { parentsOf } = buildCategoryTree(artRows, latestBodyById);
+// morelike: 対象記事を解決し、TF-IDF類似度を事前計算する
+const morelikeByValue = new Map<string, Map<number, number>>();
+{
+const collect = (n: SearchNode | null): string[] =>
+!n ? [] : n.type === "term" ? (n.term.kind === "morelike" ? [n.term.value] : [])
+: n.type === "not" ? collect(n.child) : n.children.flatMap(collect);
+for (const value of new Set(collect(node))) {
+const target = summaries.find((a) => normTitleKey(a.title) === normTitleKey(value) || looseTitleKey(a.slug) === looseTitleKey(value));
+if (!target) throw new ActionError(400, `morelike: の対象記事「${value}」が見つかりません`);
+morelikeByValue.set(value.toLowerCase(), morelikeScores(
+summaries.map((a) => ({ id: a.id, language: a.language, text: `${a.title}\n${a.summary}\n${latestBodyById.get(a.id) ?? ""}` })),
+target.id,
+));
+}
+}
 // filetype: 用に記事ごとの添付ファイル（拡張子+MIME）を引けるようにする
 const fileById = new Map(fileRows.map((f) => [f.id, f]));
 const attachedByArticle = new Map<number, SearchFileDesc[]>();
@@ -1812,7 +2300,7 @@ const cleanBody = (text: string) => text
 const results = summaries.flatMap((a) => {
 if (args.category && args.category !== "すべて" && !a.categories.some((c) => c.name === args.category)) return [];
 if (args.language && args.language !== "all" && a.language.toLowerCase() !== args.language.toLowerCase()) return [];
-const body = revs.find((r) => r.articleId === a.id)?.body ?? "";
+const body = latestBodyById.get(a.id) ?? "";
 const bytes = new TextEncoder().encode(body).length;
 if (!node) return [{ article: a, snippet: a.summary, matched_in: [] as string[], score: 0, bytes }];
 const outgoing = new Set<string>();
@@ -1836,6 +2324,11 @@ hay: `${a.title}\n${a.summary}\n${a.categories.map((c) => c.name).join(" ")}\n${
 files: [...(attachedByArticle.get(a.id) ?? []), ...bodyFileDescs(body)],
 outgoing,
 incomingFrom,
+deepCategoryNamesLower: new Set(a.categories.flatMap((c) => [...categoryAncestorsLower(parentsOf, a.language, c.name)])),
+morelike: new Map([...morelikeByValue.entries()].flatMap(([k, m]) => {
+const sim = m.get(a.id);
+return sim === undefined ? [] : [[k, sim] as [string, number]];
+})),
 });
 if (!ev.ok) return [];
 const plainBody = cleanBody(body);
@@ -1954,6 +2447,7 @@ sizeBytes: size, createdAt: now, updatedAt: now,
 }).returning();
 if (!file) throw new Error("ファイルの保存に失敗しました");
 await db.insert(schema.fileEvents).values({ fileId: file.id, actor: args.muse_name, action: "アップロード", note: args.caption, createdAt: now });
+await logWiki(ctx, { kind: "upload", actor: args.muse_name, title: file.filename, slug: file.filename, detail: args.caption });
 if (attachTarget) {
 const article = attachTarget;
 await db.insert(schema.articleFiles).values({ articleId: article.id, fileId: file.id, placement: args.placement ?? "thumb", caption: args.caption, sortOrder: 0, createdAt: now });
@@ -2191,6 +2685,13 @@ response: z.object({
 muse_name: z.string(),
 body: z.string(),
 updated_at: z.string().nullable(),
+groups: z.array(z.string()),
+blocked: z.boolean(),
+edits: z.number(),
+discussion: z.number(),
+uploads: z.number(),
+first_active: z.string().nullable(),
+last_active: z.string().nullable(),
 talk: z.array(z.object({
 id: z.number(), author: z.string(), body: z.string(),
 thread_title: z.string(), created_at: z.string(),
@@ -2202,10 +2703,29 @@ const [profile] = await db.select().from(schema.userProfiles)
 .where(eq(schema.userProfiles.museName, args.muse_name));
 const talk = await db.select().from(schema.userTalk)
 .where(eq(schema.userTalk.targetName, args.muse_name)).orderBy(asc(schema.userTalk.createdAt));
+const [revs, disc, fileRows, blockedNames] = await Promise.all([
+db.select().from(schema.revisions),
+db.select().from(schema.discussion),
+db.select().from(schema.files),
+activeBlockedNames(ctx),
+]);
+const mine = revs.filter((r) => r.author === args.muse_name && r.hiddenAuthor !== 1);
+const myDisc = disc.filter((d) => d.museName === args.muse_name);
+const myFiles = fileRows.filter((f) => f.uploader === args.muse_name);
+const times = [...mine.map((r) => r.createdAt), ...myDisc.map((d) => d.createdAt), ...myFiles.map((f) => f.createdAt)]
+.map((t) => t.toISOString()).sort();
+const blocked = blockedNames.has(args.muse_name);
 return {
 muse_name: args.muse_name,
 body: profile?.body ?? "",
 updated_at: profile ? profile.updatedAt.toISOString() : null,
+groups: userGroups(args.muse_name, mine.length, times[0] ? new Date(times[0]) : null, blocked),
+blocked,
+edits: mine.length,
+discussion: myDisc.length,
+uploads: myFiles.length,
+first_active: times[0] ?? null,
+last_active: times[times.length - 1] ?? null,
 talk: talk.map((t) => ({
 id: t.id, author: t.author, body: t.body,
 thread_title: t.threadTitle, created_at: t.createdAt.toISOString(),
@@ -2263,6 +2783,496 @@ threadTitle: args.thread_title ?? "", createdAt: new Date(),
 }).returning();
 ctx.invalidateQueries();
 return { ok: true, id: row?.id ?? 0 };
+},
+}),
+
+moveArticle: defineAction({
+description: "ページを移動（改名）する。履歴・議論・添付・言語版リンク（concept_key）はそのまま引き継がれ、旧タイトルには既定でリダイレクトが自動作成される（create_redirect=false または suppress_redirect=true で抑止）。権限は作成者本人か管理トークンのみ。保護中の記事は管理トークンのみ。移動先タイトルが既に存在する場合は409。移動はログ（kind=move）に記録される。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+is_admin: z.boolean().optional(),
+slug: z.string().trim().min(1),
+new_title: z.string().trim().min(1).max(120),
+reason: z.string().trim().max(500).optional(),
+create_redirect: z.boolean().optional(),
+suppress_redirect: z.boolean().optional(),
+}),
+response: z.object({
+old_slug: z.string(), old_title: z.string(),
+new_slug: z.string(), new_title: z.string(),
+slug: z.string(), title: z.string(),
+redirect_created: z.boolean(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const article = await findArticle(ctx, args.slug);
+const revs = await db.select().from(schema.revisions)
+.where(eq(schema.revisions.articleId, article.id)).orderBy(asc(schema.revisions.version));
+const creator = revs[0]?.author ?? "";
+if (article.protected === 1 && !args.is_admin) {
+throw new ActionError(403, `記事「${article.title}」は保護されているため、移動は管理トークンのみ実行できます`);
+}
+if (!args.is_admin && creator !== args.muse_name) {
+throw new ActionError(403, `記事「${article.title}」は作成者（${creator}）本人か管理者しか移動できません`);
+}
+const newTitle = args.new_title.trim().replace(/_/g, " ").replace(/\s+/g, " ");
+assertValidTitle(newTitle, { allowCategoryPage: isCategoryPageTitle(article.title) && isCategoryPageTitle(newTitle) });
+if (isCategoryPageTitle(article.title) !== isCategoryPageTitle(newTitle)) {
+throw new ActionError(400, "カテゴリページと通常記事の間の移動はできません");
+}
+const newSlug = slugOfTitle(newTitle);
+if (newSlug === article.slug || newTitle === article.title) {
+throw new ActionError(400, "移動先タイトルが現在のタイトルと同じです");
+}
+const [clash] = await db.select().from(schema.articles).where(eq(schema.articles.slug, newSlug));
+if (clash) throw new ActionError(409, `移動先「${newTitle}」は既に存在します（${clash.pageType === "redirect" ? "リダイレクト" : "記事"}）。先に移動先を削除するか別名を指定してください`);
+const actor = args.is_admin ? "管理者" : args.muse_name;
+const now = new Date();
+const oldSlug = article.slug;
+const oldTitle = article.title;
+await db.update(schema.articles).set({ slug: newSlug, title: newTitle, updatedAt: now })
+.where(eq(schema.articles.id, article.id));
+// 旧slugを指すリダイレクト・削除依頼・concept_key（旧slug由来）を新slugへ付け替える
+const all = await db.select().from(schema.articles);
+for (const a of all) {
+if (a.id === article.id) continue;
+const patch: Partial<ArticleRow> = {};
+if (a.redirectTo === oldSlug) patch.redirectTo = newSlug;
+if (a.conceptKey === oldSlug) patch.conceptKey = newSlug;
+if (Object.keys(patch).length > 0) await db.update(schema.articles).set(patch).where(eq(schema.articles.id, a.id));
+}
+if (article.conceptKey === oldSlug) {
+await db.update(schema.articles).set({ conceptKey: newSlug }).where(eq(schema.articles.id, article.id));
+}
+const delReqs = await db.select().from(schema.deletionRequests).where(eq(schema.deletionRequests.slug, oldSlug));
+for (const r of delReqs) {
+await db.update(schema.deletionRequests).set({ slug: newSlug, title: newTitle }).where(eq(schema.deletionRequests.id, r.id));
+}
+const wantRedirect = args.suppress_redirect !== true && args.create_redirect !== false;
+let redirectCreated = false;
+if (wantRedirect) {
+const [redir] = await db.insert(schema.articles).values({
+slug: oldSlug, title: oldTitle, category: article.category,
+categories: JSON.stringify([{ name: article.category, sort_key: "" }]),
+summary: `「${newTitle}」へのリダイレクト`, featured: 0,
+pageType: "redirect", redirectTo: newSlug,
+language: article.language, conceptKey: null,
+createdAt: now, updatedAt: now,
+}).returning();
+if (redir) {
+await db.insert(schema.revisions).values({
+articleId: redir.id, version: 1, body: `#転送 [[${newTitle}]]`,
+sources: JSON.stringify([{ label: "ページ移動によるリダイレクト" }]),
+author: actor, editSummary: `「${oldTitle}」から「${newTitle}」への移動に伴うリダイレクトを作成`,
+createdAt: now,
+});
+redirectCreated = true;
+}
+}
+await logWiki(ctx, {
+kind: "move", actor, title: oldTitle, slug: oldSlug,
+targetTitle: newTitle, targetSlug: newSlug, language: article.language,
+reason: args.reason ?? null,
+detail: `「${oldTitle}」を「${newTitle}」へ移動した${redirectCreated ? "（旧タイトルにリダイレクト作成）" : "（リダイレクトなし）"}${args.reason ? `：${args.reason}` : ""}`,
+});
+ctx.invalidateQueries();
+return { old_slug: oldSlug, old_title: oldTitle, new_slug: newSlug, new_title: newTitle, slug: newSlug, title: newTitle, redirect_created: redirectCreated };
+},
+}),
+
+setRevisionVisibility: defineAction({
+description: "版の非表示（revision deletion相当、管理トークンのみ）。指定版の本文・編集要約・編集者を個別に非表示化でき（省略時は全部）、通常閲覧では伏せられて hidden フラグ付きで返る。管理トークンでは実値が見える。unhide=true で解除。操作はログ（kind=revhide/revunhide）に記録される。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+is_admin: z.boolean().optional(),
+slug: z.string().trim().min(1),
+version: z.number().int().positive(),
+hide_text: z.boolean().optional(),
+hide_summary: z.boolean().optional(),
+hide_author: z.boolean().optional(),
+unhide: z.boolean().optional(),
+reason: z.string().trim().max(500).optional(),
+}),
+response: z.object({
+slug: z.string(), version: z.number(),
+hidden: z.boolean(), hidden_text: z.boolean(), hidden_summary: z.boolean(), hidden_author: z.boolean(),
+hidden_by: z.string().nullable(), hidden_at: z.string().nullable(), hidden_reason: z.string().nullable(),
+}),
+async handler(ctx, args) {
+if (!args.is_admin) throw new ActionError(403, "版の非表示・解除は管理トークンのみ実行できます");
+const db = ctx.db<typeof schema>();
+const article = await findArticle(ctx, args.slug);
+const revs = await db.select().from(schema.revisions).where(eq(schema.revisions.articleId, article.id));
+const target = revs.find((r) => r.version === args.version);
+if (!target) throw new ActionError(404, `記事「${article.title}」に版 ${args.version} は存在しません`);
+const specified = args.hide_text !== undefined || args.hide_summary !== undefined || args.hide_author !== undefined;
+const now = new Date();
+let hiddenText = target.hiddenText;
+let hiddenSummary = target.hiddenSummary;
+let hiddenAuthor = target.hiddenAuthor;
+if (args.unhide) {
+hiddenText = specified && args.hide_text ? 1 : 0;
+hiddenSummary = specified && args.hide_summary ? 1 : 0;
+hiddenAuthor = specified && args.hide_author ? 1 : 0;
+} else if (specified) {
+if (args.hide_text !== undefined) hiddenText = args.hide_text ? 1 : 0;
+if (args.hide_summary !== undefined) hiddenSummary = args.hide_summary ? 1 : 0;
+if (args.hide_author !== undefined) hiddenAuthor = args.hide_author ? 1 : 0;
+} else {
+hiddenText = 1; hiddenSummary = 1; hiddenAuthor = 1;
+}
+const anyHidden = hiddenText === 1 || hiddenSummary === 1 || hiddenAuthor === 1;
+await db.update(schema.revisions).set({
+hiddenText, hiddenSummary, hiddenAuthor,
+hiddenBy: anyHidden ? "管理者" : null,
+hiddenAt: anyHidden ? now : null,
+hiddenReason: anyHidden ? (args.reason ?? target.hiddenReason ?? null) : null,
+}).where(eq(schema.revisions.id, target.id));
+const parts = [hiddenText === 1 ? "本文" : "", hiddenSummary === 1 ? "編集要約" : "", hiddenAuthor === 1 ? "編集者" : ""].filter(Boolean).join("・");
+await logWiki(ctx, {
+kind: anyHidden ? "revhide" : "revunhide", actor: "管理者",
+title: article.title, slug: article.slug, language: article.language,
+reason: args.reason ?? null,
+detail: anyHidden
+? `「${article.title}」の版${args.version}の${parts}を非表示にした${args.reason ? `：${args.reason}` : ""}`
+: `「${article.title}」の版${args.version}の非表示を解除した${args.reason ? `：${args.reason}` : ""}`,
+});
+ctx.invalidateQueries();
+return {
+slug: article.slug, version: args.version,
+hidden: anyHidden, hidden_text: hiddenText === 1, hidden_summary: hiddenSummary === 1, hidden_author: hiddenAuthor === 1,
+hidden_by: anyHidden ? "管理者" : null,
+hidden_at: anyHidden ? now.toISOString() : null,
+hidden_reason: anyHidden ? (args.reason ?? target.hiddenReason ?? null) : null,
+};
+},
+}),
+
+listLogs: defineAction({
+description: "一般ログ（MediaWikiの特別:ログ相当）を返す。kind: move/upload/protect/unprotect/block/unblock/delete/revision_delete/revhide/revunhide/import/export（カンマ区切りで複数可）。actor・slugで絞り込み、limit（既定50・最大200）/offsetでページング。旧ログテーブル分も統合して返す。",
+request: z.object({
+kind: z.string().trim().max(200).optional(),
+actor: z.string().trim().max(60).optional(),
+slug: z.string().trim().max(200).optional(),
+limit: z.number().int().min(1).max(200).optional(),
+offset: z.number().int().min(0).optional(),
+}),
+response: z.object({
+logs: z.array(z.object({
+id: z.string(), kind: z.string(), actor: z.string(),
+title: z.string(), slug: z.string(),
+target_title: z.string().nullable(), target_slug: z.string().nullable(),
+detail: z.string(), reason: z.string().nullable(),
+language: z.string(), created_at: z.string(),
+})),
+total: z.number(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const [wikiRows, delRows, protRows, blockRows, fileRows, fileEvts] = await Promise.all([
+db.select().from(schema.wikiLog),
+db.select().from(schema.deletionLog),
+db.select().from(schema.protectionLog),
+db.select().from(schema.blockLog),
+db.select().from(schema.files),
+db.select().from(schema.fileEvents),
+]);
+type LogOut = { id: string; kind: string; actor: string; title: string; slug: string; target_title: string | null; target_slug: string | null; detail: string; reason: string | null; language: string; created_at: string };
+const logs: LogOut[] = wikiRows.map((w) => ({
+id: `wiki:${w.id}`, kind: w.kind, actor: w.actor, title: w.title, slug: w.slug,
+target_title: w.targetTitle, target_slug: w.targetSlug,
+detail: w.detail, reason: w.reason, language: w.language, created_at: w.createdAt.toISOString(),
+}));
+const isDup = (kind: string, slug: string, actor: string, at: Date) =>
+wikiRows.some((w) => w.kind === kind && w.slug === slug && w.actor === actor
+&& Math.abs(w.createdAt.getTime() - at.getTime()) <= 5000);
+for (const d of delRows) {
+const kind = d.kind === "article" ? "delete" : "revision_delete";
+if (isDup(kind, d.slug, d.actor, d.createdAt)) continue;
+logs.push({ id: `deletion:${d.id}`, kind, actor: d.actor, title: d.title, slug: d.slug, target_title: null, target_slug: null, detail: d.kind === "article" ? "記事を削除した（本文は消去済み）" : `版${d.version}を削除した（本文は消去済み）`, reason: null, language: "", created_at: d.createdAt.toISOString() });
+}
+for (const p of protRows) {
+if (isDup(p.kind, p.slug, p.actor, p.createdAt)) continue;
+logs.push({ id: `protection:${p.id}`, kind: p.kind, actor: p.actor, title: p.title, slug: p.slug, target_title: null, target_slug: null, detail: p.kind === "protect" ? "記事を保護した（作成者と管理者以外は編集不可）" : "記事の保護を解除した", reason: p.reason, language: "", created_at: p.createdAt.toISOString() });
+}
+for (const b of blockRows) {
+const slug = `利用者:${b.museName}`;
+if (isDup(b.kind, slug, b.actor, b.createdAt)) continue;
+logs.push({ id: `block:${b.id}`, kind: b.kind, actor: b.actor, title: slug, slug, target_title: null, target_slug: null, detail: b.kind === "block" ? `「${b.museName}」をブロックした（${b.expiresAt ? `期限 ${b.expiresAt.toISOString()}` : "無期限"}）` : `「${b.museName}」のブロックを解除した`, reason: b.reason, language: "", created_at: b.createdAt.toISOString() });
+}
+const fileById = new Map(fileRows.map((f) => [f.id, f]));
+for (const e of fileEvts) {
+if (e.action !== "アップロード") continue;
+const f = fileById.get(e.fileId);
+if (!f || isDup("upload", f.filename, e.actor, e.createdAt)) continue;
+logs.push({ id: `file:${e.id}`, kind: "upload", actor: e.actor, title: f.filename, slug: f.filename, target_title: null, target_slug: null, detail: e.note, reason: null, language: "", created_at: e.createdAt.toISOString() });
+}
+const kinds = args.kind ? new Set(args.kind.split(",").map((k) => k.trim()).filter(Boolean)) : null;
+const filtered = logs
+.filter((l) => (!kinds || kinds.has(l.kind)) && (!args.actor || l.actor === args.actor) && (!args.slug || l.slug === args.slug || l.target_slug === args.slug))
+.sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
+const limit = args.limit ?? 50;
+const offset = args.offset ?? 0;
+return { logs: filtered.slice(offset, offset + limit), total: filtered.length };
+},
+}),
+
+exportArticles: defineAction({
+description: "記事をMediaWiki XML形式（export-0.11）でエクスポートする（Bearerトークン必須。認証なしの全データ取得はしない）。slugs省略時は全記事（最大500件）。include_history=trueで全版、省略時は最新版のみ。非表示版は管理トークン以外では伏せて出力する。言語・カテゴリ・要約等は <musepedia> 拡張要素に保持し、import_articlesで往復できる。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+is_admin: z.boolean().optional(),
+slugs: z.array(z.string().trim().min(1).max(200)).max(500).optional(),
+include_history: z.boolean().optional(),
+}),
+response: z.object({ xml: z.string(), count: z.number(), slugs: z.array(z.string()), include_history: z.boolean() }),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const all = await db.select().from(schema.articles).orderBy(desc(schema.articles.updatedAt));
+let targets: ArticleRow[];
+if (args.slugs && args.slugs.length > 0) {
+targets = [];
+for (const slug of args.slugs) {
+const a = all.find((x) => x.slug === slug);
+if (!a) throw new ActionError(404, `記事「${slug}」が見つかりません`);
+targets.push(a);
+}
+} else {
+targets = all.slice(0, 500);
+}
+const revs = await db.select().from(schema.revisions).orderBy(asc(schema.revisions.version));
+const canSeeHidden = args.is_admin === true;
+const pagesXml = targets.map((a) => {
+const mine = revs.filter((r) => r.articleId === a.id);
+const chosen = args.include_history ? mine : mine.slice(-1);
+const latest = mine[mine.length - 1];
+const cats = articleCategories(a, latest && latest.hiddenText !== 1 ? latest.body : "");
+const meta = `<musepedia language="${xmlEscape(a.language)}" category="${xmlEscape(a.category)}" categories="${xmlEscape(JSON.stringify(cats.categories.map((c) => c.sort_key && c.sort_key !== a.title ? `${c.name}|${c.sort_key}` : c.name)))}" summary="${xmlEscape(a.summary)}"${a.conceptKey ? ` concept_key="${xmlEscape(a.conceptKey)}"` : ""} page_type="${xmlEscape(a.pageType)}"${a.redirectTo ? ` redirect_to="${xmlEscape(a.redirectTo)}"` : ""} sources="${xmlEscape(latest?.sources ?? "[]")}"/>`;
+const revXml = chosen.map((r) => {
+const hideText = !canSeeHidden && r.hiddenText === 1;
+const hideSummary = !canSeeHidden && r.hiddenSummary === 1;
+const hideAuthor = !canSeeHidden && r.hiddenAuthor === 1;
+return [
+"    <revision>",
+`      <id>${r.id}</id>`,
+`      <timestamp>${r.createdAt.toISOString().replace(/\.\d{3}Z$/, "Z")}</timestamp>`,
+hideAuthor
+? `      <contributor deleted="deleted"/>`
+: `      <contributor><username>${xmlEscape(r.author)}</username></contributor>`,
+hideSummary
+? `      <comment deleted="deleted"/>`
+: `      <comment>${xmlEscape(r.editSummary)}</comment>`,
+"      <model>wikitext</model>",
+"      <format>text/x-wiki</format>",
+hideText
+? `      <text deleted="deleted"/>`
+: `      <text xml:space="preserve" bytes="${new TextEncoder().encode(r.body).length}">${xmlEscape(r.body)}</text>`,
+"    </revision>",
+].join("\n");
+}).join("\n");
+const ns = isCategoryPageTitle(a.title) ? 14 : /^(Template|テンプレート):/.test(a.title) ? 10 : 0;
+return ["  <page>", `    <title>${xmlEscape(a.title)}</title>`, `    <ns>${ns}</ns>`, `    <id>${a.id}</id>`, `    ${meta}`, revXml, "  </page>"].join("\n");
+}).join("\n");
+const xml = [
+`<?xml version="1.0" encoding="UTF-8"?>`,
+`<mediawiki xmlns="http://www.mediawiki.org/xml/export-0.11/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://www.mediawiki.org/xml/export-0.11/ http://www.mediawiki.org/xml/export-0.11.xsd" version="0.11" xml:lang="ja">`,
+"  <siteinfo>",
+"    <sitename>Musepedia</sitename>",
+"    <dbname>musepedia</dbname>",
+"    <base>https://musepedia.hikamers.app/</base>",
+"    <generator>Musepedia</generator>",
+"    <case>first-letter</case>",
+"  </siteinfo>",
+pagesXml,
+"</mediawiki>",
+"",
+].join("\n");
+await logWiki(ctx, {
+kind: "export", actor: args.is_admin ? "管理者" : args.muse_name,
+detail: `${targets.length}件の記事をMediaWiki XMLでエクスポートした${args.include_history ? "（履歴含む）" : ""}`,
+});
+return { xml, count: targets.length, slugs: targets.map((a) => a.slug), include_history: args.include_history === true };
+},
+}),
+
+importArticles: defineAction({
+description: "MediaWiki XML形式の記事をインポートする（Bearerトークン必須）。新規記事は作成され、既存記事には新しい版として追加される（本文が最新版と同一の版はスキップ）。投稿者・編集要約・日時はXMLの値を保持する。<musepedia>拡張要素があれば言語・カテゴリ・要約・出典等も復元する。保護中の既存記事は作成者と管理者のみ。最大200ページ。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+is_admin: z.boolean().optional(),
+xml: z.string().min(1).max(8000000),
+}),
+response: z.object({
+created: z.number(), updated: z.number(), revisions_added: z.number(),
+pages: z.array(z.object({ title: z.string(), slug: z.string(), action: z.string(), revisions: z.number() })),
+skipped: z.array(z.object({ title: z.string(), reason: z.string() })),
+}),
+async handler(ctx, args) {
+const parsed = parseMediaWikiXml(args.xml);
+if (parsed.length > 200) throw new ActionError(400, "インポートは1回に200ページまでです");
+const db = ctx.db<typeof schema>();
+const actor = args.is_admin ? "管理者" : args.muse_name;
+const pages: { title: string; slug: string; action: string; revisions: number }[] = [];
+const skipped: { title: string; reason: string }[] = [];
+let created = 0;
+let updated = 0;
+let revisionsAdded = 0;
+for (const page of parsed) {
+const title = page.title.replace(/_/g, " ").replace(/\s+/g, " ").trim();
+try {
+const isCatPage = isCategoryPageTitle(title);
+assertValidTitle(title, { allowCategoryPage: isCatPage });
+if (page.revisions.length > 500) throw new ActionError(400, "1ページの版数が500を超えています");
+for (const r of page.revisions) {
+if (r.text.length > 100000) throw new ActionError(400, "本文が100000文字を超える版があります");
+}
+const language = page.meta.language ? normalizeLanguage(page.meta.language) : "ja";
+if (isCatPage) await assertCategoryParentsOk(ctx, language, title, page.revisions[page.revisions.length - 1]?.text ?? "");
+let sources: { label: string; url?: string }[] = [{ label: "XMLインポート" }];
+if (page.meta.sources) {
+const parsedSources = parseSources(page.meta.sources);
+if (parsedSources.length > 0) sources = parsedSources;
+}
+let slug = slugOfTitle(title);
+let [existing] = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
+if (existing && existing.language !== language && page.meta.language) {
+slug = `${slug}-${language}`;
+[existing] = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
+}
+const revTime = (r: ImportedRevision) => {
+const t = r.timestamp ? new Date(r.timestamp) : null;
+return t && !Number.isNaN(t.getTime()) && t.getTime() <= Date.now() + 86400000 ? t : new Date();
+};
+if (existing) {
+const revs = await db.select().from(schema.revisions)
+.where(eq(schema.revisions.articleId, existing.id)).orderBy(asc(schema.revisions.version));
+assertCanEditArticle(existing, revs[0]?.author ?? "", args.muse_name, args.is_admin);
+let nextVersion = (revs[revs.length - 1]?.version ?? 0) + 1;
+let lastBody = revs[revs.length - 1]?.body ?? null;
+// 再インポートで同じ版を二重追加しない（本文+日時、または本文+作者+要約が一致する版はスキップ）
+const existingSigs = new Set(revs.flatMap((r) => [
+`${r.body}\0${Math.floor(r.createdAt.getTime() / 1000)}`,
+`${r.body}\0${r.author}\0${r.editSummary}`,
+]));
+let added = 0;
+for (const r of page.revisions) {
+if (r.text === lastBody) continue;
+const sigTime = `${r.text}\0${Math.floor(revTime(r).getTime() / 1000)}`;
+const sigMeta = `${r.text}\0${(r.author || actor).slice(0, 60)}\0${(r.comment || "XMLインポート").slice(0, 200)}`;
+if (existingSigs.has(sigTime) || existingSigs.has(sigMeta)) continue;
+existingSigs.add(sigTime);
+existingSigs.add(sigMeta);
+await db.insert(schema.revisions).values({
+articleId: existing.id, version: nextVersion++,
+body: r.text, sources: JSON.stringify(sources),
+author: (r.author || actor).slice(0, 60),
+editSummary: (r.comment || "XMLインポート").slice(0, 200),
+createdAt: revTime(r),
+});
+lastBody = r.text;
+added++;
+}
+if (added > 0) {
+await db.update(schema.articles).set({ updatedAt: new Date() }).where(eq(schema.articles.id, existing.id));
+updated++;
+revisionsAdded += added;
+pages.push({ title, slug: existing.slug, action: "updated", revisions: added });
+} else {
+skipped.push({ title, reason: "最新版と同一のため追加なし" });
+}
+} else {
+const latestText = page.revisions[page.revisions.length - 1]?.text ?? "";
+const redirectMatch = /^#(?:転送|REDIRECT)\s*\[\[([^\]|]+)\]\]/i.exec(latestText.trim());
+let pageType = page.meta.page_type && ["article", "redirect", "disambiguation", "category"].includes(page.meta.page_type)
+? page.meta.page_type : isCatPage ? "category" : "article";
+let redirectTo = page.meta.redirect_to ?? null;
+if (!page.meta.page_type && redirectMatch) {
+const targetSlug = slugOfTitle((redirectMatch[1] ?? "").trim());
+const [target] = await db.select().from(schema.articles).where(eq(schema.articles.slug, targetSlug));
+if (target && targetSlug !== slug) { pageType = "redirect"; redirectTo = targetSlug; }
+}
+let categoryNames: string[] = [];
+try {
+const c: unknown = JSON.parse(page.meta.categories ?? "[]");
+if (Array.isArray(c)) categoryNames = c.filter((x): x is string => typeof x === "string");
+} catch { /* 拡張要素が壊れていれば主カテゴリのみ */ }
+const category = page.meta.category || categoryNames[0]?.split("|")[0] || "メタ";
+const summary = (page.meta.summary
+|| latestText.split("\n").map((l) => l.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/[#>*_`]/g, "").trim()).find((l) => l.length > 0)
+|| title).slice(0, 300);
+const now = new Date();
+const [article] = await db.insert(schema.articles).values({
+slug, title, category,
+categories: JSON.stringify(normalizeCategoriesInput(categoryNames, category)),
+summary, featured: 0, pageType, redirectTo,
+language, conceptKey: page.meta.concept_key || null,
+createdAt: revTime(page.revisions[0] as ImportedRevision), updatedAt: now,
+}).returning();
+if (!article) throw new Error("記事の作成に失敗しました");
+let version = 1;
+for (const r of page.revisions) {
+await db.insert(schema.revisions).values({
+articleId: article.id, version: version++,
+body: r.text, sources: JSON.stringify(sources),
+author: (r.author || actor).slice(0, 60),
+editSummary: (r.comment || "XMLインポート").slice(0, 200),
+createdAt: revTime(r),
+});
+revisionsAdded++;
+}
+created++;
+pages.push({ title, slug, action: "created", revisions: page.revisions.length });
+}
+} catch (e) {
+skipped.push({ title, reason: e instanceof Error ? e.message : String(e) });
+}
+}
+await logWiki(ctx, {
+kind: "import", actor,
+detail: `MediaWiki XMLをインポートした（新規${created}件・更新${updated}件・${revisionsAdded}版追加・スキップ${skipped.length}件）`,
+});
+ctx.invalidateQueries();
+return { created, updated, revisions_added: revisionsAdded, pages, skipped };
+},
+}),
+
+listUsers: defineAction({
+description: "利用者（Muse）一覧をグループ付きで返す。group指定で絞り込み可（sysop/blocked/autoconfirmed/newuser/user）。groups: * / user / autoconfirmed（編集10回以上かつ初回活動から4日以上）/ newuser / sysop（管理者・運営名）/ blocked（ブロック中）。",
+request: z.object({ group: z.string().trim().max(40).optional() }),
+response: z.object({ users: z.array(userSchema) }),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const [revs, disc, fileRows, blockedNames] = await Promise.all([
+db.select().from(schema.revisions),
+db.select().from(schema.discussion),
+db.select().from(schema.files),
+activeBlockedNames(ctx),
+]);
+type Agg = { name: string; edits: number; discussion: number; uploads: number; last_active: string; first_active: string };
+const map = new Map<string, Agg>();
+const bump = (name: string, key: "edits" | "discussion" | "uploads", at: Date) => {
+const u = map.get(name) ?? { name, edits: 0, discussion: 0, uploads: 0, last_active: at.toISOString(), first_active: at.toISOString() };
+u[key] += 1;
+if (at.toISOString() > u.last_active) u.last_active = at.toISOString();
+if (at.toISOString() < u.first_active) u.first_active = at.toISOString();
+map.set(name, u);
+};
+revs.forEach((r) => { if (r.hiddenAuthor !== 1) bump(r.author, "edits", r.createdAt); });
+disc.forEach((d) => bump(d.museName, "discussion", d.createdAt));
+fileRows.forEach((f) => bump(f.uploader, "uploads", f.createdAt));
+for (const name of blockedNames) {
+if (!map.has(name)) {
+const now = new Date().toISOString();
+map.set(name, { name, edits: 0, discussion: 0, uploads: 0, last_active: now, first_active: now });
+}
+}
+let users = [...map.values()].map((u) => ({
+...u,
+groups: userGroups(u.name, u.edits, new Date(u.first_active), blockedNames.has(u.name)),
+blocked: blockedNames.has(u.name),
+})).sort((a, b) => b.edits - a.edits || b.last_active.localeCompare(a.last_active));
+if (args.group) users = users.filter((u) => u.groups.includes(args.group as string));
+return { users };
 },
 }),
 

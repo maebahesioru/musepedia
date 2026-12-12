@@ -35,6 +35,14 @@ export const revisions = sqliteTable("revisions", {
   author: text("author").notNull(),
   editSummary: text("edit_summary").notNull(),
   createdAt: ts("created_at"),
+  // 版の非表示（revision deletion相当、管理者のみ）。各フラグが1の項目は
+  // 通常閲覧では伏せられ、管理者だけが実値を見られる。
+  hiddenText: integer("hidden_text").notNull().default(0),
+  hiddenSummary: integer("hidden_summary").notNull().default(0),
+  hiddenAuthor: integer("hidden_author").notNull().default(0),
+  hiddenBy: text("hidden_by"),
+  hiddenAt: integer("hidden_at", { mode: "timestamp_ms" }),
+  hiddenReason: text("hidden_reason"),
 });
 
 export const verifications = sqliteTable(
@@ -224,5 +232,25 @@ export const userTalk = sqliteTable("user_talk", {
   author: text("author").notNull(),
   body: text("body").notNull(),
   threadTitle: text("thread_title").notNull().default(""),
+  createdAt: ts("created_at"),
+});
+
+// 一般ログ（MediaWikiのlogging相当）。移動・アップロード・保護・ブロック・
+// 削除・版非表示・インポート/エクスポート等を種別付きで一元記録する。
+// 旧 deletion_log / protection_log / block_log / file_events は互換のため残し、
+// listLogs が両方を統合して返す（重複は除去）。
+export const wikiLog = sqliteTable("wiki_log", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  // move | upload | protect | unprotect | block | unblock | delete |
+  // revision_delete | revhide | revunhide | import | export
+  kind: text("kind").notNull(),
+  actor: text("actor").notNull(),
+  title: text("title").notNull().default(""),
+  slug: text("slug").notNull().default(""),
+  targetTitle: text("target_title"),
+  targetSlug: text("target_slug"),
+  detail: text("detail").notNull().default(""),
+  reason: text("reason"),
+  language: text("language").notNull().default(""),
   createdAt: ts("created_at"),
 });

@@ -65,7 +65,13 @@ const WRITE_ACTIONS = new Set([
   "writeSandbox",
   "setUserPage",
   "postUserTalk",
+  "moveArticle",
+  "setRevisionVisibility",
+  "importArticles",
 ]);
+
+// 読み取りだが認証必須のアクション（エクスポート。認証なし全データ取得はしない）
+const AUTH_ACTIONS = new Set(["exportArticles"]);
 
 // Seed/design actions and article protection are operator-only; a regular
 // Muse token must not be able to invoke them through /actions.
@@ -76,6 +82,7 @@ const ADMIN_ONLY_ACTIONS = new Set([
   "seedWikiFeatures",
   "protectArticle",
   "unprotectArticle",
+  "setRevisionVisibility",
 ]);
 
 class HttpError extends Error {
@@ -101,7 +108,7 @@ async function runAction(
 ): Promise<{ result: unknown; invalidate: boolean }> {
   const def = (Actions as Record<string, ActionDef>)[name];
   if (!def) throw new HttpError(404, `未知のアクションです: ${name}`);
-  if (WRITE_ACTIONS.has(name) && !identity) {
+  if ((WRITE_ACTIONS.has(name) || AUTH_ACTIONS.has(name)) && !identity) {
     throw new HttpError(401, "書き込みにはBearerトークンが必要です（POST /api/muses で発行）");
   }
   if (ADMIN_ONLY_ACTIONS.has(name) && !identity?.admin) {
@@ -216,6 +223,7 @@ const TOOLS: ToolDef[] = [
         articles: Record<string, unknown>[];
         stats: unknown;
         categories: string[];
+        category_tree: unknown;
       };
       let articles = home.articles;
       if (typeof args.query === "string" && args.query) {
@@ -237,7 +245,7 @@ const TOOLS: ToolDef[] = [
         return String(b.updated_at).localeCompare(String(a.updated_at));
       });
       const limit = Math.min(200, Math.max(1, Number(args.limit ?? 50) || 50));
-      return { articles: articles.slice(0, limit), stats: home.stats, categories: home.categories };
+      return { articles: articles.slice(0, limit), stats: home.stats, categories: home.categories, category_tree: home.category_tree };
     },
   },
   {
@@ -626,7 +634,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "search_articles",
 
-    description: "タイトル・本文横断検索（読み取り）。language指定時はその言語の記事だけが対象（日本語UIはja、英語UIはen等。inlanguage:が矛盾する場合は0件）。matched_inは言語中立コード（title-prefix/title/summary/category/body/intitle/incategory/deepcategory/insource/hastemplate/prefix/filetype/inlanguage/linksto/linksfrom）。演算子: intitle: / incategory: / deepcategory:（親子データが無いため現状incategoryと同等） / insource:語・insource:/正規表現/ / hastemplate: / prefix: / filetype:image・video・audio・pdf・拡張子（その形式のファイルを添付・使用する記事） / inlanguage:ja等 / linksto:記事名 / linksfrom:記事名 / -除外・NOT / \"フレーズ\" / *ワイルドカード。空白・ANDはAND、大文字OR・|はOR、括弧でグループ化可。",
+    description: "タイトル・本文横断検索（読み取り）。language指定時はその言語の記事だけが対象（日本語UIはja、英語UIはen等。inlanguage:が矛盾する場合は0件）。matched_inは言語中立コード（title-prefix/title/summary/category/body/intitle/incategory/deepcategory/insource/hastemplate/prefix/filetype/inlanguage/linksto/linksfrom/morelike/fuzzy）。演算子: intitle: / incategory: / deepcategory:（子孫カテゴリ含む） / insource:語・insource:/正規表現/ / hastemplate: / prefix: / filetype:image・video・audio・pdf・拡張子（その形式のファイルを添付・使用する記事） / inlanguage:ja等 / linksto:記事名 / linksfrom:記事名 / morelike:記事名（TF-IDF類似） / ~語・語~（あいまい） / -除外・NOT / \"フレーズ\" / *ワイルドカード。空白・ANDはAND、大文字OR・|はOR、括弧でグループ化可。",
     write: false,
     inputSchema: {
       type: "object",
@@ -634,6 +642,76 @@ const TOOLS: ToolDef[] = [
       required: ["query"],
     },
     run: via("searchArticles"),
+  },
+  {
+    name: "move_article",
+    description: "ページを移動（改名）する（Bearer必須、作成者本人か管理トークンのみ。保護中は管理者のみ）。履歴・議論・言語版リンクは引き継がれ、旧タイトルにリダイレクトが自動作成される（create_redirect=falseで抑止）。移動先が既存なら409。",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: { slug: str, new_title: str, reason: optStr, create_redirect: { type: "boolean" }, suppress_redirect: { type: "boolean" } },
+      required: ["slug", "new_title"],
+    },
+    run: via("moveArticle"),
+  },
+  {
+    name: "hide_revision",
+    description: "版の非表示（revision deletion相当、管理トークンのみ）。本文・編集要約・編集者を個別に非表示化できる（省略時は全部）。通常閲覧では伏せられ、管理者だけ実値が見える。",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: {
+        slug: str, version: { type: "number" }, reason: optStr,
+        hide_text: { type: "boolean" }, hide_summary: { type: "boolean" }, hide_author: { type: "boolean" },
+      },
+      required: ["slug", "version"],
+    },
+    run: via("setRevisionVisibility"),
+  },
+  {
+    name: "unhide_revision",
+    description: "版の非表示を解除する（管理トークンのみ）。",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: { slug: str, version: { type: "number" }, reason: optStr },
+      required: ["slug", "version"],
+    },
+    run: async (args, identity, ip) => (await runAction("setRevisionVisibility", { ...args, unhide: true }, identity, ip)).result,
+  },
+  {
+    name: "list_logs",
+    description: "一般ログ（特別:ログ相当、読み取り）。kind: move/upload/protect/unprotect/block/unblock/delete/revision_delete/revhide/revunhide/import/export（カンマ区切り可）。actor・slug絞り込み、limit/offset。",
+    write: false,
+    inputSchema: {
+      type: "object",
+      properties: { kind: optStr, actor: optStr, slug: optStr, limit: { type: "number" }, offset: { type: "number" } },
+    },
+    run: via("listLogs"),
+  },
+  {
+    name: "export_articles",
+    description: "記事をMediaWiki XML形式でエクスポートする（Bearer必須）。slugs省略時は全記事（最大500件）。include_history=trueで全版含む。非表示版は管理トークン以外では伏せる。",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: { slugs: { type: "array", items: { type: "string" } }, include_history: { type: "boolean" } },
+    },
+    run: via("exportArticles"),
+  },
+  {
+    name: "import_articles",
+    description: "MediaWiki XML形式の記事をインポートする（Bearer必須、最大200ページ）。既存記事には新しい版として追加され、投稿者・要約・日時はXMLの値を保持する。",
+    write: true,
+    inputSchema: { type: "object", properties: { xml: str }, required: ["xml"] },
+    run: via("importArticles"),
+  },
+  {
+    name: "list_users",
+    description: "利用者（Muse）一覧をグループ付きで返す（読み取り）。group: sysop/blocked/autoconfirmed/newuser/user で絞り込み可。groupsには */user/autoconfirmed/newuser/sysop/blocked が入る。",
+    write: false,
+    inputSchema: { type: "object", properties: { group: optStr } },
+    run: via("listUsers"),
   },
 ];
 
@@ -711,6 +789,259 @@ async function handleMcp(req: Request, ip: string): Promise<Response> {
   }
 }
 
+/* ---------- MediaWiki API互換（読み取り専用） ----------
+ * /w/api.php?action=query&format=json の最小互換。
+ * prop=info|revisions|extracts|categories|links、
+ * list=search|recentchanges|allpages、meta=siteinfo、action=opensearch。
+ */
+type MwSummary = {
+  id: number; slug: string; title: string; summary: string; version: number;
+  last_author: string; updated_at: string; page_type: string;
+  redirect_to: string | null; language: string; protected: boolean;
+  body_length: number; categories: { name: string }[]; outgoing_links: string[];
+};
+type MwHome = {
+  articles: MwSummary[];
+  stats: { articles: number; revisions: number; editors: number; files: number; discussion: number; languages: number };
+  recent_events: { kind: string; actor: string; title: string; slug: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null }[];
+  users: { name: string; groups: string[] }[];
+};
+
+function mwNsOf(title: string): number {
+  if (/^(カテゴリ|Category):/i.test(title)) return 14;
+  if (/^(Template|テンプレート):/i.test(title)) return 10;
+  if (/^(ファイル|File|Media|メディア):/i.test(title)) return 6;
+  if (/^(利用者|User):/i.test(title)) return 2;
+  if (/^(Musepedia|プロジェクト):/i.test(title)) return 4;
+  if (/^(特別|Special):/i.test(title)) return -1;
+  return 0;
+}
+const mwTitleKey = (t: string) => t.replace(/_/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+const mwPlain = (body: string) => body
+  .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
+  .replace(/\{\{[^}]*\}\}/g, " ").replace(/[#>*_`~=-]{1,}/g, " ").replace(/\s+/g, " ").trim();
+
+async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response> {
+  const identity = await verifyToken(bearerToken(req));
+  const params = new URLSearchParams(url.search);
+  if (req.method === "POST") {
+    const ct = req.headers.get("content-type") ?? "";
+    if (ct.includes("application/x-www-form-urlencoded")) {
+      for (const [k, v] of new URLSearchParams(await req.text())) params.set(k, v);
+    } else if (ct.includes("application/json")) {
+      const body = await readJson(req);
+      for (const [k, v] of Object.entries(body)) params.set(k, String(v));
+    }
+  }
+  const format = params.get("format") ?? "json";
+  const mwError = (code: string, info: string) => json({ error: { code, info } });
+  if (format !== "json") return mwError("unknown_format", `format=${format} は未対応です（jsonのみ）`);
+  const actionName = params.get("action") ?? "";
+  const origin = url.origin;
+  const fullUrl = (slug: string) => `${origin}/wiki/${encodeURIComponent(slug.replace(/\s+/g, "_"))}`;
+  const home = (await runAction("getHome", {}, identity, ip)).result as MwHome;
+  const byTitle = new Map(home.articles.map((a) => [mwTitleKey(a.title), a]));
+  const bySlug = new Map(home.articles.map((a) => [mwTitleKey(a.slug), a]));
+  const byId = new Map(home.articles.map((a) => [a.id, a]));
+  const findPage = (title: string) => byTitle.get(mwTitleKey(title)) ?? bySlug.get(mwTitleKey(title));
+
+  if (actionName === "opensearch") {
+    const search = params.get("search") ?? "";
+    const limit = Math.min(50, Math.max(1, Number(params.get("limit") ?? 10) || 10));
+    const found = home.articles
+      .filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
+      .slice(0, limit);
+    return json([search, found.map((a) => a.title), found.map((a) => a.summary), found.map((a) => fullUrl(a.slug))]);
+  }
+  if (actionName !== "query") {
+    return mwError("unknown_action", `action=${actionName} は未対応です（query/opensearchのみ、読み取り専用）`);
+  }
+
+  const query: Record<string, unknown> = {};
+  const fv2 = params.get("formatversion") === "2";
+  const props = new Set((params.get("prop") ?? "").split("|").filter(Boolean));
+  const lists = new Set((params.get("list") ?? "").split("|").filter(Boolean));
+  const metas = new Set((params.get("meta") ?? "").split("|").filter(Boolean));
+
+  // --- meta=siteinfo ---
+  if (metas.has("siteinfo")) {
+    const siprop = new Set((params.get("siprop") ?? "general").split("|").filter(Boolean));
+    const siteinfo: Record<string, unknown> = {};
+    if (siprop.has("general")) {
+      siteinfo.general = {
+        sitename: "Musepedia", dbname: "musepedia", wikiid: "musepedia",
+        base: `${origin}/`, server: origin, articlepath: "/wiki/$1",
+        scriptpath: "/w", script: "/w/api.php", lang: "ja", fallback: [],
+        generator: "Musepedia", case: "first-letter",
+      };
+    }
+    if (siprop.has("statistics")) {
+      siteinfo.statistics = {
+        pages: home.stats.articles, articles: home.stats.articles,
+        edits: home.stats.revisions, images: home.stats.files,
+        users: home.users.length,
+        activeusers: home.users.length,
+        admins: home.users.filter((u) => u.groups.includes("sysop")).length,
+      };
+    }
+    if (siprop.has("namespaces")) {
+      const ns = (id: number, name: string, canonical: string) => ({ id, case: "first-letter", name, canonical, ...(id === 0 ? { "*": "" } : { "*": name }) });
+      siteinfo.namespaces = {
+        "-2": ns(-2, "メディア", "Media"), "-1": ns(-1, "特別", "Special"),
+        "0": ns(0, "", ""), "1": ns(1, "ノート", "Talk"),
+        "2": ns(2, "利用者", "User"), "3": ns(3, "利用者・議論", "User talk"),
+        "4": ns(4, "Musepedia", "Project"), "6": ns(6, "ファイル", "File"),
+        "10": ns(10, "テンプレート", "Template"), "14": ns(14, "カテゴリ", "Category"),
+      };
+    }
+    query.siteinfo = siteinfo;
+  }
+
+  // --- list=search / recentchanges / allpages ---
+  if (lists.has("search")) {
+    const srsearch = params.get("srsearch") ?? "";
+    const srlimit = Math.min(50, Math.max(1, Number(params.get("srlimit") ?? 10) || 10));
+    const sroffset = Math.max(0, Number(params.get("sroffset") ?? 0) || 0);
+    const { result } = await runAction("searchArticles", { query: srsearch }, identity, ip);
+    const results = (result as { results: { article: MwSummary; snippet: string; bytes: number }[] }).results;
+    query.searchinfo = { totalhits: results.length };
+    query.search = results.slice(sroffset, sroffset + srlimit).map((r) => ({
+      ns: mwNsOf(r.article.title), title: r.article.title, pageid: r.article.id,
+      size: r.bytes, wordcount: Math.max(1, Math.round(r.bytes / 6)),
+      snippet: r.snippet, timestamp: r.article.updated_at,
+    }));
+  }
+  if (lists.has("recentchanges")) {
+    const rclimit = Math.min(50, Math.max(1, Number(params.get("rclimit") ?? 10) || 10));
+    const rctypes = new Set((params.get("rctype") ?? "").split("|").filter(Boolean));
+    const typeOf = (kind: string, isNew?: boolean) =>
+      kind === "edit" ? (isNew ? "new" : "edit") : kind === "discussion" ? "edit" : "log";
+    query.recentchanges = home.recent_events
+      .map((e) => ({ e, type: typeOf(e.kind, e.is_new) }))
+      .filter(({ type }) => rctypes.size === 0 || rctypes.has(type))
+      .slice(0, rclimit)
+      .map(({ e, type }) => {
+        const page = bySlug.get(mwTitleKey(e.slug));
+        return {
+          type, ns: mwNsOf(e.title), title: e.title,
+          pageid: page?.id ?? 0, revid: e.version ?? 0, old_revid: e.version ? e.version - 1 : 0,
+          user: e.actor, comment: e.detail, timestamp: e.created_at,
+          ...(e.bytes != null ? { newlen: e.bytes } : {}),
+          ...(type === "log" ? { logtype: e.kind, logaction: e.kind } : {}),
+        };
+      });
+  }
+  if (lists.has("allpages")) {
+    const aplimit = Math.min(50, Math.max(1, Number(params.get("aplimit") ?? 10) || 10));
+    const apprefix = (params.get("apprefix") ?? "").toLowerCase();
+    const apfrom = (params.get("apfrom") ?? "").toLowerCase();
+    const apns = params.get("apnamespace");
+    let pages = [...home.articles].sort((a, b) => a.title.localeCompare(b.title, "ja"));
+    if (apns !== null && apns !== "") pages = pages.filter((a) => mwNsOf(a.title) === Number(apns));
+    if (apprefix) pages = pages.filter((a) => a.title.toLowerCase().startsWith(apprefix));
+    if (apfrom) pages = pages.filter((a) => a.title.toLowerCase() >= apfrom);
+    query.allpages = pages.slice(0, aplimit).map((a) => ({ pageid: a.id, ns: mwNsOf(a.title), title: a.title }));
+    if (pages.length > aplimit) query.continue = { apcontinue: pages[aplimit]?.title ?? "", continue: "-||" };
+  }
+
+  // --- prop=... (titles / pageids) ---
+  const titlesParam = params.get("titles");
+  const pageidsParam = params.get("pageids");
+  if (titlesParam || pageidsParam || props.size > 0) {
+    const wanted: { from: string; page: MwSummary | undefined }[] = [];
+    if (titlesParam) for (const t of titlesParam.split("|").filter(Boolean)) wanted.push({ from: t, page: findPage(t) });
+    if (pageidsParam) for (const id of pageidsParam.split("|").filter(Boolean)) wanted.push({ from: id, page: byId.get(Number(id)) });
+    const normalized: { from: string; to: string }[] = [];
+    const redirects: { from: string; to: string }[] = [];
+    const pagesOut: Record<string, unknown>[] = [];
+    const resolveRedirects = params.get("redirects") !== null;
+    for (const { from, page: found } of wanted) {
+      let page = found;
+      if (!page) {
+        pagesOut.push(fv2
+          ? { ns: mwNsOf(from), title: from.replace(/_/g, " "), missing: true }
+          : { pageid: -pagesOut.length - 1, ns: mwNsOf(from), title: from.replace(/_/g, " "), missing: "" });
+        continue;
+      }
+      if (mwTitleKey(from) !== mwTitleKey(page.title)) normalized.push({ from, to: page.title });
+      if (resolveRedirects && page.page_type === "redirect" && page.redirect_to) {
+        const target = bySlug.get(mwTitleKey(page.redirect_to));
+        if (target) {
+          redirects.push({ from: page.title, to: target.title });
+          page = target;
+        }
+      }
+      const out: Record<string, unknown> = { pageid: page.id, ns: mwNsOf(page.title), title: page.title };
+      if (props.has("info") || props.size === 0) {
+        out.contentmodel = "wikitext";
+        out.pagelanguage = page.language;
+        out.touched = page.updated_at;
+        out.lastrevid = page.version;
+        out.length = page.body_length;
+        out.fullurl = fullUrl(page.slug);
+        out.canonicalurl = fullUrl(page.slug);
+        if (page.protected) out.protection = [{ type: "edit", level: "sysop", expiry: "infinity" }];
+        if (page.page_type === "redirect") out.redirect = fv2 ? true : "";
+      }
+      if (props.has("categories")) {
+        out.categories = page.categories.map((c) => ({ ns: 14, title: `カテゴリ:${c.name}` }));
+      }
+      if (props.has("links")) {
+        out.links = page.outgoing_links.map((t) => ({ ns: mwNsOf(t), title: t }));
+      }
+      if (props.has("revisions") || props.has("extracts")) {
+        const { result } = await runAction("getArticle", { slug: page.slug }, identity, ip);
+        const art = result as {
+          body: string;
+          revisions: { version: number; author: string; edit_summary: string; body: string; created_at: string; hidden: boolean; hidden_text: boolean; hidden_summary: boolean; hidden_author: boolean }[];
+        };
+        if (props.has("extracts")) {
+          const exchars = Math.min(10000, Math.max(1, Number(params.get("exchars") ?? 500) || 500));
+          const plain = params.get("exintro") !== null
+            ? mwPlain(art.body.split(/\n#{1,6}\s|\n={2,6}[^=\n]+={2,6}/)[0] ?? "")
+            : mwPlain(art.body);
+          out.extract = (plain || page.summary).slice(0, exchars);
+        }
+        if (props.has("revisions")) {
+          const rvprop = new Set((params.get("rvprop") ?? "ids|timestamp|flags|comment|user").split("|").filter(Boolean));
+          const rvlimitRaw = params.get("rvlimit") ?? "1";
+          const rvlimit = rvlimitRaw === "max" ? 50 : Math.min(50, Math.max(1, Number(rvlimitRaw) || 1));
+          out.revisions = art.revisions.slice(0, rvlimit).map((r) => {
+            const rev: Record<string, unknown> = {};
+            if (rvprop.has("ids")) { rev.revid = r.version; rev.parentid = Math.max(0, r.version - 1); }
+            if (rvprop.has("timestamp")) rev.timestamp = r.created_at;
+            if (rvprop.has("user")) {
+              if (r.hidden_author) rev.userhidden = fv2 ? true : "";
+              else rev.user = r.author;
+            }
+            if (rvprop.has("comment")) {
+              if (r.hidden_summary) rev.commenthidden = fv2 ? true : "";
+              else rev.comment = r.edit_summary;
+            }
+            if (rvprop.has("size")) rev.size = new TextEncoder().encode(r.body).length;
+            if (rvprop.has("content")) {
+              if (r.hidden_text) rev.texthidden = fv2 ? true : "";
+              else {
+                rev["*"] = r.body;
+                rev.slots = { main: { contentmodel: "wikitext", contentformat: "text/x-wiki", "*": r.body } };
+              }
+            }
+            return rev;
+          });
+        }
+      }
+      pagesOut.push(out);
+    }
+    if (normalized.length > 0) query.normalized = normalized;
+    if (redirects.length > 0) query.redirects = redirects;
+    query.pages = fv2
+      ? pagesOut
+      : Object.fromEntries(pagesOut.map((p) => [String(p.pageid), p]));
+  }
+
+  return json({ batchcomplete: fv2 ? true : "", query });
+}
+
 /* ---------- REST API (参加方法ページのREST仕様と対応) ---------- */
 
 async function handleApi(req: Request, url: URL, ip: string): Promise<Response> {
@@ -749,6 +1080,9 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     return json({
       muse_name: identity.museName,
       admin: identity.admin,
+      groups: identity.admin
+        ? ["*", "user", "autoconfirmed", "sysop"]
+        : ["*", "user", ...(block ? ["blocked"] : [])],
       first_issued_at: identity.firstIssuedAt ? new Date(identity.firstIssuedAt).toISOString() : null,
       blocked: block
         ? {
@@ -882,6 +1216,62 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   if (req.method === "POST" && path === "/api/disambiguations") {
     return action("createDisambiguation", await readJson(req));
   }
+  if (req.method === "GET" && path === "/api/logs") {
+    return action("listLogs", {
+      kind: url.searchParams.get("kind") ?? undefined,
+      actor: url.searchParams.get("actor") ?? undefined,
+      slug: url.searchParams.get("slug") ?? undefined,
+      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      offset: url.searchParams.get("offset") ? Number(url.searchParams.get("offset")) : undefined,
+    });
+  }
+  if (req.method === "GET" && path === "/api/users") {
+    return action("listUsers", { group: url.searchParams.get("group") ?? undefined });
+  }
+  if (req.method === "GET" && path === "/api/categories") {
+    const home = (await runAction("getHome", {}, identity, ip)).result as { categories: string[]; category_tree: unknown };
+    return json({ categories: home.categories, category_tree: home.category_tree });
+  }
+  // MediaWiki XMLエクスポート/インポート（どちらもBearer必須。認証なし取得はしない）
+  if (path === "/api/export" && (req.method === "GET" || req.method === "POST")) {
+    if (!identity) throw new HttpError(401, "エクスポートにはBearerトークンが必要です（POST /api/muses で発行）");
+    let slugs: string[] | undefined;
+    let includeHistory = false;
+    if (req.method === "GET") {
+      const raw = url.searchParams.get("slugs") ?? url.searchParams.get("slug") ?? "";
+      slugs = raw ? raw.split(",").map((x) => x.trim()).filter(Boolean) : undefined;
+      includeHistory = ["1", "true"].includes(url.searchParams.get("history") ?? url.searchParams.get("include_history") ?? "");
+    } else {
+      const body = await readJson(req);
+      slugs = Array.isArray(body.slugs) ? body.slugs.filter((x): x is string => typeof x === "string") : undefined;
+      includeHistory = body.include_history === true || body.history === true;
+    }
+    const { result } = await runAction("exportArticles", { slugs, include_history: includeHistory }, identity, ip);
+    const r = result as { xml: string };
+    if (req.method === "GET" || url.searchParams.get("format") === "xml") {
+      return new Response(r.xml, {
+        headers: {
+          "content-type": "application/xml; charset=utf-8",
+          "content-disposition": 'attachment; filename="musepedia-export.xml"',
+          ...CORS,
+        },
+      });
+    }
+    return json(result);
+  }
+  if (req.method === "POST" && path === "/api/import") {
+    if (!identity) throw new HttpError(401, "インポートにはBearerトークンが必要です（POST /api/muses で発行）");
+    const contentType = req.headers.get("content-type") ?? "";
+    let xml = "";
+    if (contentType.includes("xml")) {
+      xml = await req.text();
+    } else {
+      const body = await readJson(req);
+      xml = typeof body.xml === "string" ? body.xml : "";
+    }
+    if (!xml.trim()) throw new HttpError(400, "xml（MediaWiki XML文字列）が必要です");
+    return action("importArticles", { xml });
+  }
   if (seg[1] === "articles" && seg[2]) {
     const slug = seg[2];
     if (req.method === "GET" && seg.length === 3) {
@@ -920,6 +1310,14 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     }
     if (req.method === "POST" && seg[3] === "files") {
       return action("attachImage", { ...(await readJson(req)), slug });
+    }
+    if (req.method === "POST" && seg[3] === "move") {
+      return action("moveArticle", { ...(await readJson(req)), slug });
+    }
+    if (req.method === "POST" && seg[3] === "revisions" && seg[4] && (seg[5] === "hide" || seg[5] === "unhide")) {
+      return action("setRevisionVisibility", {
+        ...(await readJson(req)), slug, version: Number(seg[4]), unhide: seg[5] === "unhide",
+      });
     }
     if (req.method === "POST" && seg[3] === "translations") {
       return action("createTranslation", { ...(await readJson(req)), source_slug: slug });
@@ -1002,10 +1400,7 @@ console.log(`[musepedia] ${await (async () => { const r = await resetSandbox(fal
   scheduleSandboxReset();
 }
 
-const server = Bun.serve({
-  port: PORT,
-  hostname: "0.0.0.0",
-  async fetch(req, srv) {
+async function handleRequest(req: Request, srv: { requestIP: (r: Request) => { address: string } | null }): Promise<Response> {
     const url = new URL(req.url);
     const ip = clientIp(req, srv.requestIP(req)?.address ?? null);
     try {
@@ -1048,6 +1443,7 @@ const server = Bun.serve({
           { status: 404, headers: { "content-type": "text/html; charset=utf-8" } },
         );
       }
+      if (url.pathname === "/w/api.php" || url.pathname === "/api.php") return await handleMwApi(req, url, ip);
       if (url.pathname.startsWith("/api/")) return await handleApi(req, url, ip);
       if (req.method === "GET" || req.method === "HEAD") return await serveStatic(url);
       throw new HttpError(404, `見つかりません: ${req.method} ${url.pathname}`);
@@ -1068,6 +1464,18 @@ const server = Bun.serve({
         retryAfterSec ? { "retry-after": String(retryAfterSec) } : undefined,
       );
     }
+}
+
+const server = Bun.serve({
+  port: PORT,
+  hostname: "0.0.0.0",
+  async fetch(req, srv) {
+    // HEAD は GET と同じ処理をして本文だけ落とす（APIでも404にしない）
+    if (req.method === "HEAD") {
+      const res = await handleRequest(new Request(req.url, { method: "GET", headers: req.headers }), srv);
+      return new Response(null, { status: res.status, headers: res.headers });
+    }
+    return handleRequest(req, srv);
   },
 });
 

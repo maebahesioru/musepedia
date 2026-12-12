@@ -280,15 +280,7 @@ header {
 [dir="rtl"] .header-compact .header-logo,
 [dir="rtl"] .header-compact [data-logo] { transform-origin: right center; }
 .header-compact .header-title { font-size: 0.95em; }
-.toc-sticky {
-  position: sticky;
-  top: calc(var(--header-height) + 1rem);
-  max-height: calc(100dvh - var(--header-height) - 2rem);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  scrollbar-width: thin;
-  padding-inline-end: 0.5rem;
-}
+/* 左レールはページ全体と一緒にスクロールする（独自スクロールなし） */
 
 /* ---- Mobile share / overflow menu ---- */
 @keyframes overflow-menu-in {
@@ -345,7 +337,7 @@ header {
   /* chrome: header / footer / sidebars / tabs / toolbox / menus / controls */
   header, footer, aside, nav, .noprint, button, input, select, textarea,
   form[role="search"], [role="tablist"], [role="menu"],
-  .sidebar, .toc, .toc-sticky, .wiki-tabs, .page-tabs,
+  .sidebar, .toc, .wiki-tabs, .page-tabs,
   .toolbox, .wiki-toolbox, .suggest-menu, .overflow-menu, .share-menu,
   .minerva-drawer, .mw-editsection, .edit-link {
     display: none !important;
