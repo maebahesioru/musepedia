@@ -5975,7 +5975,12 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
         li = j - 1;
       }
       else if (t.startsWith("{{") && t.endsWith("}}") && (isBlockTemplate(t.slice(2, -2)) || (templates ?? parentCtx?.templates ?? {})[(splitTemplate(t.slice(2, -2))[0] ?? "").trim().replace(/^(Template|テンプレート):/, "")] !== undefined)) out.push({ kind: "template", text: t });
-      else out.push({ kind: "p", text: t });
+      else {
+        // 本家: 空行なしの単一改行は段落を分けず soft-wrap する
+        const prev = out[out.length - 1];
+        if (prev?.kind === "p" && li > 0 && (lines[li - 1] ?? "").trim() !== "") prev.text += ` ${t}`;
+        else out.push({ kind: "p", text: t });
+      }
     }
     flush();
     return out;
@@ -6161,6 +6166,8 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
     );
   };
 
+  // 再描画で脚注が重複登録されないよう、最上位描画の開始時にリセットする
+  if (!parentCtx) { tctx.cites.length = 0; if (tctx.notes) tctx.notes.length = 0; }
   return (
     <div className="leading-[1.65]">
       {sections.map((sec, si) => {
