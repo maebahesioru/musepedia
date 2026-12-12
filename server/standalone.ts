@@ -934,13 +934,13 @@ type MwSummary = {
   id: number; slug: string; title: string; summary: string; version: number;
   last_author: string; updated_at: string; page_type: string;
   redirect_to: string | null; language: string; concept_key: string | null; protected: boolean;
-  body_length: number; categories: { name: string }[]; outgoing_links: string[];
+  body_length: number; categories: { name: string }[]; outgoing_links: string[]; category?: string; templates_used?: string[]; external_links?: string[];
 };
 type MwHome = {
   articles: MwSummary[];
   stats: { articles: number; revisions: number; editors: number; files: number; discussion: number; languages: number };
   recent_events: { kind: string; actor: string; title: string; slug: string; language?: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null; group_key?: string; group_size?: number; is_group_head?: boolean }[];
-  users: { name: string; groups: string[] }[];
+  users: { name: string; groups: string[]; edits: number; discussion: number; uploads: number }[];
   files: { filename: string; caption: string; description: string; license: string; uploader: string; mime_type: string; url: string | null; size_bytes: number; width: number | null; height: number | null; metadata: Record<string, unknown>; created_at: string }[];
 };
 
@@ -1239,8 +1239,62 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
       .slice(0, limit);
     return json([search, found.map((a) => a.title), found.map((a) => a.summary), found.map((a) => fullUrl(a.slug))]);
   }
+  if (actionName === "parse" || actionName === "expandtemplates") {
+    const pageTitle = (params.get("title") ?? params.get("page") ?? "").replace(/_/g, " ");
+    const page = pageTitle ? findPage(pageTitle) : undefined;
+    let wikitext = params.get("text") ?? "";
+    if (!wikitext && page) {
+      const { result } = await runAction("getArticle", { slug: page.slug }, identity, ip);
+      wikitext = (result as { body: string }).body;
+    }
+    if (actionName === "expandtemplates") {
+      return json({ expandtemplates: { title: pageTitle, wikitext, "*": wikitext } });
+    }
+    const headings = [...wikitext.matchAll(/^(={2,6})\s*(.+?)\s*\1$/gm)].map((m, i) => ({
+      toclevel: (m[1]?.length ?? 2) - 1, level: String(m[1]?.length ?? 2),
+      line: m[2] ?? "", number: String(i + 1), index: String(i + 1),
+      fromtitle: pageTitle, byteoffset: m.index ?? 0, anchor: (m[2] ?? "").replace(/\s+/g, "_"),
+    }));
+    const links = [...new Set([...wikitext.matchAll(/\[\[([^\]|#]+)/g)].map((m) => (m[1] ?? "").trim()))]
+      .map((t) => ({ ns: mwNsOf(t), title: t, ...(findPage(t) ? {} : { exists: false }) }));
+    const templates = [...new Set([...wikitext.matchAll(/\{\{\s*([^|}\n]+)/g)].map((m) => (m[1] ?? "").trim()))]
+      .map((t) => ({ ns: 10, title: `Template:${t}`, exists: true }));
+    const categories = [...wikitext.matchAll(/\[\[(?:カテゴリ|Category):([^\]|]+)/gi)]
+      .map((m) => ({ sortkey: "", "*": (m[1] ?? "").trim() }));
+    const images = [...wikitext.matchAll(/\[\[(?:ファイル|File|Image):([^\]|]+)/gi)].map((m) => (m[1] ?? "").trim());
+    const extlinks = [...new Set([...wikitext.matchAll(/https?:\/\/[^\s<>\]"']+/g)].map((m) => m[0]))];
+    return json({ parse: {
+      title: pageTitle, pageid: page?.id ?? 0, revid: page?.version ?? 0,
+      text: { "*": `<div class="mw-parser-output"><p>${mwPlain(wikitext).slice(0, 2000)}</p></div>` },
+      wikitext: { "*": wikitext }, langlinks: [], categories, links, templates, images, externallinks: extlinks,
+      sections: headings, displaytitle: pageTitle,
+    } });
+  }
+  if (actionName === "compare") {
+    const fromTitle = (params.get("fromtitle") ?? "").replace(/_/g, " ");
+    const toTitle = (params.get("totitle") ?? "").replace(/_/g, " ");
+    const fromPage = findPage(fromTitle); const toPage = findPage(toTitle);
+    if (!fromPage || !toPage) return mwError("missingtitle", "比較対象ページが見つかりません");
+    const [a, b] = await Promise.all([
+      runAction("getArticle", { slug: fromPage.slug }, identity, ip),
+      runAction("getArticle", { slug: toPage.slug }, identity, ip),
+    ]);
+    const aLines = new Set((a.result as { body: string }).body.split("\n"));
+    const bLines = new Set((b.result as { body: string }).body.split("\n"));
+    const removed = [...aLines].filter((l) => l.trim() && !bLines.has(l));
+    const added = [...bLines].filter((l) => l.trim() && !aLines.has(l));
+    return json({ compare: {
+      fromid: fromPage.id, fromrevid: fromPage.version, fromtitle: fromPage.title,
+      toid: toPage.id, torevid: toPage.version, totitle: toPage.title,
+      "*": `<table class="diff"><tr><td class="diff-deletedline">${removed.slice(0, 50).join("<br>")}</td><td class="diff-addedline">${added.slice(0, 50).join("<br>")}</td></tr></table>`,
+    } });
+  }
+  if (actionName === "purge") {
+    const titles = (params.get("titles") ?? "").split("|").filter(Boolean);
+    return json({ purge: titles.map((t) => ({ ns: mwNsOf(t), title: t.replace(/_/g, " "), purged: "" })) });
+  }
   if (actionName !== "query") {
-    return mwError("unknown_action", `action=${actionName} は未対応です（query/opensearch/edit/move/delete/rollback）`);
+    return mwError("unknown_action", `action=${actionName} は未対応です（query/opensearch/parse/expandtemplates/compare/purge/edit/move/delete/rollback）`);
   }
 
   const query: Record<string, unknown> = {};
@@ -1351,6 +1405,81 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     if (apfrom) pages = pages.filter((a) => a.title.toLowerCase() >= apfrom);
     query.allpages = pages.slice(0, aplimit).map((a) => ({ pageid: a.id, ns: mwNsOf(a.title), title: a.title }));
     if (pages.length > aplimit) query.continue = { apcontinue: pages[aplimit]?.title ?? "", continue: "-||" };
+  }
+
+  // --- list=random/categorymembers/backlinks/embeddedin/exturlusage/allcategories/allimages/allusers/logevents/usercontribs/blocks ---
+  {
+    const lim = (key: string, dflt = 10) => Math.min(500, Math.max(1, Number(params.get(key) ?? dflt) || dflt));
+    const pageRow = (a: MwSummary) => ({ pageid: a.id, ns: mwNsOf(a.title), title: a.title });
+    if (lists.has("random")) {
+      const pool = mwArticles.filter((a) => a.page_type === "article");
+      const shuffled = [...pool].sort(() => Math.random() - 0.5);
+      query.random = shuffled.slice(0, lim("rnlimit")).map(pageRow);
+    }
+    if (lists.has("categorymembers")) {
+      const cat = (params.get("cmtitle") ?? "").replace(/^(カテゴリ|Category):/i, "").replace(/_/g, " ");
+      query.categorymembers = mwArticles
+        .filter((a) => (a.categories ?? []).some((c) => c.name === cat) || a.category === cat)
+        .slice(0, lim("cmlimit")).map(pageRow);
+    }
+    if (lists.has("backlinks")) {
+      const target = (params.get("bltitle") ?? "").replace(/_/g, " ");
+      query.backlinks = mwArticles.filter((a) => a.outgoing_links.includes(target))
+        .slice(0, lim("bllimit")).map((a) => ({ ...pageRow(a), redirect: a.page_type === "redirect" ? "" : undefined }));
+    }
+    if (lists.has("embeddedin")) {
+      const target = (params.get("eititle") ?? "").replace(/^(Template|テンプレート):/i, "").replace(/_/g, " ");
+      query.embeddedin = mwArticles
+        .filter((a) => (a.templates_used ?? []).some((t) => t.trim() === target))
+        .slice(0, lim("eilimit")).map(pageRow);
+    }
+    if (lists.has("exturlusage")) {
+      const q = params.get("euquery") ?? "";
+      query.exturlusage = mwArticles
+        .filter((a) => (a.external_links ?? []).some((u) => u.includes(q)))
+        .slice(0, lim("eulimit"))
+        .map((a) => ({ ...pageRow(a), url: (a.external_links ?? []).find((u) => u.includes(q)) ?? "" }));
+    }
+    if (lists.has("allcategories")) {
+      const counts = new Map<string, number>();
+      for (const a of mwArticles) for (const c of (a.categories ?? [])) counts.set(c.name, (counts.get(c.name) ?? 0) + 1);
+      query.allcategories = [...counts.entries()].sort((x, y) => x[0].localeCompare(y[0], "ja"))
+        .slice(0, lim("aclimit", 50)).map(([name, size]) => ({ "*": name, size, pages: size, subcats: 0, files: 0 }));
+    }
+    if (lists.has("allimages")) {
+      query.allimages = home.files.slice(0, lim("ailimit", 50)).map((f) => ({
+        name: f.filename, title: `ファイル:${f.filename}`, url: `${origin}/wiki/${encodeURIComponent(`ファイル:${f.filename}`)}`,
+        descriptionurl: `${origin}/wiki/${encodeURIComponent(`ファイル:${f.filename}`)}`,
+        timestamp: f.created_at, user: f.uploader, size: f.size_bytes,
+      }));
+    }
+    if (lists.has("allusers")) {
+      query.allusers = home.users.slice(0, lim("aulimit", 50)).map((u) => ({
+        userid: 0, name: u.name, editcount: u.edits, groups: u.groups,
+      }));
+    }
+    if (lists.has("logevents")) {
+      query.logevents = home.recent_events.slice(0, lim("lelimit", 50)).map((e) => ({
+        logid: 0, ns: mwNsOf(e.title), title: e.title, pageid: bySlug.get(mwTitleKey(e.slug))?.id ?? 0,
+        type: e.kind, action: e.kind, user: e.actor, timestamp: e.created_at, comment: e.detail,
+      }));
+    }
+    if (lists.has("usercontribs")) {
+      const user = params.get("ucuser") ?? "";
+      query.usercontribs = home.recent_events.filter((e) => e.actor === user)
+        .slice(0, lim("uclimit", 50)).map((e) => ({
+          userid: 0, user: e.actor, pageid: bySlug.get(mwTitleKey(e.slug))?.id ?? 0,
+          revid: e.version ?? 0, parentid: e.version ? e.version - 1 : 0,
+          ns: mwNsOf(e.title), title: e.title, timestamp: e.created_at, comment: e.detail,
+          ...(e.is_new ? { new: "" } : {}),
+        }));
+    }
+    if (lists.has("blocks")) {
+      query.blocks = home.recent_events.filter((e) => e.kind === "block")
+        .slice(0, lim("bklimit", 50)).map((e) => ({
+          id: 0, user: e.title, by: e.actor, timestamp: e.created_at, expiry: "infinity", reason: e.detail,
+        }));
+    }
   }
 
   // --- list=watchlist / watchlistraw（要認証。本家同様 watchlist は最近の変更、raw はタイトル一覧） ---
@@ -1670,6 +1799,43 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
       });
     }
     throw new HttpError(404, `未対応の管理APIです: ${req.method} ${path}`);
+  }
+  if (req.method === "GET" && path === "/api/stats") {
+    const { result } = await runAction("getHome", {}, identity, ip);
+    const home = result as { stats: Record<string, number>; users: unknown[]; categories: unknown[]; files: unknown[] };
+    return json({ ...home.stats, users: home.users.length, categories: home.categories.length, files: home.files.length });
+  }
+  if (req.method === "GET" && (path === "/api/random" || path === "/api/rest_v1/page/random/summary")) {
+    const lang = url.searchParams.get("language") ?? url.searchParams.get("lang") ?? "ja";
+    const { result } = await runAction("listArticles", { language: lang, limit: 2000 }, identity, ip);
+    const arts = (result as { articles: { slug: string; title: string; summary: string; page_type: string; language: string }[] }).articles
+      .filter((a) => a.page_type === "article");
+    const pick = arts[Math.floor(Math.random() * arts.length)];
+    if (!pick) throw new HttpError(404, "記事がありません");
+    return json({
+      type: "standard", title: pick.title, displaytitle: pick.title,
+      namespace: { id: 0, text: "" }, wikibase_item: null,
+      titles: { canonical: pick.slug, normalized: pick.title, display: pick.title },
+      pageid: 0, lang: pick.language, dir: "ltr", revision: null, tid: null,
+      extract: pick.summary, extract_html: `<p>${pick.summary}</p>`,
+      content_urls: { desktop: { page: `https://musepedia.hikamers.app/wiki/${encodeURIComponent(pick.slug)}` } },
+    });
+  }
+  if (req.method === "GET" && path.startsWith("/api/rest_v1/page/summary/")) {
+    const title = decodeURIComponent(path.slice("/api/rest_v1/page/summary/".length)).replace(/_/g, " ");
+    const { result } = await runAction("listArticles", { query: title, limit: 50 }, identity, ip);
+    const arts = (result as { articles: { slug: string; title: string; summary: string; language: string; updated_at: string; version: number }[] }).articles;
+    const pick = arts.find((a) => a.title === title) ?? arts[0];
+    if (!pick) throw new HttpError(404, `記事「${title}」が見つかりません`);
+    return json({
+      type: "standard", title: pick.title, displaytitle: pick.title,
+      namespace: { id: 0, text: "" }, wikibase_item: null,
+      titles: { canonical: pick.slug, normalized: pick.title, display: pick.title },
+      pageid: 0, lang: pick.language, dir: "ltr",
+      revision: pick.version, timestamp: pick.updated_at,
+      extract: pick.summary, extract_html: `<p>${pick.summary}</p>`,
+      content_urls: { desktop: { page: `https://musepedia.hikamers.app/wiki/${encodeURIComponent(pick.slug)}` } },
+    });
   }
   if (req.method === "GET" && path === "/api/articles") {
     const tool = TOOLS.find((t) => t.name === "list_articles");
