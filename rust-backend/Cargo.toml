@@ -1,0 +1,22 @@
+[package]
+name = "musepedia-rust-backend"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Musepedia Rust + PostgreSQL backend (migration candidate, not yet production)"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+sha2 = "0.10"
+tower-http = { version = "0.6", features = ["compression-gzip", "cors"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
