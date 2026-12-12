@@ -39,6 +39,7 @@ images_count: z.number(),
 outgoing_links: z.array(z.string()),
 external_links: z.array(z.string()),
 templates_used: z.array(z.string()),
+file_links: z.array(z.string()),
 created_at: z.string(),
 });
 
@@ -78,6 +79,8 @@ byte_diff: z.number().nullable().optional(),
 is_new: z.boolean().optional(),
 is_minor: z.boolean().optional(),
 version: z.number().nullable().optional(),
+revision_id: z.number().nullable().optional(),
+parent_revision_id: z.number().nullable().optional(),
 // 最近の更新のグループ化（同一記事・同一編集者の連続編集をまとめる用）
 group_key: z.string().optional(),
 group_size: z.number().optional(),
@@ -138,6 +141,23 @@ const out: string[] = [];
 for (const m of stripNonLinkRegions(body).matchAll(/\{\{\s*([^|}\n]+?)\s*(?:\||\}\})/g)) {
 const name = (m[1] ?? "").trim();
 if (name && !name.startsWith("{") && !out.includes(name)) out.push(name);
+}
+return out;
+}
+
+/** 本文中の [[ファイル:名前]] 一覧（重複なし・出現順）。ギャラリー内のファイル名も拾う。 */
+function extractFileLinks(body: string): string[] {
+const out: string[] = [];
+const stripped = stripNonLinkRegions(body);
+for (const m of stripped.matchAll(/\[\[(?:ファイル|File|Image|画像|メディア|Media):([^\]|]+)(?:\|[^\]]*)?\]\]/gi)) {
+const name = (m[1] ?? "").trim().replace(/_/g, " ");
+if (name && !out.includes(name)) out.push(name);
+}
+for (const g of stripped.matchAll(/<gallery\b[^>]*>([\s\S]*?)<\/gallery>/gi)) {
+for (const line of (g[1] ?? "").split("\n")) {
+const name = line.split("|")[0]?.trim().replace(/^(?:ファイル|File|Image|メディア|Media):/i, "").replace(/_/g, " ") ?? "";
+if (name && /\.[a-z0-9]{2,5}$/i.test(name) && !out.includes(name)) out.push(name);
+}
 }
 return out;
 }
@@ -262,9 +282,9 @@ catch { return {}; }
 async function fileOut(ctx: Ctx, f: FileRow, extra?: { placement?: string; placement_caption?: string | null; used_in?: string[]; used_in_languages?: string[] }) {
 let url: string | null = f.externalUrl;
 if (f.blobKey) { try { url = await ctx.blobs.getUrl(f.blobKey); } catch { url = null; } }
-let width = f.width ?? null;
-let height = f.height ?? null;
 let metadata = parseFileMetadata(f.metadata);
+let width = f.width ?? (typeof metadata.width === "number" ? metadata.width : null);
+let height = f.height ?? (typeof metadata.height === "number" ? metadata.height : null);
 // 既存ファイルの遅延解析: メタデータ未保存でblob実体が読める場合だけ解析して保存する
 if (f.blobKey && width === null && Object.keys(metadata).length === 0 && f.mimeType.startsWith("image/")) {
 try {
@@ -704,25 +724,39 @@ const slugOfTitle = (title: string) => title.trim().replace(/\s+/g, "-");
 
 async function loadSummaries(ctx: Ctx): Promise<Summary[]> {
 const db = ctx.db<typeof schema>();
-const [arts, revs, disc, joins] = await Promise.all([
+const [arts, revs, disc, joins, fileRows] = await Promise.all([
 db.select().from(schema.articles).orderBy(desc(schema.articles.updatedAt)),
 db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
 db.select().from(schema.discussion),
 db.select().from(schema.articleFiles),
+db.select().from(schema.files),
 ]);
 const revsByArticle = new Map<number, typeof revs>();
 for (const r of revs) { const arr = revsByArticle.get(r.articleId); if (arr) arr.push(r); else revsByArticle.set(r.articleId, [r]); }
 const discCount = new Map<number, number>();
 for (const d of disc) discCount.set(d.articleId, (discCount.get(d.articleId) ?? 0) + 1);
-const joinCount = new Map<number, number>();
-for (const j of joins) joinCount.set(j.articleId, (joinCount.get(j.articleId) ?? 0) + 1);
+const fileNameById = new Map(fileRows.map((f) => [f.id, f.filename]));
+const joinFiles = new Map<number, Set<string>>();
+for (const j of joins) {
+const name = fileNameById.get(j.fileId);
+if (!name) continue;
+const set = joinFiles.get(j.articleId) ?? new Set<string>();
+set.add(name);
+joinFiles.set(j.articleId, set);
+}
 return arts.map((a) => {
 const mine = revsByArticle.get(a.id) ?? [];
 const latest = mine[0];
 const first = mine[mine.length - 1];
 // 非表示版の本文・編集者は要約（リンク・カテゴリ・文字数等）にも漏らさない
 const latestBody = latest && latest.hiddenText !== 1 ? latest.body : "";
-const cats = articleCategories(a, latestBody);
+const rawCats = articleCategories(a, latestBody);
+const catPageName = categoryNameOfTitle(a.title);
+const cats = catPageName
+? { ...rawCats, categories: rawCats.categories.filter((c) => c.name.toLowerCase() !== catPageName.toLowerCase()) }
+: rawCats;
+const fileLinks = extractFileLinks(latestBody);
+const mdImages = [...latestBody.matchAll(/!\[[^\]]*\]\(([^)\s]+)/g)].map((m) => m[1] ?? "").filter(Boolean);
 return {
 id: a.id,
 slug: a.slug,
@@ -749,10 +783,11 @@ protection_reason: a.protectionReason,
 body_length: latestBody.length,
 sources_count: latest && latest.hiddenText !== 1 ? parseSources(latest.sources).length : 0,
 headings_count: (latestBody.match(/^(?:#{1,6}\s+\S|={2,6}[^=\n]+={2,6}\s*$)/gm) ?? []).length,
-images_count: (joinCount.get(a.id) ?? 0) + (latestBody.match(/\[\[(?:ファイル|File):|!\[[^\]]*\]\(/g) ?? []).length,
+images_count: new Set([...fileLinks, ...(joinFiles.get(a.id) ?? []), ...mdImages]).size,
 outgoing_links: extractLinks(latestBody),
 external_links: extractExternalLinks(latestBody),
 templates_used: extractTemplatesUsed(latestBody),
+file_links: fileLinks,
 created_at: a.createdAt.toISOString(),
 };
 });
@@ -1903,16 +1938,24 @@ latestBodyById.set(a.id, latest && latest.hiddenText !== 1 ? latest.body : "");
 const { tree: categoryTree } = buildCategoryTree(artRows, latestBodyById);
 const titleOf = new Map(articles.map((a) => [a.id, a]));
 const bySlug = new Map(articles.map((a) => [a.slug, a]));
-const files = await Promise.all(fileRows.map((f) => fileOut(ctx, f, {
-used_in: joins.filter((j) => j.fileId === f.id).map((j) => titleOf.get(j.articleId)?.title ?? "").filter(Boolean),
-used_in_languages: [...new Set(joins.filter((j) => j.fileId === f.id).map((j) => titleOf.get(j.articleId)?.language ?? "").filter(Boolean))].sort(),
-})));
+const files = await Promise.all(fileRows.map((f) => {
+const usedBy = new Map<string, string>();
+for (const j of joins.filter((x) => x.fileId === f.id)) {
+const a = titleOf.get(j.articleId);
+if (a) usedBy.set(a.title, a.language);
+}
+for (const a of articles) if (a.file_links.includes(f.filename)) usedBy.set(a.title, a.language);
+return fileOut(ctx, f, {
+used_in: [...usedBy.keys()].sort((x, y) => x.localeCompare(y, "ja")),
+used_in_languages: [...new Set(usedBy.values())].sort(),
+});
+}));
 const events = [
 
 ...revs.map((r) => {
 const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version).sort((x, y) => y.version - x.version)[0];
 const bytes = new TextEncoder().encode(r.body).length;
-return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version, revision_id: r.id, parent_revision_id: prev?.id ?? null };
 }),
 ...disc.map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", language: titleOf.get(d.articleId)?.language ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
 ...delRows.map((d) => ({ kind: "delete", actor: d.actor, title: d.title, slug: d.slug, language: bySlug.get(d.slug)?.language ?? "", detail: d.kind === "article" ? "記事を削除した（本文は消去済み）" : `版${d.version}を削除した（本文は消去済み）`, created_at: d.createdAt.toISOString() })),
@@ -1971,6 +2014,7 @@ body_hidden: z.boolean(),
 sources: z.array(sourceSchema),
 revisions: z.array(
 z.object({
+id: z.number(),
 version: z.number(),
 author: z.string(),
 edit_summary: z.string(),
@@ -2063,6 +2107,7 @@ body: latest && (canSeeHidden || latest.hiddenText !== 1) ? latest.body : "",
 body_hidden: latest?.hiddenText === 1,
 sources: latest && (canSeeHidden || latest.hiddenText !== 1) ? parseSources(latest.sources) : [],
 revisions: revs.map((r) => ({
+id: r.id,
 version: r.version,
 author: !canSeeHidden && r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author,
 edit_summary: !canSeeHidden && r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary,
@@ -2088,7 +2133,7 @@ parent_id: d.parentId,
 created_at: d.createdAt.toISOString(),
 })),
 files: attached.filter((f): f is NonNullable<typeof f> => f !== null),
-incoming_links: summaries.filter((x) => x.id !== article.id && x.outgoing_links.includes(article.title)).map((x) => x.title),
+incoming_links: [...new Set(summaries.filter((x) => x.id !== article.id && x.language === article.language && x.outgoing_links.includes(article.title)).map((x) => x.title))].sort((x, y) => x.localeCompare(y, "ja")),
 translations: summaries
 .filter((x) => x.id !== article.id && article.conceptKey !== null && x.concept_key === article.conceptKey)
 .map((x) => ({ slug: x.slug, title: x.title, language: x.language }))
@@ -2500,11 +2545,21 @@ const birthRe = /誕生|生まれ|出生|生日|생일|출생|\bborn\b|\bbirth(?
 const deathRe = /没|死去|命日|逝去|逝世|기일|사망|\bdied\b|\bdeath\b|falleció|fallecimiento|décédé|décès|gestorben|todestag|وفاة|توفي/i;
 const entries: { kind: string; year: number | null; text: string; author: string; source_slug: string; source_title: string; language: string }[] = [];
 const seen = new Set<string>();
+// set_on_this_day で保存された項目（日本語版の明示データ）も返す。保存と取得の不一致を防ぐ。
+if (!language || language === "ja") {
+const stored = await db.select().from(schema.onThisDay).catch(() => []);
+for (const r of stored.filter((x) => x.month === month && x.day === day)) {
+const key = `stored:${r.kind}:${r.year ?? ""}:${r.text}`;
+if (seen.has(key)) continue;
+seen.add(key);
+entries.push({ kind: r.kind, year: r.year, text: r.text, author: r.author, source_slug: "", source_title: "", language: "ja" });
+}
+}
 for (const a of arts) {
 if (a.pageType === "redirect") continue;
 if (language && a.language.toLowerCase() !== language) continue;
 const rev = latest.get(a.id);
-if (!rev) continue;
+if (!rev || rev.hiddenText === 1) continue;
 const dateRes = onThisDayDatePatterns(a.language, month, day);
 for (const rawLine of rev.body.split("\n")) {
 const line = rawLine.replace(/^[-*>#\s]+/, "").trim();
@@ -2521,13 +2576,11 @@ if (seen.has(key)) continue;
 seen.add(key);
 const year = m.groups?.year ? Number(m.groups.year) : null;
 entries.push({ kind, year, text, author: rev.author, source_slug: a.slug, source_title: a.title, language: a.language });
-if (entries.length >= 50) break;
 }
-if (entries.length >= 50) break;
 }
 const order: Record<string, number> = { anniversary: 0, event: 1, birth: 2, death: 3 };
-entries.sort((x, y) => (order[x.kind] ?? 9) - (order[y.kind] ?? 9) || (x.year ?? 9999) - (y.year ?? 9999));
-return { month, day, entries };
+entries.sort((x, y) => (order[x.kind] ?? 9) - (order[y.kind] ?? 9) || (x.year ?? 9999) - (y.year ?? 9999) || x.text.localeCompare(y.text, "ja"));
+return { month, day, entries: entries.slice(0, 50) };
 },
 }),
 
@@ -2892,8 +2945,8 @@ return { ok: true };
 
 searchArticles: defineAction({
 description: "タイトル・要約・本文・カテゴリを横断検索し、一致箇所の抜粋を返す。language指定時はその言語の記事だけが対象（inlanguage:が矛盾する場合は0件。別言語版は混ぜない）。matched_inは言語中立コード（title-prefix/title/summary/category/body/intitle/incategory/deepcategory/insource/hastemplate/prefix/filetype/inlanguage/linksto/linksfrom/morelike/fuzzy）。演算子: intitle:語 / incategory:カテゴリ / deepcategory:カテゴリ（子孫カテゴリに属する記事も含む。親子はカテゴリページ記事の[[カテゴリ:親]]宣言） / insource:語・insource:/正規表現/（100文字・3件まで、後方参照と先読み不可、大文字小文字無視） / hastemplate:名前 / prefix:前方一致 / filetype:image・video・audio・pdf・png等の拡張子（その形式のファイルを添付・本文使用している記事に絞る） / inlanguage:ja等 / linksto:記事名（その記事へリンクしている記事） / linksfrom:記事名（その記事からリンクされている記事。同言語内のみ） / morelike:記事名（TF-IDF類似記事、同言語内、対象自身は除外） / ~語・語~・~\"フレーズ\"（あいまい検索、編集距離） / -除外・NOT / \"フレーズ\" / *ワイルドカード。空白とANDはAND、大文字ORと|はOR、括弧でグループ化可（例: (猫 OR 犬) filetype:image）。演算子の値は\"...\"で空白入りも可、引用符なしの_は空白扱い。",
-request: z.object({ query: z.string().trim().max(300), category: z.string().trim().max(40).optional(), language: z.string().trim().max(20).optional() }),
-response: z.object({ results: z.array(z.object({ article: summarySchema, snippet: z.string(), matched_in: z.array(z.string()), score: z.number(), bytes: z.number() })) }),
+request: z.object({ query: z.string().trim().max(300), category: z.string().trim().max(40).optional(), language: z.string().trim().max(20).optional(), limit: z.number().int().min(1).max(500).optional(), offset: z.number().int().min(0).optional() }),
+response: z.object({ results: z.array(z.object({ article: summarySchema, snippet: z.string(), matched_in: z.array(z.string()), score: z.number(), bytes: z.number() })), total: z.number() }),
 async handler(ctx, args) {
 const node = parseSearchQuery(args.query);
 const db = ctx.db<typeof schema>();
@@ -2994,7 +3047,8 @@ if (pIdx >= 0) snippet = `…${plainBody.slice(Math.max(0, pIdx - 60), pIdx + ev
 else if (ev.needleIdx >= 0) snippet = `…${cleanBody(body.slice(Math.max(0, ev.needleIdx - 60), ev.needleIdx + ev.needle.length + 90)).trim()}…`;
 return [{ article: a, snippet, matched_in: [...new Set(ev.matched)], score: ev.score, bytes }];
 }).sort((x, y) => y.score - x.score || y.article.updated_at.localeCompare(x.article.updated_at));
-return { results };
+const offset = args.offset ?? 0;
+return { results: args.limit ? results.slice(offset, offset + args.limit) : results.slice(offset), total: results.length };
 },
 }),
 
@@ -3012,10 +3066,22 @@ const [file] = await db.select().from(schema.files).where(eq(schema.files.filena
 if (!file) throw new ActionError(404, `ファイル「${args.filename}」が見つかりません`);
 const joins = await db.select().from(schema.articleFiles).where(eq(schema.articleFiles.fileId, file.id));
 const arts = await db.select().from(schema.articles);
+const summaries = await loadSummaries(ctx);
 const evts = await db.select().from(schema.fileEvents).where(eq(schema.fileEvents.fileId, file.id)).orderBy(desc(schema.fileEvents.createdAt));
+const usedMap = new Map<string, { title: string; slug: string; placement: string; language: string }>();
+for (const j of joins) {
+const a = arts.find((x) => x.id === j.articleId);
+if (a && !usedMap.has(a.slug)) usedMap.set(a.slug, { title: a.title, slug: a.slug, placement: j.placement, language: a.language });
+}
+for (const a of summaries) {
+if (a.file_links.includes(file.filename) && !usedMap.has(a.slug)) {
+usedMap.set(a.slug, { title: a.title, slug: a.slug, placement: "body", language: a.language });
+}
+}
+const usedIn = [...usedMap.values()].sort((x, y) => x.title.localeCompare(y.title, "ja"));
 return {
-file: await fileOut(ctx, file, { used_in_languages: [...new Set(joins.map((j) => arts.find((x) => x.id === j.articleId)?.language ?? "").filter(Boolean))].sort() }),
-used_in: joins.flatMap((j) => { const a = arts.find((x) => x.id === j.articleId); return a ? [{ title: a.title, slug: a.slug, placement: j.placement, language: a.language }] : []; }),
+file: await fileOut(ctx, file, { used_in: usedIn.map((u) => u.title), used_in_languages: [...new Set(usedIn.map((u) => u.language))].sort() }),
+used_in: usedIn,
 history: evts.map((e) => ({ actor: e.actor, action: e.action, note: e.note, created_at: e.createdAt.toISOString() })),
 };
 },
@@ -3350,6 +3416,7 @@ description: "利用者ページ（自己紹介文と利用者トーク）を読
 request: z.object({ muse_name: z.string().trim().min(1).max(60) }),
 response: z.object({
 muse_name: z.string(),
+exists: z.boolean(),
 body: z.string(),
 updated_at: z.string().nullable(),
 groups: z.array(z.string()),
@@ -3384,6 +3451,7 @@ const times = [...mine.map((r) => r.createdAt), ...myDisc.map((d) => d.createdAt
 const blocked = blockedNames.has(args.muse_name);
 return {
 muse_name: args.muse_name,
+exists: !!profile || talk.length > 0 || mine.length > 0 || myDisc.length > 0 || myFiles.length > 0 || blocked,
 body: profile?.body ?? "",
 updated_at: profile ? profile.updatedAt.toISOString() : null,
 groups: userGroups(args.muse_name, mine.length, times[0] ? new Date(times[0]) : null, blocked),
@@ -4621,7 +4689,7 @@ const events = [
 const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version)
 .sort((x, y) => y.version - x.version)[0];
 const bytes = new TextEncoder().encode(r.body).length;
-return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version, revision_id: r.id, parent_revision_id: prev?.id ?? null };
 }),
 ...disc.filter((d) => watchedIds.has(d.articleId)).map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", language: titleOf.get(d.articleId)?.language ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
 ].sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -4637,7 +4705,8 @@ listRecentChanges: defineAction({
 description: "最近の更新を読む（読み取り）。同一記事・同一編集者の連続編集には group_key/group_size/group_versions/is_group_head が付き、grouped=true で連続編集を先頭1件にまとめる。language指定時はその言語だけ。",
 request: z.object({
 language: z.string().trim().min(2).max(20).optional(),
-limit: z.number().int().min(1).max(200).optional(),
+limit: z.number().int().min(1).max(500).optional(),
+offset: z.number().int().min(0).optional(),
 grouped: z.boolean().optional(),
 }),
 response: z.object({ recent_changes: z.array(eventSchema), total: z.number() }),
@@ -4657,7 +4726,7 @@ const events = [
 const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version)
 .sort((x, y) => y.version - x.version)[0];
 const bytes = new TextEncoder().encode(r.body).length;
-return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version, revision_id: r.id, parent_revision_id: prev?.id ?? null };
 }),
 ...disc.map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", language: titleOf.get(d.articleId)?.language ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
 ...thankRows.map((t) => ({ kind: "thanks", actor: t.fromMuse, title: titleOf.get(t.articleId)?.title ?? "", slug: titleOf.get(t.articleId)?.slug ?? "", language: t.language, detail: `「${t.toMuse}」の版${t.version}にありがとうを送った`, created_at: t.createdAt.toISOString(), version: t.version })),
@@ -4667,7 +4736,8 @@ return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, t
 .sort((a, b) => b.created_at.localeCompare(a.created_at));
 const annotated = annotateEventGroups(events);
 const out = args.grouped ? annotated.filter((e) => e.is_group_head) : annotated;
-return { recent_changes: out.slice(0, args.limit ?? 50), total: out.length };
+const offset = args.offset ?? 0;
+return { recent_changes: out.slice(offset, offset + (args.limit ?? 50)), total: out.length };
 },
 }),
 
