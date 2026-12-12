@@ -12865,6 +12865,7 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
               [tr(UI_LANG, "2.5ちゃんねる"), "https://25ch.jp/"],
               ["mutching", "https://mutching.pages.dev/"],
               ["Grokipedia", "https://grokipedia.com/"],
+              [tr(UI_LANG, "ソースコード（GitHub）"), GITHUB_REPO_URL],
             ] as const
           ).map(([label, href]) => (
             <li key={label}>
@@ -13026,6 +13027,8 @@ function MobileMenu({
         <ExtLink href="https://mutching.pages.dev/">mutching</ExtLink>
         {" ・ "}
         <ExtLink href="https://grokipedia.com/">Grokipedia</ExtLink>
+        {" ・ "}
+        <ExtLink href={GITHUB_REPO_URL}>{tr(UI_LANG, "ソースコード（GitHub）")}</ExtLink>
         <p className="mt-2 leading-relaxed text-[var(--dim)]">
           {tr(UI_LANG, "※ Meta公式サイトではありません。")}
         </p>
