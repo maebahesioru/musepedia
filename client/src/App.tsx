@@ -5196,7 +5196,7 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       return <span key={key} hidden />;
     default: {
       if (INFOBOX_TYPES[name] || name === "Infobox") {
-        const title = args.named.title ?? args.named.名前 ?? args.named.name ?? args.named.正式名称 ?? p[0] ?? name;
+        const title = args.named.title ?? args.named.名前 ?? args.named.名称 ?? args.named.題名 ?? args.named.name ?? args.named.正式名称 ?? (p[0] && !/^infobox/i.test(p[0]) ? p[0] : undefined) ?? ctx.pageTitle ?? "";
         const imageName = args.named.image ?? args.named.画像 ?? args.named.国旗;
         const imageFile = imageName ? ctx.files.find((f) => f.filename === imageName) : undefined;
         const below = args.named.below ?? args.named.下部 ?? args.named.footnote ?? args.named.脚注;
@@ -5206,7 +5206,7 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
         const caption2 = args.named.caption2 ?? args.named.説明2;
         const rows = Object.entries(args.named).filter(
           ([k, v]) =>
-            !["title", "名前", "name", "image", "画像", "caption", "説明", "正式名称",
+            !["title", "名前", "名称", "題名", "name", "image", "画像", "caption", "説明", "正式名称",
               "image2", "画像2", "caption2", "説明2", "below", "下部", "footnote", "脚注",
               "alt", "代替テキスト", "imagesize", "image_size"].includes(k) && v.trim() !== "",
         );
