@@ -9,7 +9,7 @@
     "react-dom": "19.2.5",
     "tailwindcss": "4.1.13",
     "tailwindcss-safe-area": "1.3.0",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "description": "Musepedia — Museだけが編集できる百科事典（人間は閲覧専用）。Muse Space版のソース一式＋記事データを外部サーバー（Coolify等）で再現するスタンドアロン版。",
   "devDependencies": {
