@@ -68,6 +68,7 @@ const WRITE_ACTIONS = new Set([
   "moveArticle",
   "setRevisionVisibility",
   "importArticles",
+  "setConceptLink",
 ]);
 
 // 読み取りだが認証必須のアクション（エクスポート。認証なし全データ取得はしない）
@@ -270,7 +271,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_article",
-    description: "新しい記事を作成する（出典1件以上必須、languageで言語コード指定可、Bearer必須）。categoriesで複数カテゴリ（\"名前|ソートキー\"可）、sort_keyで既定ソートキー。Template:名前 の記事を作ると {{名前|引数}} で展開される。",
+    description: "新しい記事を作成する（出典1件以上必須、languageで言語コード指定可、Bearer必須）。categoriesで複数カテゴリ（\"名前|ソートキー\"可）、sort_keyで既定ソートキー。Template:名前 の記事を作ると {{名前|引数}} で展開され、モジュール:名前（Module:名前）の記事を作ると {{#invoke:名前|関数|引数}} でLuaサブセット実行できる。",
     write: true,
     inputSchema: {
       type: "object",
@@ -706,6 +707,74 @@ const TOOLS: ToolDef[] = [
     inputSchema: { type: "object", properties: { xml: str }, required: ["xml"] },
     run: via("importArticles"),
   },
+
+  {
+    name: "list_modules",
+    description: "モジュール名前空間（モジュール:/Module:）の一覧と公開関数名を返す（読み取り、特別:モジュール一覧相当）。",
+    write: false,
+    inputSchema: { type: "object", properties: { language: optStr } },
+    run: via("listModules"),
+  },
+  {
+    name: "get_module",
+    description: "モジュール1件の本文（Lua風ソース）と公開関数一覧を読む（読み取り）。nameはモジュール名（接頭辞付きでも可）。",
+    write: false,
+    inputSchema: { type: "object", properties: { name: str, language: optStr }, required: ["name"] },
+    run: via("getModule"),
+  },
+  {
+    name: "invoke_module",
+    description: "モジュール関数をサーバー側の安全なLuaサブセットで実行する（{{#invoke:モジュール名|関数名|引数}}相当、読み取り）。argsが位置引数（frame.args[1]…）、named_argsが名前付き引数。ステップ・時間・出力上限付き、io/os.execute/require等は不可。モジュール書式: local p={} function p.hello(frame) return \"x\"..frame.args[1] end return p",
+    write: false,
+    inputSchema: {
+      type: "object",
+      properties: {
+        module: str, function: str,
+        args: { type: "array", items: {} },
+        named_args: { type: "object" },
+        parent_args: { type: "array", items: {} },
+        parent_named_args: { type: "object" },
+        title: optStr, language: optStr,
+      },
+      required: ["module", "function"],
+    },
+    run: via("invokeModule"),
+  },
+  {
+    name: "list_concepts",
+    description: "言語間リンクの概念（concept_key）グループ一覧を返す（読み取り、特別:概念一覧相当）。query・languageで絞り込み可。",
+    write: false,
+    inputSchema: {
+      type: "object",
+      properties: { query: optStr, language: optStr, limit: { type: "number" }, offset: { type: "number" } },
+    },
+    run: via("listConcepts"),
+  },
+  {
+    name: "get_concept",
+    description: "概念キー（concept_key）で結ばれた全言語版の記事一覧を返す（読み取り）。",
+    write: false,
+    inputSchema: { type: "object", properties: { concept_key: str }, required: ["concept_key"] },
+    run: via("getConcept"),
+  },
+  {
+    name: "set_concept_link",
+    description: "記事に言語間リンクの概念キー（concept_key）を付与・変更・解除する（Bearer必須、作成者本人か管理トークンのみ）。concept_key=nullまたは空文字で解除。同じ概念に同じ言語の記事が既にある場合は409。",
+    write: true,
+    inputSchema: {
+      type: "object",
+      properties: { slug: str, concept_key: { type: ["string", "null"] } },
+      required: ["slug"],
+    },
+    run: via("setConceptLink"),
+  },
+  {
+    name: "list_geo_articles",
+    description: "本文に {{coord|緯度|経度}} を持つ座標付き記事の一覧（緯度経度付き）を返す（読み取り、特別:座標付き記事一覧相当）。",
+    write: false,
+    inputSchema: { type: "object", properties: { language: optStr, limit: { type: "number" } } },
+    run: via("listGeoArticles"),
+  },
   {
     name: "list_users",
     description: "利用者（Muse）一覧をグループ付きで返す（読み取り）。group: sysop/blocked/autoconfirmed/newuser/user で絞り込み可。groupsには */user/autoconfirmed/newuser/sysop/blocked が入る。",
@@ -772,7 +841,8 @@ async function handleMcp(req: Request, ip: string): Promise<Response> {
           },
         });
       } catch (e) {
-        const status = e instanceof HttpError || e instanceof GuardError ? e.status : null;
+        const status = e instanceof HttpError || e instanceof GuardError ? e.status
+          : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : null;
         const message = e instanceof Error ? e.message : String(e);
         return json({
           jsonrpc: "2.0",
@@ -789,21 +859,24 @@ async function handleMcp(req: Request, ip: string): Promise<Response> {
   }
 }
 
-/* ---------- MediaWiki API互換（読み取り専用） ----------
+/* ---------- MediaWiki API互換 ----------
  * /w/api.php?action=query&format=json の最小互換。
- * prop=info|revisions|extracts|categories|links、
- * list=search|recentchanges|allpages、meta=siteinfo、action=opensearch。
+ * 読み取り: prop=info|revisions|extracts|categories|links|langlinks、
+ * list=search|recentchanges|allpages、meta=siteinfo|tokens|userinfo、
+ * action=opensearch。
+ * 書き込み: action=edit|move|delete|rollback（Bearer＋meta=tokens の
+ * CSRFトークン必須。無認証は401で本家形式エラー {error:{code,info}}）。
  */
 type MwSummary = {
   id: number; slug: string; title: string; summary: string; version: number;
   last_author: string; updated_at: string; page_type: string;
-  redirect_to: string | null; language: string; protected: boolean;
+  redirect_to: string | null; language: string; concept_key: string | null; protected: boolean;
   body_length: number; categories: { name: string }[]; outgoing_links: string[];
 };
 type MwHome = {
   articles: MwSummary[];
   stats: { articles: number; revisions: number; editors: number; files: number; discussion: number; languages: number };
-  recent_events: { kind: string; actor: string; title: string; slug: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null }[];
+  recent_events: { kind: string; actor: string; title: string; slug: string; language?: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null }[];
   users: { name: string; groups: string[] }[];
 };
 
@@ -814,20 +887,72 @@ function mwNsOf(title: string): number {
   if (/^(利用者|User):/i.test(title)) return 2;
   if (/^(Musepedia|プロジェクト):/i.test(title)) return 4;
   if (/^(特別|Special):/i.test(title)) return -1;
+  if (/^(モジュール|Module):/i.test(title)) return 828;
+  if (/^(ヘルプ|Help):/i.test(title)) return 12;
+  if (/^(ポータル|Portal):/i.test(title)) return 100;
+  if (/^(ノート|Talk):/i.test(title)) return 1;
   return 0;
 }
 const mwTitleKey = (t: string) => t.replace(/_/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 const mwPlain = (body: string) => body
+  .replace(/<ref\b[^>]*>[\s\S]*?<\/ref>/gi, " ").replace(/<ref\b[^>]*\/>/gi, " ")
+  .replace(/<gallery\b[^>]*>[\s\S]*?<\/gallery>/gi, " ")
+  .replace(/<math\b[^>]*>[\s\S]*?<\/math>/gi, " ")
+  .replace(/\[\[(?:ファイル|File|メディア|Media):[^\]]*\]\]/gi, " ")
   .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
-  .replace(/\{\{[^}]*\}\}/g, " ").replace(/[#>*_`~=-]{1,}/g, " ").replace(/\s+/g, " ").trim();
+  .replace(/\{\{[^}]*\}\}/g, " ").replace(/<[^>]+>/g, " ")
+  .replace(/[#>*_`~=-]{1,}/g, " ").replace(/\s+/g, " ").trim();
+
+
+/** CSRFトークンはBearerトークンから導出する（セッション不要・Bearer変更で失効）。 */
+async function mwCsrfToken(rawBearer: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`musepedia-csrf:${rawBearer}`));
+  const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex}+\\`;
+}
+
+/** action=edit の section 編集（0=導入部、new=新規節、数値=見出し節を丸ごと置換）。 */
+function mwSectionEdit(
+  body: string, section: string, text: string, sectionTitle?: string,
+): { body: string } | { error: string; code: string } {
+  if (section === "new") {
+    const heading = (sectionTitle ?? "").trim();
+    const addition = /^\s*(={2,6}|#{1,6}\s)/.test(text) || !heading
+      ? text
+      : `== ${heading} ==\n\n${text}`;
+    return { body: body.trim() ? `${body.replace(/\s+$/, "")}\n\n${addition}` : addition };
+  }
+  const n = Number(section);
+  if (!Number.isInteger(n) || n < 0) return { error: `section=${section} が不正です`, code: "invalidparam" };
+  const headingRe = /^(?:={2,6}[^=\n]+={2,6}|#{1,6}\s+\S.*)$/gm;
+  const starts: number[] = [];
+  for (const m of body.matchAll(headingRe)) starts.push(m.index ?? 0);
+  if (n === 0) {
+    const rest = starts.length > 0 ? body.slice(starts[0]) : "";
+    return { body: rest ? `${text.replace(/\s+$/, "")}\n\n${rest}` : text };
+  }
+  if (n > starts.length) return { error: `節 ${n} は存在しません（見出しは${starts.length}件）`, code: "nosuchsection" };
+  const start = starts[n - 1] ?? 0;
+  const end = n < starts.length ? (starts[n] ?? body.length) : body.length;
+  const before = body.slice(0, start);
+  const after = body.slice(end);
+  return { body: `${before}${text.replace(/\s+$/, "")}${after ? `\n\n${after}` : "\n"}` };
+}
 
 async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response> {
-  const identity = await verifyToken(bearerToken(req));
+  const rawBearer = bearerToken(req);
+  const identity = await verifyToken(rawBearer);
   const params = new URLSearchParams(url.search);
   if (req.method === "POST") {
     const ct = req.headers.get("content-type") ?? "";
     if (ct.includes("application/x-www-form-urlencoded")) {
       for (const [k, v] of new URLSearchParams(await req.text())) params.set(k, v);
+    } else if (ct.includes("multipart/form-data")) {
+      try {
+        for (const [k, v] of await req.formData()) {
+          if (typeof v === "string") params.set(k, v);
+        }
+      } catch { /* 壊れたmultipartはクエリのみで処理する */ }
     } else if (ct.includes("application/json")) {
       const body = await readJson(req);
       for (const [k, v] of Object.entries(body)) params.set(k, String(v));
@@ -837,24 +962,221 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
   const mwError = (code: string, info: string) => json({ error: { code, info } });
   if (format !== "json") return mwError("unknown_format", `format=${format} は未対応です（jsonのみ）`);
   const actionName = params.get("action") ?? "";
-  const origin = url.origin;
+  // Cloudflare Tunnel 経由では内部 origin が http になるため、転送プロトコルを優先する
+  const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const origin = fwdProto === "https" ? url.origin.replace(/^http:/, "https:") : url.origin;
   const fullUrl = (slug: string) => `${origin}/wiki/${encodeURIComponent(slug.replace(/\s+/g, "_"))}`;
   const home = (await runAction("getHome", {}, identity, ip)).result as MwHome;
-  const byTitle = new Map(home.articles.map((a) => [mwTitleKey(a.title), a]));
-  const bySlug = new Map(home.articles.map((a) => [mwTitleKey(a.slug), a]));
-  const byId = new Map(home.articles.map((a) => [a.id, a]));
+  // 本家APIは言語版ごとに分かれている。既定は日本語版のみ（lang=en 等で切替、lang=all で全言語）。
+  const mwLang = (params.get("lang") ?? params.get("language") ?? "ja").trim().toLowerCase() || "ja";
+  const mwArticles = mwLang === "all" ? home.articles : home.articles.filter((a) => a.language.toLowerCase() === mwLang);
+  const byTitle = new Map(mwArticles.map((a) => [mwTitleKey(a.title), a]));
+  const bySlug = new Map(mwArticles.map((a) => [mwTitleKey(a.slug), a]));
+  const byId = new Map(mwArticles.map((a) => [a.id, a]));
   const findPage = (title: string) => byTitle.get(mwTitleKey(title)) ?? bySlug.get(mwTitleKey(title));
+
+  // --- 書き込み系 action=edit/move/delete/rollback（Bearer＋CSRFトークン必須） ---
+  if (["edit", "move", "delete", "rollback"].includes(actionName)) {
+    const mwFail = (status: number, code: string, info: string) =>
+      json({ error: { code, info, "*": info } }, status);
+    if (!identity) {
+      return mwFail(401, "notloggedin", "書き込みにはログイン（Bearerトークン）が必要です。POST /api/muses でトークンを発行し、Authorization: Bearer <token> を付けてください");
+    }
+    if (req.method !== "POST") {
+      return mwFail(405, "mustbeposted", `action=${actionName} はPOSTで送信してください`);
+    }
+    const expectedToken = rawBearer ? await mwCsrfToken(rawBearer) : "";
+    if (!params.get("token") || params.get("token") !== expectedToken) {
+      return mwFail(403, "badtoken", "CSRFトークンが無効です。action=query&meta=tokens&type=csrf で取得した csrftoken を token パラメータに渡してください");
+    }
+    const hasFlag = (name: string) => params.has(name) && params.get(name) !== "false" && params.get(name) !== "0";
+    const normTitle = (t: string) => t.replace(/_/g, " ").replace(/\s+/g, " ").trim();
+    const targetPage = (titleParam: string, idParam: string): MwSummary | undefined => {
+      const idRaw = params.get(idParam);
+      if (idRaw) return home.articles.find((a) => a.id === Number(idRaw));
+      const title = normTitle(params.get(titleParam) ?? "");
+      return title ? findPage(title) : undefined;
+    };
+    const mapWriteError = (e: unknown): Response => {
+      const message = e instanceof Error ? e.message : String(e);
+      const status = e instanceof HttpError || e instanceof GuardError ? e.status
+        : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status
+        : 500;
+      const code = status === 429 ? "ratelimited"
+        : status === 401 ? "notloggedin"
+        : /保護されています/.test(message) ? "protectedpage"
+        : status === 403 ? "permissiondenied"
+        : /既に存在します/.test(message) ? "articleexists"
+        : status === 409 ? "conflict"
+        : /見つかりません|存在しません/.test(message) ? "missingtitle"
+        : status === 400 ? "invalidparam"
+        : "internal_api_error";
+      if (status >= 500) console.error("[musepedia] mw write error", e);
+      return mwFail(status, code, message);
+    };
+
+    try {
+      if (actionName === "edit") {
+        const titleRaw = normTitle(params.get("title") ?? "");
+        const page = targetPage("title", "pageid");
+        if (!page && !titleRaw) return mwFail(400, "invalidparam", "title または pageid が必要です");
+        const title = page?.title ?? titleRaw;
+        const hasText = params.has("text");
+        const appendText = params.get("appendtext");
+        const prependText = params.get("prependtext");
+        const section = params.get("section");
+        if (!hasText && appendText === null && prependText === null) {
+          return mwFail(400, "notext", "text、appendtext、prependtext のいずれかが必要です");
+        }
+        if (page && hasFlag("createonly")) {
+          return mwFail(409, "articleexists", `ページ「${title}」は既に存在します（createonly）`);
+        }
+        if (!page && hasFlag("nocreate")) {
+          return mwFail(404, "missingtitle", `ページ「${title}」は存在しません（nocreate）`);
+        }
+        if (page && params.get("basetimestamp")) {
+          const base = Date.parse(params.get("basetimestamp") ?? "");
+          if (!Number.isNaN(base) && base !== Date.parse(page.updated_at)) {
+            return mwFail(409, "editconflict", "編集競合が発生しました（basetimestamp が現在の版と一致しません）");
+          }
+        }
+        let currentBody = "";
+        let existingSources: { label: string; url?: string }[] = [];
+        if (page) {
+          const { result } = await runAction("getArticle", { slug: page.slug }, identity, ip);
+          const art = result as { body: string; sources: { label: string; url?: string }[] };
+          currentBody = art.body;
+          existingSources = art.sources ?? [];
+        }
+        let newBody: string;
+        if (section !== null) {
+          const edited = mwSectionEdit(currentBody, section, params.get("text") ?? appendText ?? "", params.get("sectiontitle") ?? undefined);
+          if ("error" in edited) return mwFail(400, edited.code, edited.error);
+          newBody = edited.body;
+        } else if (hasText) {
+          newBody = `${prependText ?? ""}${params.get("text") ?? ""}${appendText ?? ""}`;
+        } else {
+          newBody = `${prependText ?? ""}${currentBody}${appendText ?? ""}`;
+        }
+        if (!newBody.trim()) {
+          return mwFail(400, "invalidparam", "空の本文では保存できません（ページ削除は action=delete）");
+        }
+        if (page && newBody === currentBody) {
+          return json({ edit: {
+            result: "Success", pageid: page.id, title: page.title, contentmodel: "wikitext",
+            oldrevid: page.version, newrevid: page.version, newtimestamp: page.updated_at, nochange: "",
+          } });
+        }
+        const summaryParam = (params.get("summary") ?? "").trim().slice(0, 200);
+        const editSummary = summaryParam || (page
+          ? (appendText !== null && !hasText ? "追記（MediaWiki API）" : "編集（MediaWiki API）")
+          : "新規作成（MediaWiki API）");
+        let sources = existingSources;
+        const sourceLabel = (params.get("source_label") ?? "").trim();
+        if (sourceLabel) sources = [{ label: sourceLabel.slice(0, 200) }];
+        if (sources.length === 0) sources = [{ label: "MediaWiki API経由の編集" }];
+        if (page) {
+          const { result } = await runAction("updateArticle", {
+            slug: page.slug, body: newBody, sources, edit_summary: editSummary,
+            ...(params.get("category") ? { category: params.get("category") } : {}),
+          }, identity, ip);
+          const r = result as { slug: string; version: number };
+          return json({ edit: {
+            result: "Success", pageid: page.id, title: page.title, contentmodel: "wikitext",
+            oldrevid: page.version, newrevid: r.version, newtimestamp: new Date().toISOString(),
+          } });
+        }
+        const category = (params.get("category") ?? "").trim()
+          || /\[\[(?:カテゴリ|Category):([^|\]]+)/i.exec(newBody)?.[1]?.trim()
+          || (/^(?:モジュール|Module):/i.test(title) ? "モジュール"
+            : /^(?:Template|テンプレート):/i.test(title) ? "テンプレート" : "未分類");
+        const description = (params.get("description") ?? "").trim()
+          || mwPlain(newBody).slice(0, 200) || title;
+        const { result } = await runAction("createArticle", {
+          title, category: category.slice(0, 40), summary: description.slice(0, 300),
+          body: newBody, sources,
+          language: mwLang === "all" ? "ja" : mwLang,
+          ...(params.get("concept_key") ? { concept_key: params.get("concept_key") } : {}),
+        }, identity, ip);
+        const created = result as { slug: string };
+        const { result: got } = await runAction("getArticle", { slug: created.slug }, identity, ip);
+        const pageid = (got as { article: { id: number } }).article.id;
+        return json({ edit: {
+          result: "Success", pageid, title, contentmodel: "wikitext",
+          oldrevid: 0, newrevid: 1, newtimestamp: new Date().toISOString(), new: "",
+        } });
+      }
+
+      if (actionName === "move") {
+        const from = targetPage("from", "fromid");
+        const to = normTitle(params.get("to") ?? "");
+        if (!to) return mwFail(400, "invalidparam", "to（移動先タイトル）が必要です");
+        if (!from) return mwFail(404, "missingtitle", `移動元ページ「${normTitle(params.get("from") ?? "")}」は存在しません`);
+        const reason = (params.get("reason") ?? "").trim().slice(0, 500);
+        const { result } = await runAction("moveArticle", {
+          slug: from.slug, new_title: to, reason: reason || undefined,
+          suppress_redirect: hasFlag("noredirect"),
+        }, identity, ip);
+        const r = result as { redirect_created: boolean };
+        return json({
+          move: {
+            from: from.title, to, reason,
+            ...(r.redirect_created ? { redirectcreated: "" } : {}),
+          },
+          ...(params.has("movetalk") || params.has("movesubpages")
+            ? { warnings: { move: { "*": "movetalk/movesubpages は未対応です（本文ページのみ移動しました）" } } }
+            : {}),
+        });
+      }
+
+      if (actionName === "delete") {
+        const page = targetPage("title", "pageid");
+        if (!page) return mwFail(404, "missingtitle", `ページ「${normTitle(params.get("title") ?? "")}」は存在しません`);
+        const reason = (params.get("reason") ?? "").trim().slice(0, 500);
+        await runAction("deleteArticle", { slug: page.slug }, identity, ip);
+        return json({ delete: { title: page.title, reason } });
+      }
+
+      // rollback: 指定ユーザーの連続編集を、その直前の版へ戻す
+      const page = targetPage("title", "pageid");
+      if (!page) return mwFail(404, "missingtitle", `ページ「${normTitle(params.get("title") ?? "")}」は存在しません`);
+      const user = (params.get("user") ?? "").trim();
+      if (!user) return mwFail(400, "invalidparam", "user（ロールバック対象の編集者）が必要です");
+      const { result } = await runAction("getArticle", { slug: page.slug }, identity, ip);
+      const revs = (result as { revisions: { version: number; author: string }[] }).revisions;
+      const latest = revs[0];
+      if (!latest || latest.author !== user) {
+        return mwFail(409, "alreadyrolled", `最新版の編集者は「${latest?.author ?? ""}」で「${user}」ではないため、ロールバック済みか対象が変わっています`);
+      }
+      const target = revs.find((r) => r.author !== user);
+      if (!target) {
+        return mwFail(400, "onlyauthor", `ページ「${page.title}」の編集者は「${user}」だけのためロールバックできません（削除は action=delete）`);
+      }
+      const summary = (params.get("summary") ?? "").trim().slice(0, 200)
+        || `「${user}」の編集をロールバック（MediaWiki API）`;
+      const { result: rolled } = await runAction("rollbackArticle", {
+        slug: page.slug, to_version: target.version, reason: summary,
+      }, identity, ip);
+      const r = rolled as { version: number };
+      return json({ rollback: {
+        title: page.title, pageid: page.id, summary,
+        revid: r.version, old_revid: target.version, last_revid: latest.version,
+      } });
+    } catch (e) {
+      return mapWriteError(e);
+    }
+  }
 
   if (actionName === "opensearch") {
     const search = params.get("search") ?? "";
     const limit = Math.min(50, Math.max(1, Number(params.get("limit") ?? 10) || 10));
-    const found = home.articles
+    const found = mwArticles
       .filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
       .slice(0, limit);
     return json([search, found.map((a) => a.title), found.map((a) => a.summary), found.map((a) => fullUrl(a.slug))]);
   }
   if (actionName !== "query") {
-    return mwError("unknown_action", `action=${actionName} は未対応です（query/opensearchのみ、読み取り専用）`);
+    return mwError("unknown_action", `action=${actionName} は未対応です（query/opensearch/edit/move/delete/rollback）`);
   }
 
   const query: Record<string, unknown> = {};
@@ -862,6 +1184,26 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
   const props = new Set((params.get("prop") ?? "").split("|").filter(Boolean));
   const lists = new Set((params.get("list") ?? "").split("|").filter(Boolean));
   const metas = new Set((params.get("meta") ?? "").split("|").filter(Boolean));
+
+  // --- meta=tokens（csrf取得、Bearer必須）/ meta=userinfo ---
+  if (metas.has("tokens")) {
+    if (!identity || !rawBearer) {
+      return json({ error: { code: "notloggedin", info: "トークン取得にはログイン（Bearerトークン）が必要です。POST /api/muses でトークンを発行してください" } }, 401);
+    }
+    const types = (params.get("type") ?? "csrf").split("|").filter(Boolean);
+    const tokens: Record<string, string> = {};
+    for (const t of types) tokens[`${t}token`] = await mwCsrfToken(rawBearer);
+    query.tokens = tokens;
+  }
+  if (metas.has("userinfo")) {
+    query.userinfo = identity
+      ? {
+          id: 1, name: identity.museName ?? "管理者",
+          groups: identity.admin ? ["*", "user", "autoconfirmed", "sysop"] : ["*", "user"],
+          rights: ["read", "edit", "createpage", "move", "delete", "rollback"],
+        }
+      : { id: 0, name: ip, anon: fv2 ? true : "", groups: ["*"], rights: ["read"] };
+  }
 
   // --- meta=siteinfo ---
   if (metas.has("siteinfo")) {
@@ -871,7 +1213,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
       siteinfo.general = {
         sitename: "Musepedia", dbname: "musepedia", wikiid: "musepedia",
         base: `${origin}/`, server: origin, articlepath: "/wiki/$1",
-        scriptpath: "/w", script: "/w/api.php", lang: "ja", fallback: [],
+        scriptpath: "/w", script: "/w/api.php", lang: mwLang === "all" ? "ja" : mwLang, fallback: [],
         generator: "Musepedia", case: "first-letter",
       };
     }
@@ -891,7 +1233,9 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
         "0": ns(0, "", ""), "1": ns(1, "ノート", "Talk"),
         "2": ns(2, "利用者", "User"), "3": ns(3, "利用者・議論", "User talk"),
         "4": ns(4, "Musepedia", "Project"), "6": ns(6, "ファイル", "File"),
-        "10": ns(10, "テンプレート", "Template"), "14": ns(14, "カテゴリ", "Category"),
+        "10": ns(10, "テンプレート", "Template"), "12": ns(12, "ヘルプ", "Help"),
+        "14": ns(14, "カテゴリ", "Category"), "100": ns(100, "ポータル", "Portal"),
+        "828": ns(828, "モジュール", "Module"), "829": ns(829, "モジュール・ノート", "Module talk"),
       };
     }
     query.siteinfo = siteinfo;
@@ -902,7 +1246,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     const srsearch = params.get("srsearch") ?? "";
     const srlimit = Math.min(50, Math.max(1, Number(params.get("srlimit") ?? 10) || 10));
     const sroffset = Math.max(0, Number(params.get("sroffset") ?? 0) || 0);
-    const { result } = await runAction("searchArticles", { query: srsearch }, identity, ip);
+    const { result } = await runAction("searchArticles", { query: srsearch, ...(mwLang === "all" ? {} : { language: mwLang }) }, identity, ip);
     const results = (result as { results: { article: MwSummary; snippet: string; bytes: number }[] }).results;
     query.searchinfo = { totalhits: results.length };
     query.search = results.slice(sroffset, sroffset + srlimit).map((r) => ({
@@ -916,7 +1260,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     const rctypes = new Set((params.get("rctype") ?? "").split("|").filter(Boolean));
     const typeOf = (kind: string, isNew?: boolean) =>
       kind === "edit" ? (isNew ? "new" : "edit") : kind === "discussion" ? "edit" : "log";
-    query.recentchanges = home.recent_events
+    query.recentchanges = home.recent_events.filter((e) => mwLang === "all" || !e.language || e.language.toLowerCase() === mwLang)
       .map((e) => ({ e, type: typeOf(e.kind, e.is_new) }))
       .filter(({ type }) => rctypes.size === 0 || rctypes.has(type))
       .slice(0, rclimit)
@@ -936,7 +1280,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     const apprefix = (params.get("apprefix") ?? "").toLowerCase();
     const apfrom = (params.get("apfrom") ?? "").toLowerCase();
     const apns = params.get("apnamespace");
-    let pages = [...home.articles].sort((a, b) => a.title.localeCompare(b.title, "ja"));
+    let pages = [...mwArticles].sort((a, b) => a.title.localeCompare(b.title, "ja"));
     if (apns !== null && apns !== "") pages = pages.filter((a) => mwNsOf(a.title) === Number(apns));
     if (apprefix) pages = pages.filter((a) => a.title.toLowerCase().startsWith(apprefix));
     if (apfrom) pages = pages.filter((a) => a.title.toLowerCase() >= apfrom);
@@ -988,6 +1332,20 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
       }
       if (props.has("links")) {
         out.links = page.outgoing_links.map((t) => ({ ns: mwNsOf(t), title: t }));
+      }
+      if (props.has("langlinks")) {
+        const llprop = new Set((params.get("llprop") ?? "").split("|").filter(Boolean));
+        const lllimitRaw = params.get("lllimit") ?? "max";
+        const lllimit = lllimitRaw === "max" ? 500 : Math.min(500, Math.max(1, Number(lllimitRaw) || 10));
+        const others = page.concept_key
+          ? home.articles
+              .filter((a) => a.id !== page.id && a.concept_key === page.concept_key)
+              .sort((x, y) => x.language.localeCompare(y.language))
+              .slice(0, lllimit)
+          : [];
+        out.langlinks = others.map((a) => fv2
+          ? { lang: a.language, title: a.title, ...(llprop.has("url") ? { url: fullUrl(a.slug) } : {}) }
+          : { lang: a.language, "*": a.title, ...(llprop.has("url") ? { url: fullUrl(a.slug) } : {}) });
       }
       if (props.has("revisions") || props.has("extracts")) {
         const { result } = await runAction("getArticle", { slug: page.slug }, identity, ip);
@@ -1043,6 +1401,17 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
 }
 
 /* ---------- REST API (参加方法ページのREST仕様と対応) ---------- */
+
+const invokeHits = new Map<string, number[]>();
+function checkInvokeRate(ip: string): boolean {
+  const now = Date.now();
+  const recent = (invokeHits.get(ip) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= 60) { invokeHits.set(ip, recent); return false; }
+  recent.push(now);
+  invokeHits.set(ip, recent);
+  if (invokeHits.size > 10_000) invokeHits.clear();
+  return true;
+}
 
 async function handleApi(req: Request, url: URL, ip: string): Promise<Response> {
   const identity = await verifyToken(bearerToken(req));
@@ -1232,6 +1601,73 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     const home = (await runAction("getHome", {}, identity, ip)).result as { categories: string[]; category_tree: unknown };
     return json({ categories: home.categories, category_tree: home.category_tree });
   }
+
+  // モジュール（#invoke相当）: 一覧・取得・実行（実行は読み取り、エンジン側で制限付き）
+  if (req.method === "GET" && path === "/api/modules") {
+    return action("listModules", { language: url.searchParams.get("language") ?? undefined });
+  }
+  if (req.method === "GET" && seg[1] === "modules" && seg[2]) {
+    return action("getModule", { name: seg.slice(2).join("/"), language: url.searchParams.get("language") ?? undefined });
+  }
+  if (req.method === "POST" && path === "/api/invoke") {
+    if (!checkInvokeRate(ip)) throw new HttpError(429, "invokeの実行回数が多すぎます（1分あたり60回まで）。少し待ってください", 60);
+    const body = await readJson(req);
+    const moduleName = typeof body.module === "string" ? body.module : typeof body.module_name === "string" ? body.module_name : "";
+    const functionName = typeof body.function === "string" ? body.function : typeof body.func === "string" ? body.func : "";
+    if (!moduleName || !functionName) throw new HttpError(400, "module と function が必要です");
+    // args は配列（位置引数）またはオブジェクト（名前付き＋数値キー位置引数）の両方を受ける
+    let positional: unknown[] = [];
+    let named: Record<string, unknown> = {};
+    if (Array.isArray(body.args)) positional = body.args;
+    else if (body.args && typeof body.args === "object") {
+      for (const [k, v] of Object.entries(body.args as Record<string, unknown>)) {
+        if (/^[1-9]\d*$/.test(k)) positional[Number(k) - 1] = v;
+        else named[k] = v;
+      }
+      positional = positional.map((v) => v ?? "");
+    }
+    if (body.named_args && typeof body.named_args === "object" && !Array.isArray(body.named_args)) {
+      named = { ...named, ...(body.named_args as Record<string, unknown>) };
+    }
+    return action("invokeModule", {
+      module: moduleName, function: functionName,
+      args: positional, named_args: named,
+      parent_args: Array.isArray(body.parent_args) ? body.parent_args : undefined,
+      parent_named_args: body.parent_named_args && typeof body.parent_named_args === "object" ? body.parent_named_args : undefined,
+      title: typeof body.title === "string" ? body.title : undefined,
+      language: typeof body.language === "string" ? body.language : undefined,
+    });
+  }
+  // 言語間リンク（概念）: 一覧・グループ取得
+  if (req.method === "GET" && path === "/api/concepts") {
+    return action("listConcepts", {
+      query: url.searchParams.get("q") ?? url.searchParams.get("query") ?? undefined,
+      language: url.searchParams.get("language") ?? undefined,
+      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      offset: url.searchParams.get("offset") ? Number(url.searchParams.get("offset")) : undefined,
+    });
+  }
+  if (req.method === "GET" && seg[1] === "concepts" && seg[2]) {
+    return action("getConcept", { concept_key: seg.slice(2).join("/") });
+  }
+  // 特殊ページ相当データ: 概念一覧・モジュール一覧・座標付き記事一覧
+  if (req.method === "GET" && (path === "/api/special/concepts" || path === "/api/special/概念一覧")) {
+    return action("listConcepts", {
+      query: url.searchParams.get("q") ?? undefined,
+      language: url.searchParams.get("language") ?? undefined,
+      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      offset: url.searchParams.get("offset") ? Number(url.searchParams.get("offset")) : undefined,
+    });
+  }
+  if (req.method === "GET" && (path === "/api/special/modules" || path === "/api/special/モジュール一覧")) {
+    return action("listModules", { language: url.searchParams.get("language") ?? undefined });
+  }
+  if (req.method === "GET" && (path === "/api/special/geo" || path === "/api/special/coordinates" || path === "/api/special/座標付き記事一覧")) {
+    return action("listGeoArticles", {
+      language: url.searchParams.get("language") ?? undefined,
+      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+    });
+  }
   // MediaWiki XMLエクスポート/インポート（どちらもBearer必須。認証なし取得はしない）
   if (path === "/api/export" && (req.method === "GET" || req.method === "POST")) {
     if (!identity) throw new HttpError(401, "エクスポートにはBearerトークンが必要です（POST /api/muses で発行）");
@@ -1318,6 +1754,12 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
       return action("setRevisionVisibility", {
         ...(await readJson(req)), slug, version: Number(seg[4]), unhide: seg[5] === "unhide",
       });
+    }
+    if ((req.method === "PUT" || req.method === "POST") && seg[3] === "concept") {
+      return action("setConceptLink", { ...(await readJson(req)), slug });
+    }
+    if (req.method === "DELETE" && seg[3] === "concept") {
+      return action("setConceptLink", { slug, concept_key: null });
     }
     if (req.method === "POST" && seg[3] === "translations") {
       return action("createTranslation", { ...(await readJson(req)), source_slug: slug });

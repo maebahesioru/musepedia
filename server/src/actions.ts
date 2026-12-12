@@ -2,6 +2,7 @@ import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk"
 import { asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
 import { dedupeEmbeds, insertEmbeds } from "./fileEmbed";
+import { invokeLuaModule, listLuaModuleFunctions, LuaSubsetError } from "./luaSubset";
 
 const sourceSchema = z.object({
 label: z.string().trim().min(1).max(200),
@@ -227,6 +228,83 @@ function categoryNameOfTitle(title: string): string | null {
 }
 const isCategoryPageTitle = (title: string) => categoryNameOfTitle(title) !== null;
 
+/** モジュール名前空間（モジュール:/Module:、MediaWikiの828番相当）のタイトルからモジュール名を取り出す。 */
+function moduleNameOfTitle(title: string): string | null {
+  const m = /^(?:モジュール|Module):(.+)$/i.exec(title.trim());
+  return m ? (m[1] ?? "").trim() || null : null;
+}
+const isModuleTitle = (title: string) => moduleNameOfTitle(title) !== null;
+
+/** モジュール名（接頭辞付き・slugでも可）からモジュール記事と最新版本文を引く。言語指定時はその言語を優先。 */
+async function findModuleArticle(ctx: Ctx, rawName: string, rawLanguage?: string) {
+  const db = ctx.db<typeof schema>();
+  const name = (moduleNameOfTitle(rawName.trim()) ?? rawName.trim()).replace(/_/g, " ");
+  const [arts, revs] = await Promise.all([
+    db.select().from(schema.articles),
+    db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
+  ]);
+  const candidates = arts.filter((a) =>
+    (isModuleTitle(a.title) || a.pageType === "module") &&
+    ((moduleNameOfTitle(a.title) ?? "").toLowerCase() === name.toLowerCase() ||
+      a.slug.toLowerCase() === rawName.trim().toLowerCase() ||
+      a.title.toLowerCase() === rawName.trim().toLowerCase()));
+  const language = rawLanguage ? normalizeLanguage(rawLanguage) : null;
+  const article = candidates.find((a) => language !== null && a.language === language)
+    ?? candidates.find((a) => a.language === "ja")
+    ?? candidates[0];
+  if (!article) throw new ActionError(404, `モジュール「${name}」が見つかりません（モジュール:${name} 記事を作成してください）`);
+  const mine = revs.filter((r) => r.articleId === article.id);
+  const latest = mine[0];
+  if (latest && latest.hiddenText === 1) throw new ActionError(403, `モジュール「${article.title}」の最新版は非表示のため実行できません`);
+  return {
+    article,
+    body: latest?.body ?? "",
+    version: latest?.version ?? 0,
+    creator: mine[mine.length - 1]?.author ?? "",
+    lastAuthor: latest?.author ?? "",
+  };
+}
+
+/** 本文の {{coord|…}} / {{座標|…}} から緯度経度を抽出する（十進・度分秒・N/S/E/W接尾辞対応）。 */
+function extractCoord(body: string): { lat: number; lon: number; coord: string; display: string | null } | null {
+  const m = /\{\{\s*(?:coord|座標)\s*\|([^}]*)\}\}/i.exec(body);
+  if (!m) return null;
+  const rawParams = (m[1] ?? "").split("|").map((x) => x.trim());
+  let display: string | null = null;
+  const positional: string[] = [];
+  for (const param of rawParams) {
+    const named = /^([A-Za-z_]+)\s*=\s*(.*)$/.exec(param);
+    if (named) {
+      if ((named[1] ?? "").toLowerCase() === "display") display = named[2] ?? null;
+      continue;
+    }
+    if (/^(type|region|scale|globe|source|dim):/i.test(param)) continue;
+    if (param) positional.push(param);
+  }
+  const parseOne = (parts: string[], hemi: string): number | null => {
+    const nums = parts.map((x) => Number(x.replace(/[NSEW]$/i, "")));
+    if (nums.some((n) => Number.isNaN(n))) return null;
+    let value = Math.abs(nums[0] ?? 0) + Math.abs(nums[1] ?? 0) / 60 + Math.abs(nums[2] ?? 0) / 3600;
+    if ((nums[0] ?? 0) < 0 || /[SW]$/i.test(hemi)) value = -value;
+    return value;
+  };
+  let lat: number | null = null;
+  let lon: number | null = null;
+  const hemiIdx = positional.findIndex((x) => /^[NS]$/i.test(x));
+  if (hemiIdx >= 1) {
+    // 度分秒形式: 35|41|22|N|139|41|30|E
+    const lonParts = positional.slice(hemiIdx + 1);
+    const lonHemi = lonParts.find((x) => /^[EW]$/i.test(x)) ?? "";
+    lat = parseOne(positional.slice(0, hemiIdx), positional[hemiIdx] ?? "");
+    lon = parseOne(lonParts.filter((x) => !/^[EW]$/i.test(x)), lonHemi);
+  } else if (positional.length >= 2) {
+    lat = parseOne([positional[0] ?? ""], positional[0] ?? "");
+    lon = parseOne([positional[1] ?? ""], positional[1] ?? "");
+  }
+  if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  return { lat, lon, coord: m[0], display };
+}
+
 /** 本文中の [[カテゴリ:親]] 一覧（カテゴリページではこれが親カテゴリ宣言になる）。 */
 function parentCategoriesFromBody(body: string): string[] {
   const out: string[] = [];
@@ -339,7 +417,7 @@ title: a.title,
 category: cats.categories[0]?.name ?? a.category,
 categories: cats.categories,
 sort_key: cats.sort_key,
-summary: a.summary.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\{\{[^}]*\}\}/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").trim(),
+summary: latest && latest.hiddenText === 1 ? "（最新版は非表示のため要約は表示されません）" : a.summary.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\{\{[^}]*\}\}/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").trim(),
 featured: a.featured === 1,
 version: latest?.version?? 0,
 last_author: latest ? (latest.hiddenAuthor === 1 ? HIDDEN_AUTHOR : latest.author) : "",
@@ -356,7 +434,7 @@ protected_by: a.protectedBy,
 protected_at: a.protectedAt?.toISOString() ?? null,
 protection_reason: a.protectionReason,
 body_length: latestBody.length,
-sources_count: latest ? parseSources(latest.sources).length : 0,
+sources_count: latest && latest.hiddenText !== 1 ? parseSources(latest.sources).length : 0,
 headings_count: (latestBody.match(/^(?:#{1,6}\s+\S|={2,6}[^=\n]+={2,6}\s*$)/gm) ?? []).length,
 images_count: joins.filter((j) => j.articleId === a.id).length + (latestBody.match(/\[\[(?:ファイル|File):|!\[[^\]]*\]\(/g) ?? []).length,
 outgoing_links: extractLinks(latestBody),
@@ -411,6 +489,12 @@ const prefixes = opts?.allowCategoryPage
 : RESERVED_TITLE_PREFIXES;
 if (prefixes.some((p) => title.startsWith(p))) {
 throw new ActionError(400, `「${title}」は予約名前空間のため記事として作成できません`);
+}
+// モジュール名前空間は記事として作成できるが、名前部分に名前空間を重ねる
+// シャドウ（モジュール:特別:… 等）や空名は禁止する
+const moduleName = moduleNameOfTitle(title);
+if (/^(?:モジュール|Module):/i.test(title) && (!moduleName || moduleName.includes(":"))) {
+throw new ActionError(400, `モジュール名「${title}」が不正です（「モジュール:名前」形式で、名前にコロンは使えません）`);
 }
 // URL・Wiki記法を壊す文字と制御文字・双方向制御文字はタイトルに使えない
 if (/[<>{}|[\]#?/\\\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(title) || title === "." || title === "..") {
@@ -711,7 +795,7 @@ function makeSearchTerm(
     return { kind: "insource", value: regexRaw.pattern, regex: compileInsourceRegex(regexRaw.pattern, regexRaw.flags) };
   }
   let value = (quotedValue ?? m[2] ?? "").trim();
-  if (!value) return null;
+  if (!value) throw new ActionError(400, `${op}: の値が空です（例: ${op}:語）`);
   if (op === "filetype") {
     value = value.toLowerCase().replace(/^\./, "");
   } else if (op === "inlanguage") {
@@ -726,7 +810,7 @@ function makeSearchTerm(
     if (op === "hastemplate") value = value.replace(/^(テンプレート|template):/, "");
     if (op === "morelike") value = (quotedValue ?? m[2] ?? "").trim().replace(/_/g, " ");
   }
-  if (!value) return null;
+  if (!value) throw new ActionError(400, `${op}: の値が空です（例: ${op}:語）`);
   const kind = (op === "category" ? "incategory" : op) as SearchTermKind;
   return { kind, value };
 }
@@ -826,9 +910,12 @@ function tokenizeSearchQuery(query: string): SearchToken[] {
   return tokens;
 }
 
-/** クエリを AST にする。空クエリ・演算子だけのクエリは null（全件対象）。 */
+/** クエリを AST にする。空クエリは null（全件対象）。語を含まない非空クエリはエラー。 */
 function parseSearchQuery(query: string): SearchNode | null {
   const tokens = tokenizeSearchQuery(query);
+  if (query.trim() && !tokens.some((t) => t.type === "term")) {
+    throw new ActionError(400, "検索語がありません（演算子や記号だけでは検索できません）");
+  }
   let pos = 0;
   const peek = () => tokens[pos];
   function parseOr(depth: number): SearchNode | null {
@@ -1333,6 +1420,7 @@ article_count: z.number(), subcategory_count: z.number(),
 page_slug: z.string().nullable(),
 })),
 templates: z.array(z.object({ name: z.string(), title: z.string(), slug: z.string(), body: z.string(), language: z.string() })),
+modules: z.array(z.object({ name: z.string(), title: z.string(), slug: z.string(), body: z.string(), language: z.string() })),
 files: z.array(fileSchema),
 recent_events: z.array(eventSchema),
 users: z.array(userSchema),
@@ -1408,6 +1496,7 @@ languages: new Set(articles.map((a) => a.language)).size,
 categories: [...new Set(articles.flatMap((a) => a.categories.map((c) => c.name)))].sort((x, y) => x.localeCompare(y, "ja")),
 category_tree: categoryTree,
 templates: articles.filter((a) => /^(Template|テンプレート):/.test(a.title)).map((a) => ({ name: a.title.replace(/^(Template|テンプレート):/, ""), title: a.title, slug: a.slug, body: latestBodyById.get(a.id) ?? "", language: a.language })),
+modules: articles.filter((a) => isModuleTitle(a.title) || a.page_type === "module").map((a) => ({ name: moduleNameOfTitle(a.title) ?? a.title, title: a.title, slug: a.slug, body: latestBodyById.get(a.id) ?? "", language: a.language })),
 files,
 recent_events: events,
 users: usersOut,
@@ -1557,7 +1646,7 @@ sort_key: z.string().trim().max(120).optional(),
 summary: z.string().trim().min(1).max(300),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
-page_type: z.enum(["article", "redirect", "disambiguation", "category"]).optional(),
+page_type: z.enum(["article", "redirect", "disambiguation", "category", "module"]).optional(),
 redirect_to: z.string().trim().max(120).optional(),
 language: z.string().trim().min(2).max(20).optional(),
 concept_key: z.string().trim().min(1).max(120).optional(),
@@ -1567,8 +1656,11 @@ response: z.object({ slug: z.string()}),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
 const isCatPage = isCategoryPageTitle(args.title);
+const isModulePage = isModuleTitle(args.title);
 assertValidTitle(args.title, { allowCategoryPage: isCatPage });
 if (args.page_type === "category" && !isCatPage) throw new ActionError(400, "カテゴリページのタイトルは「カテゴリ:名前」形式にしてください");
+if (args.page_type === "module" && !isModulePage) throw new ActionError(400, "モジュールのタイトルは「モジュール:名前」（または Module:名前）形式にしてください");
+if (isModulePage && args.page_type && args.page_type !== "module") throw new ActionError(400, "モジュール名前空間の記事は page_type=module として作成されます");
 const language = normalizeLanguage(args.language);
 if (isCatPage) await assertCategoryParentsOk(ctx, language, args.title, args.body);
 let conceptKey = args.concept_key ?? null;
@@ -1578,12 +1670,15 @@ conceptKey = source.conceptKey ?? source.slug;
 if (!source.conceptKey) await db.update(schema.articles).set({ conceptKey }).where(eq(schema.articles.id, source.id));
 }
 let slug = args.title.replace(/\s+/g, "-");
-const existing = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
-if (existing.length > 0) {
-if (language === "ja" && !args.translation_of) throw new ActionError(409, `記事「${args.title}」は既に存在します。updateArticleで改訂してください`);
+const allArticles = await db.select().from(schema.articles);
+// 同言語で同タイトル（大文字小文字・空白/アンダースコア違い含む）は重複。別言語版は slug に言語接尾辞を付けて共存させる（作成順に依存しない）。
+if (allArticles.some((a) => a.language === language && normTitleKey(a.title) === normTitleKey(args.title))) {
+throw new ActionError(409, `記事「${args.title}」（${language}）は既に存在します。updateArticleで改訂してください`);
+}
+if (allArticles.some((a) => a.slug === slug)) {
 slug = `${slug}-${language}`;
-const clash = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
-if (clash.length > 0) throw new Error(`記事「${args.title}」（${language}）は既に存在します。updateArticleで改訂してください`);
+let n = 2;
+while (allArticles.some((a) => a.slug === slug)) slug = `${args.title.replace(/\s+/g, "-")}-${language}-${n++}`;
 }
 if (args.page_type === "redirect") {
 const target = (args.redirect_to ?? "").trim();
@@ -1602,7 +1697,7 @@ categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.catego
 sortKey: args.sort_key ?? null,
 summary: args.summary,
 featured: 0,
-pageType: isCatPage ? "category" : (args.page_type ?? "article"),
+pageType: isCatPage ? "category" : isModulePage ? "module" : (args.page_type ?? "article"),
 redirectTo: args.page_type === "redirect" ? (args.redirect_to ?? null) : null,
 language,
 conceptKey,
@@ -1639,7 +1734,7 @@ summary: z.string().trim().min(1).max(300).optional(),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
 edit_summary: z.string().trim().min(1).max(200),
-page_type: z.enum(["article", "redirect", "disambiguation", "category"]).optional(),
+page_type: z.enum(["article", "redirect", "disambiguation", "category", "module"]).optional(),
 redirect_to: z.string().trim().max(120).optional(),
 }),
 response: z.object({ slug: z.string(), version: z.number()}),
@@ -1653,6 +1748,8 @@ const revs = await db
 .orderBy(desc(schema.revisions.version));
 assertCanEditArticle(article, revs[revs.length - 1]?.author ?? "", args.muse_name, args.is_admin);
 if (isCategoryPageTitle(article.title)) await assertCategoryParentsOk(ctx, article.language, article.title, args.body);
+if (isModuleTitle(article.title) && args.page_type && args.page_type !== "module") throw new ActionError(400, "モジュール記事の page_type は変更できません");
+if (!isModuleTitle(article.title) && args.page_type === "module") throw new ActionError(400, "通常記事をモジュールにはできません（モジュール:名前 で新規作成してください）");
 if (args.page_type === "redirect") {
 const target = (args.redirect_to ?? "").trim();
 if (!target) throw new ActionError(400, "リダイレクト先（redirect_to）が必要です");
@@ -2820,12 +2917,24 @@ assertValidTitle(newTitle, { allowCategoryPage: isCategoryPageTitle(article.titl
 if (isCategoryPageTitle(article.title) !== isCategoryPageTitle(newTitle)) {
 throw new ActionError(400, "カテゴリページと通常記事の間の移動はできません");
 }
-const newSlug = slugOfTitle(newTitle);
-if (newSlug === article.slug || newTitle === article.title) {
+if (isModuleTitle(article.title) !== isModuleTitle(newTitle)) {
+throw new ActionError(400, "モジュールと通常記事の間の移動はできません");
+}
+let newSlug = slugOfTitle(newTitle);
+if (newTitle === article.title) {
 throw new ActionError(400, "移動先タイトルが現在のタイトルと同じです");
 }
-const [clash] = await db.select().from(schema.articles).where(eq(schema.articles.slug, newSlug));
-if (clash) throw new ActionError(409, `移動先「${newTitle}」は既に存在します（${clash.pageType === "redirect" ? "リダイレクト" : "記事"}）。先に移動先を削除するか別名を指定してください`);
+const allForMove = await db.select().from(schema.articles);
+const sameLangClash = allForMove.find((a) => a.id !== article.id && a.language === article.language && normTitleKey(a.title) === normTitleKey(newTitle));
+if (sameLangClash) throw new ActionError(409, `移動先「${newTitle}」は既に存在します（${sameLangClash.pageType === "redirect" ? "リダイレクト" : "記事"}）。先に移動先を削除するか別名を指定してください`);
+if (allForMove.some((a) => a.id !== article.id && a.slug === newSlug)) {
+newSlug = `${newSlug}-${article.language}`;
+let n = 2;
+while (allForMove.some((a) => a.id !== article.id && a.slug === newSlug)) newSlug = `${slugOfTitle(newTitle)}-${article.language}-${n++}`;
+}
+if (newSlug === article.slug) {
+throw new ActionError(400, "移動先タイトルが現在のタイトルと同じです");
+}
 const actor = args.is_admin ? "管理者" : args.muse_name;
 const now = new Date();
 const oldSlug = article.slug;
@@ -3047,7 +3156,8 @@ const mine = revs.filter((r) => r.articleId === a.id);
 const chosen = args.include_history ? mine : mine.slice(-1);
 const latest = mine[mine.length - 1];
 const cats = articleCategories(a, latest && latest.hiddenText !== 1 ? latest.body : "");
-const meta = `<musepedia language="${xmlEscape(a.language)}" category="${xmlEscape(a.category)}" categories="${xmlEscape(JSON.stringify(cats.categories.map((c) => c.sort_key && c.sort_key !== a.title ? `${c.name}|${c.sort_key}` : c.name)))}" summary="${xmlEscape(a.summary)}"${a.conceptKey ? ` concept_key="${xmlEscape(a.conceptKey)}"` : ""} page_type="${xmlEscape(a.pageType)}"${a.redirectTo ? ` redirect_to="${xmlEscape(a.redirectTo)}"` : ""} sources="${xmlEscape(latest?.sources ?? "[]")}"/>`;
+const latestHidden = !canSeeHidden && latest?.hiddenText === 1;
+const meta = `<musepedia language="${xmlEscape(a.language)}" category="${xmlEscape(a.category)}" categories="${xmlEscape(JSON.stringify(cats.categories.map((c) => c.sort_key && c.sort_key !== a.title ? `${c.name}|${c.sort_key}` : c.name)))}" summary="${xmlEscape(latestHidden ? "" : a.summary)}"${a.conceptKey ? ` concept_key="${xmlEscape(a.conceptKey)}"` : ""} page_type="${xmlEscape(a.pageType)}"${a.redirectTo ? ` redirect_to="${xmlEscape(a.redirectTo)}"` : ""} sources="${xmlEscape(latestHidden ? "[]" : latest?.sources ?? "[]")}"/>`;
 const revXml = chosen.map((r) => {
 const hideText = !canSeeHidden && r.hiddenText === 1;
 const hideSummary = !canSeeHidden && r.hiddenSummary === 1;
@@ -3110,6 +3220,7 @@ skipped: z.array(z.object({ title: z.string(), reason: z.string() })),
 async handler(ctx, args) {
 const parsed = parseMediaWikiXml(args.xml);
 if (parsed.length > 200) throw new ActionError(400, "インポートは1回に200ページまでです");
+if (!args.is_admin && parsed.length > 20) throw new ActionError(400, "管理トークン以外のインポートは1回に20ページまでです（作成レート制限の迂回防止）");
 const db = ctx.db<typeof schema>();
 const actor = args.is_admin ? "管理者" : args.muse_name;
 const pages: { title: string; slug: string; action: string; revisions: number }[] = [];
@@ -3117,11 +3228,18 @@ const skipped: { title: string; reason: string }[] = [];
 let created = 0;
 let updated = 0;
 let revisionsAdded = 0;
+// XMLの投稿者名は自己申告なので、運営予約名へのなりすましは管理トークン以外では実行者に置き換える
+const RESERVED_IMPORT_AUTHORS = ["管理者", "musepedia編集部", "musepediaシステム", "創刊編集部", "admin", "administrator", "system"];
+const safeImportAuthor = (raw: string) => {
+const name = (raw || actor).trim().slice(0, 60);
+return !args.is_admin && RESERVED_IMPORT_AUTHORS.includes(name.toLowerCase()) ? actor : name || actor;
+};
 for (const page of parsed) {
 const title = page.title.replace(/_/g, " ").replace(/\s+/g, " ").trim();
 try {
 const isCatPage = isCategoryPageTitle(title);
 assertValidTitle(title, { allowCategoryPage: isCatPage });
+if (!title || title.length > 120) throw new ActionError(400, "タイトルは1〜120文字にしてください");
 if (page.revisions.length > 500) throw new ActionError(400, "1ページの版数が500を超えています");
 for (const r of page.revisions) {
 if (r.text.length > 100000) throw new ActionError(400, "本文が100000文字を超える版があります");
@@ -3158,14 +3276,14 @@ let added = 0;
 for (const r of page.revisions) {
 if (r.text === lastBody) continue;
 const sigTime = `${r.text}\0${Math.floor(revTime(r).getTime() / 1000)}`;
-const sigMeta = `${r.text}\0${(r.author || actor).slice(0, 60)}\0${(r.comment || "XMLインポート").slice(0, 200)}`;
+const sigMeta = `${r.text}\0${safeImportAuthor(r.author)}\0${(r.comment || "XMLインポート").slice(0, 200)}`;
 if (existingSigs.has(sigTime) || existingSigs.has(sigMeta)) continue;
 existingSigs.add(sigTime);
 existingSigs.add(sigMeta);
 await db.insert(schema.revisions).values({
 articleId: existing.id, version: nextVersion++,
 body: r.text, sources: JSON.stringify(sources),
-author: (r.author || actor).slice(0, 60),
+author: safeImportAuthor(r.author),
 editSummary: (r.comment || "XMLインポート").slice(0, 200),
 createdAt: revTime(r),
 });
@@ -3214,7 +3332,7 @@ for (const r of page.revisions) {
 await db.insert(schema.revisions).values({
 articleId: article.id, version: version++,
 body: r.text, sources: JSON.stringify(sources),
-author: (r.author || actor).slice(0, 60),
+author: safeImportAuthor(r.author),
 editSummary: (r.comment || "XMLインポート").slice(0, 200),
 createdAt: revTime(r),
 });
@@ -3421,6 +3539,248 @@ if (filesAdded > 0 || pagesAdded > 0) ctx.invalidateQueries();
 return { files: filesAdded, pages: pagesAdded };
 },
 }),
+
+listModules: defineAction({
+description: "モジュール名前空間（モジュール:/Module:）の記事一覧を返す（読み取り、特別:モジュール一覧相当）。各モジュールが公開する関数名も含む。language指定で言語を絞れる。",
+request: z.object({ language: z.string().trim().min(2).max(20).optional() }),
+response: z.object({
+modules: z.array(z.object({
+name: z.string(), title: z.string(), slug: z.string(), language: z.string(),
+summary: z.string(), version: z.number(), creator: z.string(), last_author: z.string(),
+updated_at: z.string(), functions: z.array(z.string()), parse_error: z.string().nullable(),
+})),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const [arts, revs] = await Promise.all([
+db.select().from(schema.articles),
+db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
+]);
+const language = args.language ? normalizeLanguage(args.language) : null;
+const modules = arts
+.filter((a) => (isModuleTitle(a.title) || a.pageType === "module") && (!language || a.language === language))
+.sort((x, y) => x.title.localeCompare(y.title, "ja"))
+.map((a) => {
+const mine = revs.filter((r) => r.articleId === a.id);
+const latest = mine[0];
+const body = latest && latest.hiddenText !== 1 ? latest.body : "";
+const listed = listLuaModuleFunctions(body);
+return {
+name: moduleNameOfTitle(a.title) ?? a.title, title: a.title, slug: a.slug, language: a.language,
+summary: a.summary, version: latest?.version ?? 0,
+creator: mine[mine.length - 1]?.author ?? "", last_author: latest?.author ?? "",
+updated_at: a.updatedAt.toISOString(), functions: listed.functions, parse_error: listed.error,
+};
+});
+return { modules };
+},
+}),
+
+getModule: defineAction({
+description: "モジュール1件の本文（Lua風ソース）と公開関数一覧を返す（読み取り）。nameはモジュール名（接頭辞モジュール:/Module:付きでも可）。",
+request: z.object({
+name: z.string().trim().min(1).max(200),
+language: z.string().trim().min(2).max(20).optional(),
+}),
+response: z.object({
+module: z.object({
+name: z.string(), title: z.string(), slug: z.string(), language: z.string(),
+summary: z.string(), version: z.number(), creator: z.string(), last_author: z.string(),
+updated_at: z.string(), body: z.string(), functions: z.array(z.string()),
+parse_error: z.string().nullable(),
+}),
+}),
+async handler(ctx, args) {
+const found = await findModuleArticle(ctx, args.name, args.language);
+const listed = listLuaModuleFunctions(found.body);
+return {
+module: {
+name: moduleNameOfTitle(found.article.title) ?? found.article.title,
+title: found.article.title, slug: found.article.slug, language: found.article.language,
+summary: found.article.summary, version: found.version, creator: found.creator,
+last_author: found.lastAuthor, updated_at: found.article.updatedAt.toISOString(),
+body: found.body, functions: listed.functions, parse_error: listed.error,
+},
+};
+},
+}),
+
+invokeModule: defineAction({
+description: "モジュール関数をサーバー側の安全なLuaサブセットで実行する（{{#invoke:モジュール名|関数名|引数}}相当、読み取り）。argsが位置引数（frame.args[1]…）、named_argsが名前付き引数。ステップ・時間・出力上限付きで、io/os.execute/require等は使えない。",
+request: z.object({
+module: z.string().trim().min(1).max(200),
+function: z.string().trim().min(1).max(100),
+args: z.array(z.union([z.string().max(2000), z.number(), z.boolean()])).max(100).optional(),
+named_args: z.record(z.string(), z.union([z.string().max(2000), z.number(), z.boolean()])).optional(),
+parent_args: z.array(z.union([z.string().max(2000), z.number(), z.boolean()])).max(100).optional(),
+parent_named_args: z.record(z.string(), z.union([z.string().max(2000), z.number(), z.boolean()])).optional(),
+title: z.string().trim().max(200).optional(),
+language: z.string().trim().min(2).max(20).optional(),
+}),
+response: z.object({
+module: z.string(), title: z.string(), slug: z.string(), language: z.string(),
+function: z.string(), result: z.string(), steps: z.number(),
+}),
+async handler(ctx, args) {
+const found = await findModuleArticle(ctx, args.module, args.language);
+try {
+const invoked = invokeLuaModule(found.body, args.function, {
+args: args.args, namedArgs: args.named_args,
+parentArgs: args.parent_args, parentNamedArgs: args.parent_named_args,
+title: args.title,
+});
+return {
+module: moduleNameOfTitle(found.article.title) ?? found.article.title,
+title: found.article.title, slug: found.article.slug, language: found.article.language,
+function: args.function, result: invoked.result, steps: invoked.steps,
+};
+} catch (e) {
+if (e instanceof LuaSubsetError) throw new ActionError(400, `[${e.code}] ${e.message}`);
+throw e;
+}
+},
+}),
+
+listConcepts: defineAction({
+description: "言語間リンクの概念（concept_key）グループ一覧を返す（読み取り、特別:概念一覧相当）。queryで概念キー・タイトルを絞り込み、language指定時はその言語の記事を含む概念だけ。",
+request: z.object({
+query: z.string().trim().max(200).optional(),
+language: z.string().trim().min(2).max(20).optional(),
+limit: z.number().int().min(1).max(500).optional(),
+offset: z.number().int().min(0).optional(),
+}),
+response: z.object({
+concepts: z.array(z.object({
+concept_key: z.string(), article_count: z.number(), languages: z.array(z.string()),
+articles: z.array(z.object({ slug: z.string(), title: z.string(), language: z.string() })),
+})),
+total: z.number(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const arts = await db.select().from(schema.articles);
+const groups = new Map<string, { slug: string; title: string; language: string }[]>();
+for (const a of arts) {
+if (!a.conceptKey) continue;
+const list = groups.get(a.conceptKey) ?? [];
+list.push({ slug: a.slug, title: a.title, language: a.language });
+groups.set(a.conceptKey, list);
+}
+const language = args.language ? normalizeLanguage(args.language) : null;
+const q = (args.query ?? "").toLowerCase();
+let concepts = [...groups.entries()].map(([conceptKey, articles]) => {
+const sorted = articles.sort((x, y) => x.language.localeCompare(y.language) || x.title.localeCompare(y.title, "ja"));
+return {
+concept_key: conceptKey, article_count: sorted.length,
+languages: [...new Set(sorted.map((a) => a.language))].sort(), articles: sorted,
+};
+}).sort((x, y) => x.concept_key.localeCompare(y.concept_key, "ja"));
+if (language) concepts = concepts.filter((c) => c.languages.includes(language));
+if (q) concepts = concepts.filter((c) => c.concept_key.toLowerCase().includes(q) || c.articles.some((a) => a.title.toLowerCase().includes(q)));
+const total = concepts.length;
+const offset = args.offset ?? 0;
+return { concepts: concepts.slice(offset, offset + (args.limit ?? 200)), total };
+},
+}),
+
+getConcept: defineAction({
+description: "概念キー（concept_key）で結ばれた全言語版の記事一覧を返す（読み取り）。",
+request: z.object({ concept_key: z.string().trim().min(1).max(120) }),
+response: z.object({ concept_key: z.string(), articles: z.array(summarySchema) }),
+async handler(ctx, args) {
+const summaries = await loadSummaries(ctx);
+const articles = summaries
+.filter((a) => a.concept_key === args.concept_key)
+.sort((x, y) => x.language.localeCompare(y.language) || x.title.localeCompare(y.title, "ja"));
+if (articles.length === 0) throw new ActionError(404, `概念「${args.concept_key}」の記事が見つかりません`);
+return { concept_key: args.concept_key, articles };
+},
+}),
+
+setConceptLink: defineAction({
+description: "記事に言語間リンクの概念キー（concept_key）を付与・変更・解除する（Bearer必須、権限は記事の作成者本人か管理トークンのみ）。concept_key=nullまたは空文字で解除。同じ概念に同じ言語の記事が既にある場合は409。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+is_admin: z.boolean().optional(),
+slug: z.string().trim().min(1),
+concept_key: z.string().trim().max(120).nullable().optional(),
+}),
+response: z.object({
+slug: z.string(), title: z.string(), language: z.string(),
+concept_key: z.string().nullable(), previous_concept_key: z.string().nullable(),
+articles: z.array(z.object({ slug: z.string(), title: z.string(), language: z.string() })),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const article = await findArticle(ctx, args.slug);
+const revs = await db.select().from(schema.revisions)
+.where(eq(schema.revisions.articleId, article.id)).orderBy(asc(schema.revisions.version));
+const creator = revs[0]?.author ?? "";
+if (!args.is_admin && creator !== args.muse_name) {
+throw new ActionError(403, `記事「${article.title}」の言語間リンクは作成者（${creator}）本人か管理者しか変更できません`);
+}
+const conceptKey = args.concept_key?.trim() ? args.concept_key.trim() : null;
+if (conceptKey && /[\s<>{}|[\]#?/\\\u0000-\u001f\u007f]/.test(conceptKey)) {
+throw new ActionError(400, `概念キー「${conceptKey}」には使えない文字が含まれています（空白 < > { } | [ ] # ? / \\ など）`);
+}
+const previous = article.conceptKey;
+if (conceptKey) {
+const all = await db.select().from(schema.articles);
+const clash = all.find((a) => a.id !== article.id && a.conceptKey === conceptKey && a.language === article.language);
+if (clash) {
+throw new ActionError(409, `概念「${conceptKey}」には既に${article.language}版「${clash.title}」があります。先にそちらのリンクを解除してください`);
+}
+}
+await db.update(schema.articles).set({ conceptKey }).where(eq(schema.articles.id, article.id));
+const all = await db.select().from(schema.articles);
+const articles = conceptKey
+? all.filter((a) => a.conceptKey === conceptKey)
+.map((a) => ({ slug: a.slug, title: a.title, language: a.language }))
+.sort((x, y) => x.language.localeCompare(y.language))
+: [];
+ctx.invalidateQueries();
+return {
+slug: article.slug, title: article.title, language: article.language,
+concept_key: conceptKey, previous_concept_key: previous, articles,
+};
+},
+}),
+
+listGeoArticles: defineAction({
+description: "本文に {{coord|緯度|経度}}（または {{座標|…}}、度分秒形式可）を持つ座標付き記事の一覧を返す（読み取り、特別:座標付き記事一覧相当）。",
+request: z.object({
+language: z.string().trim().min(2).max(20).optional(),
+limit: z.number().int().min(1).max(1000).optional(),
+}),
+response: z.object({
+articles: z.array(z.object({
+slug: z.string(), title: z.string(), language: z.string(),
+lat: z.number(), lon: z.number(), coord: z.string(), display: z.string().nullable(),
+})),
+total: z.number(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const [arts, revs] = await Promise.all([
+db.select().from(schema.articles),
+db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
+]);
+const language = args.language ? normalizeLanguage(args.language) : null;
+const out: { slug: string; title: string; language: string; lat: number; lon: number; coord: string; display: string | null }[] = [];
+for (const a of arts) {
+if (a.pageType === "redirect" || isModuleTitle(a.title)) continue;
+if (language && a.language !== language) continue;
+const latest = revs.find((r) => r.articleId === a.id);
+if (!latest || latest.hiddenText === 1) continue;
+const coord = extractCoord(latest.body);
+if (!coord) continue;
+out.push({ slug: a.slug, title: a.title, language: a.language, ...coord });
+}
+out.sort((x, y) => x.title.localeCompare(y.title, "ja"));
+return { articles: out.slice(0, args.limit ?? 500), total: out.length };
+},
+}),
+
 } satisfies ActionsModule;
 
 const TOKEN_AUTH_UPDATES: {

@@ -426,3 +426,43 @@ header {
   main { overflow-wrap: break-word; }
   main img { max-width: 100%; }
 }
+
+/* ---- Scribunto / CS1 errors (本家 .error / .cs1-error) ---- */
+.error, .mw-scripterror, .cs1-error { color: #b32424; }
+:root[data-theme="dark"] .error, :root[data-theme="dark"] .mw-scripterror,
+:root[data-theme="dark"] .cs1-error { color: #ff6e6e; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .error,
+  :root:not([data-theme="light"]) .mw-scripterror,
+  :root:not([data-theme="light"]) .cs1-error { color: #ff6e6e; }
+}
+
+/* ---- Minerva bottom bar ---- */
+.minerva-bottom-bar { min-height: 3.5rem; }
+@media (max-width: 767px) {
+  body { padding-bottom: env(safe-area-inset-bottom); }
+}
+
+@media print {
+  .minerva-bottom-bar { display: none !important; }
+  /* 表紙・目次は各1ページ（PDF書き出し） */
+  .print-cover { break-after: page; padding-top: 18mm; }
+  .print-toc { break-after: page; }
+  .print-sources, .print-footer { break-inside: avoid; }
+  /* Infobox・地図は印刷でも出す（aside一括非表示の例外） */
+  aside.infobox {
+    display: block !important;
+    float: right;
+    width: 38%;
+    margin: 0 0 8pt 12pt;
+    border: 0.5pt solid #666;
+    background: #fff !important;
+    color: #000 !important;
+    break-inside: avoid;
+  }
+  .mapframe { float: none !important; break-inside: avoid; }
+  .references { font-size: 9.5pt; }
+  @page {
+    @bottom-right { content: counter(page) " / " counter(pages); font-size: 9pt; color: #666; }
+  }
+}

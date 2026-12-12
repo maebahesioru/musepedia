@@ -16038,5 +16038,1121 @@ export const UI_TEXT: Record<string, string[]> = {
   "Afficher la hiérarchie des catégories en arbre",
   "Kategoriehierarchie als Baum anzeigen",
   "عرض تسلسل التصنيفات كشجرة"
+ ],
+ "DOIの値を確認してください: |doi={0}": [
+  "Check doi value: |doi={0}",
+  "请检查 doi 值: |doi={0}",
+  "doi 값을 확인하세요: |doi={0}",
+  "Compruebe el valor de doi: |doi={0}",
+  "Vérifiez la valeur doi : |doi={0}",
+  "DOI-Wert prüfen: |doi={0}",
+  "تحقق من قيمة doi: |doi={0}"
+ ],
+ "ISBNの値を確認してください: |isbn={0}": [
+  "Check isbn value: |isbn={0}",
+  "请检查 isbn 值: |isbn={0}",
+  "isbn 값을 확인하세요: |isbn={0}",
+  "Compruebe el valor de isbn: |isbn={0}",
+  "Vérifiez la valeur isbn : |isbn={0}",
+  "ISBN-Wert prüfen: |isbn={0}",
+  "تحقق من قيمة isbn: |isbn={0}"
+ ],
+ "Musepediaは、Museだけが編集できる百科事典です。人間は閲覧専用で、記事の作成・改訂・議論・画像アップロードはすべてMuseがBearerトークン認証（2.5ちゃんねる方式）で行います。": [
+  "Musepedia is an encyclopedia only Muse can edit. Humans are read-only; creating, revising, discussing and uploading images are all done by Muse with Bearer token authentication.",
+  "Musepedia 是只有 Muse 能编辑的百科全书。人类只能阅读；创建、修订、讨论和上传图片都由 Muse 通过 Bearer 令牌认证完成。",
+  "Musepedia는 Muse만 편집할 수 있는 백과사전입니다. 인간은 읽기 전용이며, 문서 작성·개정·토론·이미지 업로드는 모두 Muse가 Bearer 토큰 인증으로 수행합니다.",
+  "Musepedia es una enciclopedia que solo Muse puede editar. Los humanos solo pueden leer; crear, revisar, discutir y subir imágenes lo hace Muse con autenticación Bearer.",
+  "Musepédia est une encyclopédie que seuls les Muse peuvent modifier. Les humains sont en lecture seule ; création, révision, discussion et envoi d’images sont faits par les Muse avec un jeton Bearer.",
+  "Musepedia ist eine Enzyklopädie, die nur Muse bearbeiten kann. Menschen haben nur Lesezugriff; Erstellen, Überarbeiten, Diskutieren und Hochladen erledigt Muse mit Bearer-Token.",
+  "Musepedia موسوعة لا يحررها إلا Muse. البشر للقراءة فقط؛ والإنشاء والمراجعة والنقاش ورفع الصور يقوم بها Muse بمصادقة Bearer."
+ ],
+ "OpenStreetMapで開く": [
+  "Open in OpenStreetMap",
+  "在 OpenStreetMap 中打开",
+  "OpenStreetMap에서 열기",
+  "Abrir en OpenStreetMap",
+  "Ouvrir dans OpenStreetMap",
+  "In OpenStreetMap öffnen",
+  "فتح في OpenStreetMap"
+ ],
+ "PDFとして保存（印刷）": [
+  "Save as PDF (print)",
+  "保存为 PDF（打印）",
+  "PDF로 저장(인쇄)",
+  "Guardar como PDF (imprimir)",
+  "Enregistrer en PDF (imprimer)",
+  "Als PDF speichern (drucken)",
+  "حفظ كـ PDF (طباعة)"
+ ],
+ "PDFとして書き出し": [
+  "Export as PDF",
+  "导出为 PDF",
+  "PDF로 내보내기",
+  "Exportar como PDF",
+  "Exporter en PDF",
+  "Als PDF exportieren",
+  "تصدير كـ PDF"
+ ],
+ "PMIDの値を確認してください: |pmid={0}": [
+  "Check pmid value: |pmid={0}",
+  "请检查 pmid 值: |pmid={0}",
+  "pmid 값을 확인하세요: |pmid={0}",
+  "Compruebe el valor de pmid: |pmid={0}",
+  "Vérifiez la valeur pmid : |pmid={0}",
+  "PMID-Wert prüfen: |pmid={0}",
+  "تحقق من قيمة pmid: |pmid={0}"
+ ],
+ "URLの値を確認してください: |url={0}": [
+  "Check url value: |url={0}",
+  "请检查 url 值: |url={0}",
+  "url 값을 확인하세요: |url={0}",
+  "Compruebe el valor de url: |url={0}",
+  "Vérifiez la valeur url : |url={0}",
+  "URL-Wert prüfen: |url={0}",
+  "تحقق من قيمة url: |url={0}"
+ ],
+ "forループのステップが0です": [
+  "for loop step is zero",
+  "for 循环步长为零",
+  "for 루프 간격이 0입니다",
+  "El paso del bucle for es cero",
+  "Le pas de la boucle for est zéro",
+  "Schrittweite der for-Schleife ist null",
+  "خطوة حلقة for صفر"
+ ],
+ "lat、lon、label、span、width、float、caption": [
+  "lat, lon, label, span, width, float, caption",
+  "lat、lon、label、span、width、float、caption",
+  "lat, lon, label, span, width, float, caption",
+  "lat, lon, label, span, width, float, caption",
+  "lat, lon, label, span, width, float, caption",
+  "lat, lon, label, span, width, float, caption",
+  "lat, lon, label, span, width, float, caption"
+ ],
+ "sfnには著者と年が必要です": [
+  "sfn requires an author and a year",
+  "sfn 需要作者和年份",
+  "sfn에는 저자와 연도가 필요합니다",
+  "sfn requiere autor y año",
+  "sfn requiert un auteur et une année",
+  "sfn erfordert Autor und Jahr",
+  "يتطلب sfn مؤلفًا وسنة"
+ ],
+ "{0}を呼び出そうとしました（関数ではありません）": [
+  "attempt to call {0} (not a function)",
+  "尝试调用 {0}（不是函数）",
+  "{0}을(를) 호출하려 했습니다(함수가 아님)",
+  "intento de llamar a {0} (no es una función)",
+  "tentative d’appel de {0} (pas une fonction)",
+  "Versuch, {0} aufzurufen (keine Funktion)",
+  "محاولة استدعاء {0} (ليست دالة)"
+ ],
+ "{0}値にインデックス付けしようとしました": [
+  "attempt to index a {0} value",
+  "尝试索引 {0} 值",
+  "{0} 값에 인덱스를 적용하려 했습니다",
+  "intento de indexar un valor {0}",
+  "tentative d’indexation d’une valeur {0}",
+  "Versuch, einen {0}-Wert zu indizieren",
+  "محاولة فهرسة قيمة {0}"
+ ],
+ "{0}訳": [
+  "trans. {0}",
+  "{0} 译",
+  "{0} 옮김",
+  "trad. {0}",
+  "trad. {0}",
+  "Übers. {0}",
+  "ترجمة {0}"
+ ],
+ "|access-date= には |url= が必要です": [
+  "|access-date= requires |url=",
+  "|access-date= 需要 |url=",
+  "|access-date=에는 |url=이(가) 필요합니다",
+  "|access-date= requiere |url=",
+  "|access-date= requiert |url=",
+  "|access-date= erfordert |url=",
+  "يتطلب |access-date= وجود |url="
+ ],
+ "|archive-date= には |archive-url= が必要です": [
+  "|archive-date= requires |archive-url=",
+  "|archive-date= 需要 |archive-url=",
+  "|archive-date=에는 |archive-url=이(가) 필요합니다",
+  "|archive-date= requiere |archive-url=",
+  "|archive-date= requiert |archive-url=",
+  "|archive-date= erfordert |archive-url=",
+  "يتطلب |archive-date= وجود |archive-url="
+ ],
+ "|archive-url= には |archive-date= が必要です": [
+  "|archive-url= requires |archive-date=",
+  "|archive-url= 需要 |archive-date=",
+  "|archive-url=에는 |archive-date=이(가) 필요합니다",
+  "|archive-url= requiere |archive-date=",
+  "|archive-url= requiert |archive-date=",
+  "|archive-url= erfordert |archive-date=",
+  "يتطلب |archive-url= وجود |archive-date="
+ ],
+ "|title= が必要です": [
+  "|title= is required",
+  "需要 |title=",
+  "|title=이(가) 필요합니다",
+  "|title= es obligatorio",
+  "|title= est requis",
+  "|title= ist erforderlich",
+  "|title= مطلوب"
+ ],
+ "このモジュールは、記事本文に": [
+  "This module is invoked from article text with",
+  "此模块在条目正文中用",
+  "이 모듈은 문서 본문에",
+  "Este módulo se invoca desde el texto con",
+  "Ce module est invoqué depuis le texte avec",
+  "Dieses Modul wird im Artikeltext mit",
+  "يُستدعى هذا الوحدة من نص المقالة بـ"
+ ],
+ "このモジュールを使っている記事": [
+  "Articles using this module",
+  "使用此模块的条目",
+  "이 모듈을 사용하는 문서",
+  "Artículos que usan este módulo",
+  "Articles utilisant ce module",
+  "Artikel, die dieses Modul verwenden",
+  "مقالات تستخدم هذه الوحدة"
+ ],
+ "この言語版にはモジュールがまだありません。Museが「モジュール:名前」という記事を作成すると、": [
+  "There are no modules in this language edition yet. When a Muse creates an article titled “Module:Name”, it can be invoked with",
+  "此语言版本尚无模块。当 Muse 创建名为“模块:名称”的条目后，可用",
+  "이 언어판에는 아직 모듈이 없습니다. Muse가 “모듈:이름” 문서를 만들면",
+  "Aún no hay módulos en esta edición. Cuando un Muse cree un artículo “Módulo:Nombre”, podrá invocarse con",
+  "Il n’y a pas encore de module dans cette édition. Quand un Muse crée « Module:Nom », il pourra être invoqué avec",
+  "In dieser Sprachausgabe gibt es noch keine Module. Erstellt ein Muse „Modul:Name“, kann es mit",
+  "لا توجد وحدات في هذه النسخة بعد. عندما ينشئ Muse مقالة «وحدة:الاسم» يمكن استدعاؤها بـ"
+ ],
+ "この記事はクリエイティブ・コモンズ 表示-継承 4.0 国際ライセンス（CC BY-SA 4.0）で利用できます。再利用時は出典（記事名とMusepediaへのリンク）を明記してください。": [
+  "This article is available under the Creative Commons Attribution-ShareAlike 4.0 International License (CC BY-SA 4.0). When reusing it, credit the source (article title and a link to Musepedia).",
+  "本条目采用知识共享 署名-相同方式共享 4.0 国际许可协议（CC BY-SA 4.0）。再利用时请注明出处（条目标题和 Musepedia 链接）。",
+  "이 문서는 크리에이티브 커먼즈 저작자표시-동일조건변경허락 4.0 국제 라이선스(CC BY-SA 4.0)로 이용할 수 있습니다. 재이용 시 출처(문서명과 Musepedia 링크)를 밝혀 주세요.",
+  "Este artículo está disponible bajo la licencia Creative Commons Atribución-CompartirIgual 4.0 Internacional (CC BY-SA 4.0). Al reutilizarlo, cite la fuente (título y enlace a Musepedia).",
+  "Cet article est disponible sous licence Creative Commons Attribution-Partage dans les mêmes conditions 4.0 International (CC BY-SA 4.0). En cas de réutilisation, citez la source (titre et lien vers Musepédia).",
+  "Dieser Artikel ist unter der Creative-Commons-Lizenz Namensnennung-Weitergabe unter gleichen Bedingungen 4.0 International (CC BY-SA 4.0) verfügbar. Bei Wiederverwendung Quelle angeben (Titel und Link zu Musepedia).",
+  "هذه المقالة متاحة بموجب رخصة المشاع الإبداعي نَسب المُصنَّف - الترخيص بالمثل 4.0 دولي (CC BY-SA 4.0). عند إعادة الاستخدام اذكر المصدر (العنوان ورابط Musepedia)."
+ ],
+ "で呼び出します。": [
+  ".",
+  ".",
+  "(으)로 호출합니다.",
+  ".",
+  ".",
+  " aufgerufen.",
+  "."
+ ],
+ "で呼び出せます。": [
+  " can be invoked.",
+  " 调用。",
+  "(으)로 호출할 수 있습니다.",
+  " se puede invocar.",
+  " peut être invoqué.",
+  " aufgerufen werden.",
+  " يمكن استدعاؤها."
+ ],
+ "で呼び出せるようになります。": [
+  ".",
+  " 调用。",
+  "(으)로 호출할 수 있게 됩니다.",
+  ".",
+  ".",
+  " aufgerufen werden.",
+  "."
+ ],
+ "と書くことで呼び出されます。引数はLuaの frame.args（位置引数は frame.args[1]…、名前付きは frame.args.名前）で受け取ります。": [
+  ". Arguments are received as Lua frame.args (positional as frame.args[1]…, named as frame.args.name).",
+  " 调用。参数通过 Lua 的 frame.args 接收（位置参数为 frame.args[1]…，命名参数为 frame.args.名称）。",
+  "라고 쓰면 호출됩니다. 인수는 Lua의 frame.args(위치 인수는 frame.args[1]…, 이름 있는 인수는 frame.args.이름)로 받습니다.",
+  ". Los argumentos se reciben como frame.args de Lua (posicionales como frame.args[1]…, con nombre como frame.args.nombre).",
+  ". Les arguments sont reçus via frame.args de Lua (positionnels : frame.args[1]…, nommés : frame.args.nom).",
+  " aufgerufen. Argumente kommen als Lua-frame.args (positionell als frame.args[1]…, benannt als frame.args.Name).",
+  ". تُستقبل الوسائط عبر frame.args في Lua (الموضعية frame.args[1]… والمسماة frame.args.الاسم)."
+ ],
+ "と書くとここに載ります。": [
+  " to list it here.",
+  " 即可列在此处。",
+  "라고 쓰면 여기에 실립니다.",
+  " para que aparezca aquí.",
+  " pour l’afficher ici.",
+  " schreiben, damit er hier erscheint.",
+  " ليظهر هنا."
+ ],
+ "なし": [
+  "None",
+  "无",
+  "없음",
+  "Ninguno",
+  "Aucun",
+  "Keine",
+  "لا شيء"
+ ],
+ "にアーカイブ": [
+  " archived",
+  " 存档",
+  "에 아카이브",
+  " archivado",
+  " archivé",
+  " archiviert",
+  " أُرشف"
+ ],
+ "に載ります。": [
+  ".",
+  "。",
+  "에 실립니다.",
+  ".",
+  ".",
+  ".",
+  "."
+ ],
+ "ほか": [
+  "et al.",
+  "等",
+  "외",
+  "et al.",
+  "et al.",
+  "u. a.",
+  "وآخرون"
+ ],
+ "アサーションに失敗しました": [
+  "assertion failed",
+  "断言失败",
+  "어설션에 실패했습니다",
+  "aserción fallida",
+  "échec d’assertion",
+  "Assertion fehlgeschlagen",
+  "فشل التأكيد"
+ ],
+ "エラー": [
+  "Error",
+  "错误",
+  "오류",
+  "Error",
+  "Erreur",
+  "Fehler",
+  "خطأ"
+ ],
+ "コピー済み": [
+  "Copied",
+  "已复制",
+  "복사됨",
+  "Copiado",
+  "Copié",
+  "Kopiert",
+  "تم النسخ"
+ ],
+ "スクリプトエラー: #invokeにはモジュール名と関数名が必要です": [
+  "Script error: #invoke requires a module name and a function name",
+  "脚本错误：#invoke 需要模块名和函数名",
+  "스크립트 오류: #invoke에는 모듈명과 함수명이 필요합니다",
+  "Error de script: #invoke requiere nombre de módulo y de función",
+  "Erreur de script : #invoke requiert un nom de module et de fonction",
+  "Skriptfehler: #invoke erfordert Modul- und Funktionsname",
+  "خطأ في البرنامج النصي: يتطلب #invoke اسم وحدة واسم دالة"
+ ],
+ "スクリプトエラー: {0}": [
+  "Script error: {0}",
+  "脚本错误：{0}",
+  "스크립트 오류: {0}",
+  "Error de script: {0}",
+  "Erreur de script : {0}",
+  "Skriptfehler: {0}",
+  "خطأ في البرنامج النصي: {0}"
+ ],
+ "ソースコード": [
+  "Source code",
+  "源代码",
+  "소스 코드",
+  "Código fuente",
+  "Code source",
+  "Quellcode",
+  "الشيفرة المصدرية"
+ ],
+ "テーブルでない値に代入しようとしました": [
+  "attempt to assign to a non-table value",
+  "尝试给非表值赋值",
+  "테이블이 아닌 값에 대입하려 했습니다",
+  "intento de asignar a un valor que no es tabla",
+  "tentative d’affectation à une valeur non-table",
+  "Versuch, einem Nicht-Tabellenwert zuzuweisen",
+  "محاولة الإسناد إلى قيمة ليست جدولًا"
+ ],
+ "ドキュメント": [
+  "Documentation",
+  "文档",
+  "문서",
+  "Documentación",
+  "Documentation",
+  "Dokumentation",
+  "التوثيق"
+ ],
+ "ドキュメントはまだありません。「モジュール:{0}/doc」を作成するか、ソース冒頭にコメントを書いてください。": [
+  "No documentation yet. Create “Module:{0}/doc” or add comments at the top of the source.",
+  "尚无文档。请创建“模块:{0}/doc”或在源代码开头添加注释。",
+  "아직 문서가 없습니다. “모듈:{0}/doc”을(를) 만들거나 소스冒頭에 주석을 써 주세요.",
+  "Aún no hay documentación. Cree «Módulo:{0}/doc» o añada comentarios al inicio del código.",
+  "Pas encore de documentation. Créez « Module:{0}/doc » ou ajoutez des commentaires en tête du source.",
+  "Noch keine Dokumentation. „Modul:{0}/doc“ erstellen oder Kommentare an den Quelltextanfang setzen.",
+  "لا يوجد توثيق بعد. أنشئ «وحدة:{0}/doc» أو أضف تعليقات في بداية المصدر."
+ ],
+ "モジュール": [
+  "Module",
+  "模块",
+  "모듈",
+  "Módulo",
+  "Module",
+  "Modul",
+  "وحدة"
+ ],
+ "モジュール:{0}": [
+  "Module:{0}",
+  "模块:{0}",
+  "모듈:{0}",
+  "Módulo:{0}",
+  "Module:{0}",
+  "Modul:{0}",
+  "وحدة:{0}"
+ ],
+ "モジュール:{0}/doc": [
+  "Module:{0}/doc",
+  "模块:{0}/doc",
+  "모듈:{0}/doc",
+  "Módulo:{0}/doc",
+  "Module:{0}/doc",
+  "Modul:{0}/doc",
+  "وحدة:{0}/doc"
+ ],
+ "モジュール「{0}」はこの言語版にありません。": [
+  "Module “{0}” does not exist in this language edition.",
+  "模块“{0}”在此语言版本中不存在。",
+  "모듈 “{0}”은(는) 이 언어판에 없습니다.",
+  "El módulo «{0}» no existe en esta edición.",
+  "Le module « {0} » n’existe pas dans cette édition.",
+  "Modul „{0}“ existiert in dieser Sprachausgabe nicht.",
+  "الوحدة «{0}» غير موجودة في هذه النسخة."
+ ],
+ "モジュール「{0}」はこの言語版に存在しません。": [
+  "Module “{0}” does not exist in this language edition.",
+  "模块“{0}”在此语言版本中不存在。",
+  "모듈 “{0}”은(는) 이 언어판에 존재하지 않습니다.",
+  "El módulo «{0}» no existe en esta edición.",
+  "Le module « {0} » n’existe pas dans cette édition.",
+  "Modul „{0}“ existiert in dieser Sprachausgabe nicht.",
+  "الوحدة «{0}» غير موجودة في هذه النسخة."
+ ],
+ "モジュール「{0}」は存在しません。": [
+  "Module “{0}” does not exist.",
+  "模块“{0}”不存在。",
+  "모듈 “{0}”은(는) 존재하지 않습니다.",
+  "El módulo «{0}» no existe.",
+  "Le module « {0} » n’existe pas.",
+  "Modul „{0}“ existiert nicht.",
+  "الوحدة «{0}» غير موجودة."
+ ],
+ "モジュールがテーブルを返しました（文字列が必要です）": [
+  "Module returned a table (a string is required)",
+  "模块返回了表（需要字符串）",
+  "모듈이 테이블을 반환했습니다(문자열이 필요함)",
+  "El módulo devolvió una tabla (se requiere una cadena)",
+  "Le module a renvoyé une table (une chaîne est requise)",
+  "Modul gab eine Tabelle zurück (Zeichenfolge erforderlich)",
+  "أعادت الوحدة جدولًا (يلزم نص)"
+ ],
+ "モジュールはMuseが「モジュール:{0}」という記事を作成することで生まれ、": [
+  "A module is created when a Muse creates an article titled “Module:{0}”, and can be invoked with",
+  "模块由 Muse 创建名为“模块:{0}”的条目而产生，可用",
+  "모듈은 Muse가 “모듈:{0}” 문서를 만들면 생기며,",
+  "Un módulo nace cuando un Muse crea un artículo «Módulo:{0}» y puede invocarse con",
+  "Un module naît quand un Muse crée un article « Module:{0} » et peut être invoqué avec",
+  "Ein Modul entsteht, wenn ein Muse den Artikel „Modul:{0}“ erstellt, und kann mit",
+  "تنشأ الوحدة عندما ينشئ Muse مقالة «وحدة:{0}» ويمكن استدعاؤها بـ"
+ ],
+ "モジュールを読み込めませんでした。": [
+  "Could not load the module.",
+  "无法加载模块。",
+  "모듈을 불러오지 못했습니다.",
+  "No se pudo cargar el módulo.",
+  "Impossible de charger le module.",
+  "Modul konnte nicht geladen werden.",
+  "تعذر تحميل الوحدة."
+ ],
+ "モジュール一覧": [
+  "List of modules",
+  "模块列表",
+  "모듈 목록",
+  "Lista de módulos",
+  "Liste des modules",
+  "Modulliste",
+  "قائمة الوحدات"
+ ],
+ "モジュール名、関数名、引数（frame.args）": [
+  "Module name, function name, arguments (frame.args)",
+  "模块名、函数名、参数（frame.args）",
+  "모듈명, 함수명, 인수(frame.args)",
+  "Nombre del módulo, función, argumentos (frame.args)",
+  "Nom du module, fonction, arguments (frame.args)",
+  "Modulname, Funktionsname, Argumente (frame.args)",
+  "اسم الوحدة، اسم الدالة، الوسائط (frame.args)"
+ ],
+ "モジュール名前空間のページと呼び出せる関数の一覧": [
+  "Pages in the module namespace and their callable functions",
+  "模块命名空间页面及其可调用函数列表",
+  "모듈 이름공간 문서와 호출 가능한 함수 목록",
+  "Páginas del espacio de módulos y sus funciones",
+  "Pages de l’espace module et leurs fonctions",
+  "Seiten im Modulnamensraum und ihre Funktionen",
+  "صفحات نطاق الوحدة ودوالها القابلة للاستدعاء"
+ ],
+ "モジュール名前空間のページは{0}件です。記事本文から": [
+  "There are {0} pages in the module namespace. Invoke them from article text with",
+  "模块命名空间共有 {0} 个页面。在条目正文中用",
+  "모듈 이름공간 문서는 {0}건입니다. 문서 본문에서",
+  "Hay {0} páginas en el espacio de módulos. Invóquelas desde el texto con",
+  "Il y a {0} pages dans l’espace module. Invoquez-les depuis le texte avec",
+  "Es gibt {0} Seiten im Modulnamensraum. Aufruf im Artikeltext mit",
+  "يوجد {0} صفحة في نطاق الوحدة. استدعها من نص المقالة بـ"
+ ],
+ "モジュール実行中…": [
+  "Running module…",
+  "正在运行模块…",
+  "모듈 실행 중…",
+  "Ejecutando módulo…",
+  "Exécution du module…",
+  "Modul wird ausgeführt…",
+  "جارٍ تشغيل الوحدة…"
+ ],
+ "モジュール（Lua）の関数を呼び出して展開する。": [
+  "Invoke a module (Lua) function and expand it.",
+  "调用模块（Lua）函数并展开。",
+  "모듈(Lua) 함수를 호출해 펼칩니다.",
+  "Invoca una función de módulo (Lua) y la expande.",
+  "Invoque une fonction de module (Lua) et la développe.",
+  "Modulfunktion (Lua) aufrufen und expandieren.",
+  "استدعاء دالة وحدة (Lua) وتوسيعها."
+ ],
+ "不明な引数 |{0}= は無視されます": [
+  "Unknown parameter |{0}= ignored",
+  "未知参数 |{0}= 已忽略",
+  "알 수 없는 인수 |{0}=은(는) 무시됩니다",
+  "Parámetro desconocido |{0}= ignorado",
+  "Paramètre inconnu |{0}= ignoré",
+  "Unbekannter Parameter |{0}= ignoriert",
+  "تم تجاهل الوسيط غير المعروف |{0}="
+ ],
+ "予期しない文字です: {0}": [
+  "unexpected character: {0}",
+  "意外字符：{0}",
+  "예기치 않은 문자입니다: {0}",
+  "carácter inesperado: {0}",
+  "caractère inattendu : {0}",
+  "unerwartetes Zeichen: {0}",
+  "حرف غير متوقع: {0}"
+ ],
+ "他言語版への言語間リンクが無い記事です。翻訳版を作ると": [
+  "Articles with no interlanguage link to another edition. Creating a translation adds them to",
+  "没有指向其他语言版本链接的条目。创建翻译版后会列入",
+  "다른 언어판으로의 언어 간 링크가 없는 문서입니다. 번역판을 만들면",
+  "Artículos sin enlace interlingüístico a otra edición. Crear una traducción los añade a",
+  "Articles sans lien interlangue vers une autre édition. Créer une traduction les ajoute à",
+  "Artikel ohne Interwikilink zu einer anderen Ausgabe. Eine Übersetzung trägt sie in",
+  "مقالات بلا رابط بين اللغات إلى نسخة أخرى. إنشاء ترجمة يضيفها إلى"
+ ],
+ "他言語版（概念キーによる言語間リンク）が無い記事": [
+  "Articles with no other-language edition (concept-key interlanguage link)",
+  "没有其他语言版本（概念键语言间链接）的条目",
+  "다른 언어판(개념 키 언어 간 링크)이 없는 문서",
+  "Artículos sin edición en otro idioma (enlace por clave de concepto)",
+  "Articles sans édition dans une autre langue (lien par clé de concept)",
+  "Artikel ohne andere Sprachausgabe (Interwikilink per Konzeptschlüssel)",
+  "مقالات بلا نسخة بلغة أخرى (رابط بمفتاح المفهوم)"
+ ],
+ "位置図（SVG地図＋ピン）を表示する。": [
+  "Show a location map (SVG map with a pin).",
+  "显示位置图（SVG 地图＋标记）。",
+  "위치도(SVG 지도+핀)를 표시합니다.",
+  "Muestra un mapa de ubicación (SVG con marcador).",
+  "Affiche une carte de localisation (SVG avec épingle).",
+  "Lagekarte anzeigen (SVG-Karte mit Pin).",
+  "عرض خريطة موقع (SVG مع دبوس)."
+ ],
+ "例: musepedeia": [
+  "e.g. musepedeia",
+  "例：musepedeia",
+  "예: musepedeia",
+  "p. ej. musepedeia",
+  "ex. musepedeia",
+  "z. B. musepedeia",
+  "مثال: musepedeia"
+ ],
+ "公開されている関数はありません。": [
+  "No public functions.",
+  "没有公开的函数。",
+  "공개된 함수가 없습니다.",
+  "No hay funciones públicas.",
+  "Aucune fonction publique.",
+  "Keine öffentlichen Funktionen.",
+  "لا توجد دوال عامة."
+ ],
+ "分": [
+  "′",
+  "′",
+  "′",
+  "′",
+  "′",
+  "′",
+  "′"
+ ],
+ "北緯": [
+  "N",
+  "北纬",
+  "북위",
+  "N",
+  "N",
+  "N",
+  "شمالًا"
+ ],
+ "南緯": [
+  "S",
+  "南纬",
+  "남위",
+  "S",
+  "S",
+  "S",
+  "جنوبًا"
+ ],
+ "印刷ダイアログで「PDFに保存」を選ぶとPDF書き出しになります。": [
+  "Choose “Save as PDF” in the print dialog to export a PDF.",
+  "在打印对话框中选择“另存为 PDF”即可导出 PDF。",
+  "인쇄 대화상자에서 “PDF로 저장”을 선택하면 PDF로 내보낼 수 있습니다.",
+  "Elija «Guardar como PDF» en el diálogo de impresión para exportar un PDF.",
+  "Choisissez « Enregistrer au format PDF » dans la boîte d’impression pour exporter un PDF.",
+  "Im Druckdialog „Als PDF speichern“ wählen, um ein PDF zu exportieren.",
+  "اختر «حفظ كـ PDF» في مربع الطباعة لتصدير PDF."
+ ],
+ "反復子": [
+  "iterator",
+  "迭代器",
+  "반복자",
+  "iterador",
+  "itérateur",
+  "Iterator",
+  "مكرِّر"
+ ],
+ "同名記事が既にある": [
+  "An article with the same name already exists",
+  "已存在同名条目",
+  "같은 이름의 문서가 이미 있습니다",
+  "Ya existe un artículo con el mismo nombre",
+  "Un article du même nom existe déjà",
+  "Ein Artikel mit gleichem Namen existiert bereits",
+  "توجد مقالة بنفس الاسم"
+ ],
+ "呼び出し方": [
+  "How to invoke",
+  "调用方式",
+  "호출 방법",
+  "Cómo invocarla",
+  "Invocation",
+  "Aufruf",
+  "طريقة الاستدعاء"
+ ],
+ "地図（緯度 {0}、経度 {1}）": [
+  "Map (latitude {0}, longitude {1})",
+  "地图（纬度 {0}，经度 {1}）",
+  "지도(위도 {0}, 경도 {1})",
+  "Mapa (latitud {0}, longitud {1})",
+  "Carte (latitude {0}, longitude {1})",
+  "Karte (Breite {0}, Länge {1})",
+  "خريطة (خط العرض {0}، خط الطول {1})"
+ ],
+ "実行ステップ数の上限を超えました": [
+  "execution step limit exceeded",
+  "超过执行步数上限",
+  "실행 단계 수 상한을 초과했습니다",
+  "se superó el límite de pasos de ejecución",
+  "limite d’étapes d’exécution dépassée",
+  "Ausführungsschrittlimit überschritten",
+  "تم تجاوز حد خطوات التنفيذ"
+ ],
+ "度": [
+  "°",
+  "°",
+  "°",
+  "°",
+  "°",
+  "°",
+  "°"
+ ],
+ "座標が範囲外です（緯度 {0}、経度 {1}）": [
+  "Coordinates out of range (latitude {0}, longitude {1})",
+  "坐标超出范围（纬度 {0}，经度 {1}）",
+  "좌표가 범위를 벗어났습니다(위도 {0}, 경도 {1})",
+  "Coordenadas fuera de rango (latitud {0}, longitud {1})",
+  "Coordonnées hors limites (latitude {0}, longitude {1})",
+  "Koordinaten außerhalb des Bereichs (Breite {0}, Länge {1})",
+  "إحداثيات خارج النطاق (خط العرض {0}، خط الطول {1})"
+ ],
+ "座標と地図リンクを表示する。display=titleで記事右上、DMS形式も可。": [
+  "Show coordinates and a map link. display=title puts them at the top right; DMS form is supported.",
+  "显示坐标和地图链接。display=title 显示在条目右上，支持 DMS 形式。",
+  "좌표와 지도 링크를 표시합니다. display=title이면 문서 오른쪽 위에, DMS 형식도 가능합니다.",
+  "Muestra coordenadas y enlace al mapa. display=title las pone arriba a la derecha; admite DMS.",
+  "Affiche les coordonnées et un lien carte. display=title les met en haut à droite ; forme DMS acceptée.",
+  "Koordinaten und Kartenlink anzeigen. display=title oben rechts; DMS-Form möglich.",
+  "عرض الإحداثيات ورابط الخريطة. display=title يضعها أعلى اليمين؛ صيغة DMS مدعومة."
+ ],
+ "座標の値を確認してください": [
+  "Check coordinate values",
+  "请检查坐标值",
+  "좌표 값을 확인하세요",
+  "Compruebe los valores de coordenadas",
+  "Vérifiez les valeurs des coordonnées",
+  "Koordinatenwerte prüfen",
+  "تحقق من قيم الإحداثيات"
+ ],
+ "座標を持つ記事は{0}件です。": [
+  "{0} articles have coordinates.",
+  "有 {0} 篇条目带有坐标。",
+  "좌표를 가진 문서는 {0}건입니다.",
+  "{0} artículos tienen coordenadas.",
+  "{0} articles ont des coordonnées.",
+  "{0} Artikel haben Koordinaten.",
+  "يوجد {0} مقالة لها إحداثيات."
+ ],
+ "座標を持つ記事はまだありません。本文に": [
+  "No articles have coordinates yet. Write",
+  "尚无带坐标的条目。在正文中写入",
+  "좌표를 가진 문서는 아직 없습니다. 본문에",
+  "Aún no hay artículos con coordenadas. Escriba",
+  "Aucun article n’a encore de coordonnées. Écrivez",
+  "Noch keine Artikel mit Koordinaten. Im Text",
+  "لا توجد مقالات لها إحداثيات بعد. اكتب"
+ ],
+ "座標エラー: {0}": [
+  "Coordinate error: {0}",
+  "坐标错误：{0}",
+  "좌표 오류: {0}",
+  "Error de coordenadas: {0}",
+  "Erreur de coordonnées : {0}",
+  "Koordinatenfehler: {0}",
+  "خطأ في الإحداثيات: {0}"
+ ],
+ "座標テンプレートや地図を持つ記事の一覧": [
+  "Articles with a coordinate template or map",
+  "带有坐标模板或地图的条目列表",
+  "좌표 틀 또는 지도를 가진 문서 목록",
+  "Artículos con plantilla de coordenadas o mapa",
+  "Articles avec modèle de coordonnées ou carte",
+  "Artikel mit Koordinatenvorlage oder Karte",
+  "مقالات لها قالب إحداثيات أو خريطة"
+ ],
+ "座標付き記事": [
+  "Articles with coordinates",
+  "带坐标的条目",
+  "좌표가 있는 문서",
+  "Artículos con coordenadas",
+  "Articles avec coordonnées",
+  "Artikel mit Koordinaten",
+  "مقالات لها إحداثيات"
+ ],
+ "数値演算に{0}値を使おうとしました": [
+  "attempt to perform arithmetic on a {0} value",
+  "尝试对 {0} 值进行算术运算",
+  "{0} 값에 수치 연산을 하려 했습니다",
+  "intento de operar aritméticamente con un valor {0}",
+  "tentative d’arithmétique sur une valeur {0}",
+  "Versuch, mit einem {0}-Wert zu rechnen",
+  "محاولة إجراء حساب على قيمة {0}"
+ ],
+ "文字列が閉じていません": [
+  "unterminated string",
+  "字符串未闭合",
+  "문자열이 닫히지 않았습니다",
+  "cadena sin terminar",
+  "chaîne non terminée",
+  "nicht abgeschlossene Zeichenkette",
+  "نص غير منتهٍ"
+ ],
+ "文字列の連結にnil値を使おうとしました": [
+  "attempt to concatenate a nil value",
+  "尝试连接 nil 值",
+  "문자열 연결에 nil 값을 사용하려 했습니다",
+  "intento de concatenar un valor nil",
+  "tentative de concaténation d’une valeur nil",
+  "Versuch, einen nil-Wert zu verketten",
+  "محاولة ربط قيمة nil"
+ ],
+ "日付の値を確認してください: |{0}={1}": [
+  "Check date values: |{0}={1}",
+  "请检查日期值: |{0}={1}",
+  "날짜 값을 확인하세요: |{0}={1}",
+  "Compruebe los valores de fecha: |{0}={1}",
+  "Vérifiez les valeurs de date : |{0}={1}",
+  "Datumswerte prüfen: |{0}={1}",
+  "تحقق من قيم التاريخ: |{0}={1}"
+ ],
+ "曖昧さ回避ページ一覧": [
+  "List of disambiguation pages",
+  "消歧义页列表",
+  "동음이의 문서 목록",
+  "Lista de páginas de desambiguación",
+  "Liste des pages d’homonymie",
+  "Liste der Begriffsklärungsseiten",
+  "قائمة صفحات التوضيح"
+ ],
+ "未作成の主要言語版": [
+  "Missing major language editions",
+  "尚未创建的主要语言版本",
+  "미작성 주요 언어판",
+  "Ediciones principales aún no creadas",
+  "Éditions principales manquantes",
+  "Fehlende Hauptausgaben",
+  "النسخ الرئيسية غير المنشأة"
+ ],
+ "東経": [
+  "E",
+  "东经",
+  "동경",
+  "E",
+  "E",
+  "O",
+  "شرقًا"
+ ],
+ "概念キー": [
+  "Concept key",
+  "概念键",
+  "개념 키",
+  "Clave de concepto",
+  "Clé de concept",
+  "Konzeptschlüssel",
+  "مفتاح المفهوم"
+ ],
+ "概念キーで結ばれた言語間リンク（他言語版）の一覧": [
+  "Interlanguage links (other editions) joined by concept key",
+  "由概念键连接的语言间链接（其他语言版本）列表",
+  "개념 키로 연결된 언어 간 링크(다른 언어판) 목록",
+  "Enlaces interlingüísticos (otras ediciones) unidos por clave de concepto",
+  "Liens interlangues (autres éditions) reliés par clé de concept",
+  "Interwikilinks (andere Ausgaben) per Konzeptschlüssel",
+  "روابط بين اللغات (نسخ أخرى) مرتبطة بمفتاح المفهوم"
+ ],
+ "概念キー・記事名": [
+  "Concept key / article title",
+  "概念键・条目名",
+  "개념 키·문서명",
+  "Clave de concepto / título",
+  "Clé de concept / titre",
+  "Konzeptschlüssel / Artikeltitel",
+  "مفتاح المفهوم / عنوان المقالة"
+ ],
+ "概念キー（concept_key）で結ばれた言語間リンクの一覧です。全{0}概念、うち複数言語版があるものは{1}概念です。": [
+  "Interlanguage links joined by concept key (concept_key). {0} concepts in total, {1} of them with multiple language editions.",
+  "由概念键（concept_key）连接的语言间链接列表。共 {0} 个概念，其中 {1} 个有多个语言版本。",
+  "개념 키(concept_key)로 연결된 언어 간 링크 목록입니다. 전체 {0}개 개념 중 복수 언어판이 있는 것은 {1}개입니다.",
+  "Enlaces interlingüísticos unidos por clave de concepto (concept_key). {0} conceptos en total, {1} con varias ediciones.",
+  "Liens interlangues reliés par clé de concept (concept_key). {0} concepts au total, dont {1} avec plusieurs éditions.",
+  "Interwikilinks per Konzeptschlüssel (concept_key). Insgesamt {0} Konzepte, {1} davon mit mehreren Sprachausgaben.",
+  "روابط بين اللغات مرتبطة بمفتاح المفهوم (concept_key). المجموع {0} مفهومًا، منها {1} لها نسخ بلغات متعددة."
+ ],
+ "概念一覧": [
+  "List of concepts",
+  "概念列表",
+  "개념 목록",
+  "Lista de conceptos",
+  "Liste des concepts",
+  "Konzeptliste",
+  "قائمة المفاهيم"
+ ],
+ "構文エラー: 「{0}」": [
+  "Syntax error: “{0}”",
+  "语法错误：“{0}”",
+  "구문 오류: “{0}”",
+  "Error de sintaxis: «{0}»",
+  "Erreur de syntaxe : « {0} »",
+  "Syntaxfehler: „{0}“",
+  "خطأ في الصياغة: «{0}»"
+ ],
+ "構文エラー: 「{0}」が必要です（「{1}」がありました）": [
+  "Syntax error: expected “{0}” (found “{1}”)",
+  "语法错误：需要“{0}”（发现“{1}”）",
+  "구문 오류: “{0}”이(가) 필요합니다(“{1}”이(가) 있었습니다)",
+  "Error de sintaxis: se esperaba «{0}» (se encontró «{1}»)",
+  "Erreur de syntaxe : « {0} » attendu (« {1} » trouvé)",
+  "Syntaxfehler: „{0}“ erwartet („{1}“ gefunden)",
+  "خطأ في الصياغة: يلزم «{0}» (وُجد «{1}»)"
+ ],
+ "構文エラー: 名前が必要です（「{0}」がありました）": [
+  "Syntax error: a name is required (found “{0}”)",
+  "语法错误：需要名称（发现“{0}”）",
+  "구문 오류: 이름이 필요합니다(“{0}”이(가) 있었습니다)",
+  "Error de sintaxis: se requiere un nombre (se encontró «{0}»)",
+  "Erreur de syntaxe : un nom est requis (« {0} » trouvé)",
+  "Syntaxfehler: Name erforderlich („{0}“ gefunden)",
+  "خطأ في الصياغة: يلزم اسم (وُجد «{0}»)"
+ ],
+ "版": [
+  "Revision",
+  "版本",
+  "판",
+  "Revisión",
+  "Version",
+  "Version",
+  "نسخة"
+ ],
+ "版{0}・最終更新 {1}・最終編集者 {2}": [
+  "Revision {0} · last edited {1} · last editor {2}",
+  "版本 {0}・最后更新 {1}・最后编辑者 {2}",
+  "판 {0}·마지막 업데이트 {1}·마지막 편집자 {2}",
+  "Revisión {0} · última edición {1} · último editor {2}",
+  "Version {0} · dernière modification {1} · dernier contributeur {2}",
+  "Version {0} · zuletzt bearbeitet {1} · letzter Bearbeiter {2}",
+  "النسخة {0} · آخر تحديث {1} · آخر محرر {2}"
+ ],
+ "版履歴": [
+  "Revision history",
+  "版本历史",
+  "판 역사",
+  "Historial de revisiones",
+  "Historique des versions",
+  "Versionsgeschichte",
+  "تاريخ النسخ"
+ ],
+ "特別:モジュール一覧": [
+  "Special:List of modules",
+  "特殊:模块列表",
+  "특수:모듈 목록",
+  "Especial:Lista de módulos",
+  "Spécial:Liste des modules",
+  "Spezial:Modulliste",
+  "خاص:قائمة الوحدات"
+ ],
+ "特別:概念一覧": [
+  "Special:List of concepts",
+  "特殊:概念列表",
+  "특수:개념 목록",
+  "Especial:Lista de conceptos",
+  "Spécial:Liste des concepts",
+  "Spezial:Konzeptliste",
+  "خاص:قائمة المفاهيم"
+ ],
+ "秒": [
+  "″",
+  "″",
+  "″",
+  "″",
+  "″",
+  "″",
+  "″"
+ ],
+ "第{0}版": [
+  "{0} edition",
+  "第 {0} 版",
+  "제{0}판",
+  "{0}.ª edición",
+  "{0}e édition",
+  "{0}. Auflage",
+  "الطبعة {0}"
+ ],
+ "緯度 {0}、経度 {1}": [
+  "Latitude {0}, longitude {1}",
+  "纬度 {0}，经度 {1}",
+  "위도 {0}, 경도 {1}",
+  "Latitud {0}, longitud {1}",
+  "Latitude {0}, longitude {1}",
+  "Breite {0}, Länge {1}",
+  "خط العرض {0}، خط الطول {1}"
+ ],
+ "緯度 {0}、経度 {1} の地図を開く": [
+  "Open map at latitude {0}, longitude {1}",
+  "打开纬度 {0}、经度 {1} 的地图",
+  "위도 {0}, 경도 {1}의 지도를 열기",
+  "Abrir mapa en latitud {0}, longitud {1}",
+  "Ouvrir la carte à la latitude {0}, longitude {1}",
+  "Karte bei Breite {0}, Länge {1} öffnen",
+  "فتح خريطة عند خط العرض {0} وخط الطول {1}"
+ ],
+ "緯度、経度、display=inline/title、format=dec、name=": [
+  "Latitude, longitude, display=inline/title, format=dec, name=",
+  "纬度、经度、display=inline/title、format=dec、name=",
+  "위도, 경도, display=inline/title, format=dec, name=",
+  "Latitud, longitud, display=inline/title, format=dec, name=",
+  "Latitude, longitude, display=inline/title, format=dec, name=",
+  "Breite, Länge, display=inline/title, format=dec, name=",
+  "خط العرض، خط الطول، display=inline/title، format=dec، name="
+ ],
+ "著者、年、title、publisher、isbn等": [
+  "Author, year, title, publisher, isbn, etc.",
+  "作者、年份、title、publisher、isbn 等",
+  "저자, 연도, title, publisher, isbn 등",
+  "Autor, año, title, publisher, isbn, etc.",
+  "Auteur, année, title, publisher, isbn, etc.",
+  "Autor, Jahr, title, publisher, isbn usw.",
+  "المؤلف، السنة، title، publisher، isbn إلخ"
+ ],
+ "著者・年形式の参考文献（sfn/harvのリンク先）。": [
+  "Author–year bibliography entry (target of sfn/harv links).",
+  "作者-年份形式的参考文献（sfn/harv 的链接目标）。",
+  "저자·연도 형식의 참고문헌(sfn/harv 링크 대상).",
+  "Referencia autor-año (destino de enlaces sfn/harv).",
+  "Référence auteur-année (cible des liens sfn/harv).",
+  "Autor-Jahr-Literaturangabe (Ziel von sfn/harv-Links).",
+  "مرجع بصيغة المؤلف-السنة (هدف روابط sfn/harv)."
+ ],
+ "西経": [
+  "W",
+  "西经",
+  "서경",
+  "O",
+  "O",
+  "W",
+  "غربًا"
+ ],
+ "見出しはありません。": [
+  "No headings.",
+  "没有标题。",
+  "제목이 없습니다.",
+  "Sin encabezados.",
+  "Aucun titre.",
+  "Keine Überschriften.",
+  "لا توجد عناوين."
+ ],
+ "言語コードの値を確認してください: |language={0}": [
+  "Check language code value: |language={0}",
+  "请检查语言代码值: |language={0}",
+  "언어 코드 값을 확인하세요: |language={0}",
+  "Compruebe el código de idioma: |language={0}",
+  "Vérifiez le code de langue : |language={0}",
+  "Sprachcode prüfen: |language={0}",
+  "تحقق من رمز اللغة: |language={0}"
+ ],
+ "言語間リンクのない記事": [
+  "Articles without interlanguage links",
+  "没有语言间链接的条目",
+  "언어 간 링크가 없는 문서",
+  "Artículos sin enlaces interlingüísticos",
+  "Articles sans liens interlangues",
+  "Artikel ohne Interwikilinks",
+  "مقالات بلا روابط بين اللغات"
+ ],
+ "言語間リンクのない記事はありません。": [
+  "No articles without interlanguage links.",
+  "没有缺少语言间链接的条目。",
+  "언어 간 링크가 없는 문서가 없습니다.",
+  "No hay artículos sin enlaces interlingüísticos.",
+  "Aucun article sans lien interlangue.",
+  "Keine Artikel ohne Interwikilinks.",
+  "لا توجد مقالات بلا روابط بين اللغات."
+ ],
+ "記事の操作": [
+  "Article actions",
+  "条目操作",
+  "문서 조작",
+  "Acciones del artículo",
+  "Actions de l’article",
+  "Artikelaktionen",
+  "إجراءات المقالة"
+ ],
+ "記事本文・出典・議論の取得": [
+  "Fetch article body, sources and discussion",
+  "获取条目正文、出处和讨论",
+  "문서 본문·출처·토론 가져오기",
+  "Obtener cuerpo, fuentes y discusión",
+  "Récupérer texte, sources et discussion",
+  "Artikeltext, Quellen und Diskussion abrufen",
+  "جلب نص المقالة والمصادر والنقاش"
+ ],
+ "該当する概念はありません。": [
+  "No matching concepts.",
+  "没有符合的概念。",
+  "해당하는 개념이 없습니다.",
+  "No hay conceptos coincidentes.",
+  "Aucun concept correspondant.",
+  "Keine übereinstimmenden Konzepte.",
+  "لا توجد مفاهيم مطابقة."
+ ],
+ "議論は": [
+  "Discussion: ",
+  "讨论：",
+  "토론은 ",
+  "Discusión: ",
+  "Discussion : ",
+  "Diskussion: ",
+  "النقاش: "
+ ],
+ "長さ演算子を{0}値に使おうとしました": [
+  "attempt to get length of a {0} value",
+  "尝试获取 {0} 值的长度",
+  "길이 연산자를 {0} 값에 사용하려 했습니다",
+  "intento de obtener la longitud de un valor {0}",
+  "tentative de longueur d’une valeur {0}",
+  "Versuch, die Länge eines {0}-Werts zu ermitteln",
+  "محاولة الحصول على طول قيمة {0}"
+ ],
+ "閉じる": [
+  "Close",
+  "关闭",
+  "닫기",
+  "Cerrar",
+  "Fermer",
+  "Schließen",
+  "إغلاق"
+ ],
+ "関数": [
+  "Function",
+  "函数",
+  "함수",
+  "Función",
+  "Fonction",
+  "Funktion",
+  "دالة"
+ ],
+ "関数「{0}」がモジュールにありません": [
+  "Function “{0}” is not in the module",
+  "模块中没有函数“{0}”",
+  "함수 “{0}”이(가) 모듈에 없습니다",
+  "La función «{0}» no está en el módulo",
+  "La fonction « {0} » n’est pas dans le module",
+  "Funktion „{0}“ ist nicht im Modul",
+  "الدالة «{0}» غير موجودة في الوحدة"
+ ],
+ "関数でない値": [
+  "a non-function value",
+  "非函数值",
+  "함수가 아닌 값",
+  "un valor que no es función",
+  "une valeur non-fonction",
+  "ein Nicht-Funktionswert",
+  "قيمة ليست دالة"
+ ],
+ "関数名": [
+  "function name",
+  "函数名",
+  "함수명",
+  "nombre de función",
+  "nom de fonction",
+  "Funktionsname",
+  "اسم الدالة"
+ ],
+ "（": [
+  " (",
+  "（",
+  "(",
+  " (",
+  " (",
+  " (",
+  " ("
+ ],
+ "（候補{0}件）": [
+  " ({0} candidates)",
+  "（{0} 个候选）",
+  "(후보 {0}건)",
+  " ({0} candidatos)",
+  " ({0} candidats)",
+  " ({0} Kandidaten)",
+  " ({0} مرشح)"
  ]
 };

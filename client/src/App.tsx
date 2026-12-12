@@ -33,7 +33,7 @@ type Home = ApiResponse<typeof api, "getHome">;
 type Summary = Home["articles"][number];
 type ArticleData = ApiResponse<typeof api, "getArticle">;
 type WikiFile = Home["files"][number];
-type SpecialName = "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree";
+type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree";
 type ArticleTab = "body" | "talk" | "history" | "source";
 
 /* ---------- namespaces (特別:全ページ / 検索フィルタ共通) ---------- */
@@ -49,6 +49,7 @@ const NAMESPACES = [
   { key: "file", label: "ファイル", prefix: "ファイル:" },
   { key: "user", label: "利用者", prefix: "利用者:" },
   { key: "portal", label: "ポータル", prefix: "ポータル:" },
+  { key: "module", label: "モジュール", prefix: "モジュール:" },
   { key: "special", label: "特別", prefix: "特別:" },
 ] as const;
 type NamespaceKey = (typeof NAMESPACES)[number]["key"];
@@ -81,6 +82,7 @@ function parseNamespaceParam(value: string | null | undefined): NamespaceKey {
   if (v === "記事" || v === "標準" || v === "main" || v === "(標準)") return "main";
   if (v === "Museペディア" || v === "プロジェクト" || v === "project") return "project";
   if (v === "テンプレート") return "template";
+  if (v === "Module" || v === "module") return "module";
   const hit = NAMESPACES.find((n) => n.key === v || n.label === v);
   return hit ? hit.key : "all";
 }
@@ -96,6 +98,8 @@ const NAMESPACE_PREFIXES: { prefix: string; key: NamespaceKey }[] = [
   { prefix: "ファイル:", key: "file" },
   { prefix: "利用者:", key: "user" },
   { prefix: "ポータル:", key: "portal" },
+  { prefix: "モジュール:", key: "module" },
+  { prefix: "Module:", key: "module" },
   { prefix: "特別:", key: "special" },
 ];
 
@@ -137,6 +141,7 @@ type View =
   | { type: "portals" }
   | { type: "portal"; name: string }
   | { type: "template"; name: string }
+  | { type: "module"; name: string }
   | { type: "templates" }
   | { type: "project"; name: string }
   | { type: "helpPage"; name: string }
@@ -510,6 +515,10 @@ function slugOf(title: string): string {
 /* ---------- Wikipedia-style URL routing (/wiki/<title>) ---------- */
 
 const SPECIAL_URL_NAMES: Record<SpecialName, string> = {
+  concepts: "概念一覧",
+  modules: "モジュール一覧",
+  coordinates: "座標付き記事",
+  withoutinterwiki: "言語間リンクのない記事",
   statistics: "統計",
   wanted: "必要なページ",
   short: "短い記事",
@@ -518,7 +527,7 @@ const SPECIAL_URL_NAMES: Record<SpecialName, string> = {
   index: "索引",
   newpages: "新しい記事",
   redirects: "リダイレクト一覧",
-  disambiguations: "曖昧さ回避一覧",
+  disambiguations: "曖昧さ回避ページ一覧",
   oldpages: "古い記事",
   deadend: "行き止まりページ",
   mostlinked: "被リンクの多い記事",
@@ -589,6 +598,7 @@ function viewToPath(v: View): string {
     case "portals": return wikiPath("特別:ポータル");
     case "portal": return wikiPath(`ポータル:${v.name}`);
     case "template": return wikiPath(`Template:${v.name}`);
+    case "module": return wikiPath(`モジュール:${v.name}`);
     case "templates": return wikiPath("特別:テンプレート一覧");
     case "project": return wikiPath(`Musepedia:${v.name}`);
     case "helpPage": return wikiPath(`ヘルプ:${v.name}`);
@@ -625,6 +635,7 @@ function pathToView(pathname: string, search: string): View {
     if (prefix === "ポータル") return { type: "portal", name };
     if (prefix === "ヘルプ") return name === "目次" ? { type: "help" } : { type: "helpPage", name };
     if (prefix === "Template" || prefix === "テンプレート") return { type: "template", name };
+    if (prefix === "モジュール" || prefix === "Module") return { type: "module", name };
     if ((prefix === "Musepedia" || prefix === "Museペディア") && name !== "サンドボックス") return { type: "project", name };
     if ((prefix === "Musepedia" || prefix === "Museペディア") && name === "サンドボックス") return { type: "sandbox" };
     if (prefix === "特別") {
@@ -647,6 +658,9 @@ function pathToView(pathname: string, search: string): View {
       if (name === "データの書き出し") return { type: "special" };
       if (name === "テンプレート一覧") return { type: "templates" };
       if (name === "特別ページ一覧") return { type: "special" };
+      if (name === "モジュール一覧") return { type: "specialPage", name: "modules" };
+      if (name === "曖昧さ回避一覧") return { type: "specialPage", name: "disambiguations" };
+      if (name === "座標付き記事一覧") return { type: "specialPage", name: "coordinates" };
       const sp = (Object.entries(SPECIAL_URL_NAMES) as [SpecialName, string][])
         .sort((a, b) => b[1].length - a[1].length)
         .find(([, t]) => name === t || name.startsWith(`${t}/`));
@@ -684,6 +698,7 @@ function viewTitle(v: View): string {
     case "sandbox": return `${tr(UI_LANG, "Musepedia:サンドボックス")} - Musepedia`;
     case "portals": return `${tr(UI_LANG, "特別:ポータル")} - Musepedia`;
     case "template": return `Template:${v.name} - Musepedia`;
+    case "module": return `モジュール:${v.name} - Musepedia`;
     case "templates": return `${tr(UI_LANG, "特別:テンプレート一覧")} - Musepedia`;
     case "project": return `Musepedia:${v.name} - Musepedia`;
   }
@@ -729,6 +744,7 @@ function titleExists(title: string, existing: Set<string>): boolean {
     if (ns === "ヘルプ" && (HELP_PAGES[name] || name === "目次")) return true;
     if ((ns === "Template" || ns === "テンプレート") && templateDocs().some((d) => d.name === name)) return true;
     if (ns === "特別" && (FIXED_SPECIAL_VIEWS[name] || Object.values(SPECIAL_URL_NAMES).includes(name))) return true;
+    if (ns === "モジュール" || ns === "Module") return existing.has(title) || existing.has(`モジュール:${name}`) || existing.has(slugOf(title)) || existing.has(slugOf(`モジュール:${name}`));
     if (ns === "カテゴリ" || ns === "ファイル" || ns === "利用者" || ns === "ポータル") {
       return existing.has(title) || existing.has(slugOf(title));
     }
@@ -784,6 +800,8 @@ function WLink({
         }
         else if (title.startsWith("Template:") || title.startsWith("テンプレート:"))
           nav.go({ type: "template", name: title.slice(title.indexOf(":") + 1) });
+        else if (title.startsWith("モジュール:") || title.startsWith("Module:"))
+          nav.go({ type: "module", name: title.slice(title.indexOf(":") + 1) });
         else if (title === "特別:全ページ") nav.go({ type: "allpages" });
         else if (title.startsWith("特別:")) nav.go(pathToView(wikiPath(title), ""));
         else if (exists) nav.openArticle(slug);
@@ -1206,13 +1224,17 @@ function renderInline(text: string, nav: Nav, keyPrefix: string, ctx?: TemplateC
     buf = buf.replace(/<!--[\s\S]*?-->/g, "")
       .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
       .replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-    const pattern = /(\\[\\`*_{}\[\]()#+\-.!|~>]|<nowiki>[\s\S]*?<\/nowiki>|<ref(?:\s+[^>]*)?\/>|<ref(?:\s+[^>]*)?>[\s\S]*?<\/ref>|<references(?:\s+[^>]*)?\/>|<references(?:\s+[^>]*)?>[\s\S]*?<\/references>|<math(?:\s[^>]*)?>[\s\S]*?<\/math>|<br\s*\/?>|<(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>(?:[^<]*)<\/(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>|<ruby>[^<]*<rt>[^<]*<\/rt><\/ruby>|!\[[^\]]*\]\([^)]+\)|\[\^[^\]]+\]|~~[^~]+~~|\*\*[^*]+\*\*|__[^_]+__|'''''[^']+'''''|'''[^']+'''|''[^']+''|\*[^*\s][^*]*\*|(?<![\w])_[^_\s][^_]*_(?![\w])|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[https?:\/\/[^\s\]]+(?:\s+[^\]]+)?\]|<https?:\/\/[^>\s]+>|https?:\/\/[^\s<）)]+|ISBN\s*[\d-]{10,17}|DOI\s*10\.\S+|`[^`]+`|~~~~?~?)/g;
+    const pattern = /(\\[\\`*_{}\[\]()#+\-.!|~>]|<mapframe(?:\s[^>]*)?>[\s\S]*?<\/mapframe>|<mapframe(?:\s[^>]*)?\/>|<nowiki>[\s\S]*?<\/nowiki>|<ref(?:\s+[^>]*)?\/>|<ref(?:\s+[^>]*)?>[\s\S]*?<\/ref>|<references(?:\s+[^>]*)?\/>|<references(?:\s+[^>]*)?>[\s\S]*?<\/references>|<math(?:\s[^>]*)?>[\s\S]*?<\/math>|<br\s*\/?>|<(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>(?:[^<]*)<\/(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>|<ruby>[^<]*<rt>[^<]*<\/rt><\/ruby>|!\[[^\]]*\]\([^)]+\)|\[\^[^\]]+\]|~~[^~]+~~|\*\*[^*]+\*\*|__[^_]+__|'''''[^']+'''''|'''[^']+'''|''[^']+''|\*[^*\s][^*]*\*|(?<![\w])_[^_\s][^_]*_(?![\w])|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[https?:\/\/[^\s\]]+(?:\s+[^\]]+)?\]|<https?:\/\/[^>\s]+>|https?:\/\/[^\s<）)]+|ISBN\s*[\d-]{10,17}|DOI\s*10\.\S+|`[^`]+`|~~~~?~?)/g;
     for (const part of buf.split(pattern).filter((x) => x !== "")) {
       const key = `${keyPrefix}-${k++}`;
       const refMatch = /^<ref([^>]*)>([\s\S]*?)<\/ref>$/.exec(part);
       const refSelf = /^<ref([^>]*)\/>$/.exec(part);
       const refAttr = (attrs: string | undefined, key2: string) => new RegExp(`${key2}="([^"]*)"`).exec(attrs ?? "")?.[1];
-      if (part.startsWith("<nowiki>")) out.push(<span key={key}>{part.slice(8, -9)}</span>);
+      if (part.startsWith("<mapframe")) {
+        const mm = /^<mapframe([^>]*)>([\s\S]*?)<\/mapframe>$/.exec(part) ?? /^<mapframe([^>]*)\/>$/.exec(part);
+        out.push(<MapFrame key={key} attrsRaw={mm?.[1] ?? ""} inner={mm?.[2] ?? ""} nav={nav} />);
+      }
+      else if (part.startsWith("<nowiki>")) out.push(<span key={key}>{part.slice(8, -9)}</span>);
       else if (refMatch || refSelf) {
         const tctx: TemplateCtx = ctx ?? { nav, files: [], cites: [], lang: nav.lang };
         const refName = refAttr(refMatch?.[1] ?? refSelf?.[1], "name");
@@ -2080,8 +2102,8 @@ function splitTemplate(inner: string): string[] {
   return parts;
 }
 
-type CiteEntry = { n: number; text: string; url?: string; refName?: string; group?: string; uses?: number; anchorId?: string };
-type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; depth?: number; stack?: string[] };
+type CiteEntry = { n: number; text: string; url?: string; refName?: string; group?: string; uses?: number; anchorId?: string; errors?: string[]; linkAnchor?: string };
+type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; depth?: number; stack?: string[] };
 
 /** getHome.templates（Template:名前 の記事本文）から展開用マップを作る。 */
 function templateMapOf(home: Home | undefined): Record<string, string> {
@@ -2599,6 +2621,7 @@ const TEMPLATE_ALIASES: Record<string, string> = {
   "official website": "official website", 公式サイト: "official website",
   isbn: "ISBN", doi: "doi", efn: "efn", refn: "efn", notelist: "notelist",
   sfn: "sfn", harv: "harv", harvnb: "harvnb", harvs: "harv", harvid: "harvid", rp: "rp", nihongo: "nihongo",
+  "harvard citation": "harvard citation", "harvard citation no brackets": "harvard citation", harvard: "harvard citation",
   ipa: "IPA", audio: "Audio", listen: "Audio", flagicon: "flagicon", flag: "flagicon",
   "hidden begin": "hidden begin", "collapsible list": "Collapsible list",
   "multiple image": "multiple image", math: "math", 数式: "math", chem: "chem",
@@ -2675,24 +2698,164 @@ function Hatnote({ children }: { children: ReactNode }) {
   return <p className="my-1.5 ps-6 text-[0.92em] italic text-[var(--dim)]">{children}</p>;
 }
 
-function citeText(_kind: string, args: TemplateArgs): { text: string; url?: string } {
+/* ---------- CS1引用（cite web/book/journal/news 細部＋エラー表示） ---------- */
+
+const CS1_KNOWN_PARAMS = new Set([
+  "author", "author1", "author2", "author3", "author4", "author5", "authors", "last", "first", "last1", "first1",
+  "last2", "first2", "last3", "first3", "last4", "first4", "last5", "first5", "editor", "editor1", "editor2",
+  "editor-last", "editor-first", "translator", "contributor", "title", "trans-title", "chapter", "trans-chapter",
+  "journal", "work", "website", "newspaper", "magazine", "publisher", "location", "place", "edition", "volume",
+  "issue", "number", "pages", "page", "at", "series", "isbn", "issn", "doi", "pmid", "pmc", "arxiv", "bibcode",
+  "url", "archive-url", "archive-date", "access-date", "accessdate", "date", "year", "month", "language",
+  "quote", "via", "agency", "format", "type", "id", "ref", "name", "url-status", "dead-url", "df", "mode",
+  "display-authors", "author-link", "authorlink", "editor-link", "title-link", "chapter-url", "conference",
+  "book-title", "encyclopedia", "institution", "degree", "oclc", "lccn", "jstor", "hdl", "s2cid", "ssrn",
+  "著者", "タイトル", "題名", "出版社", "誌名", "日付", "年", "閲覧日", "ページ", "巻", "号", "版", "場所", "編集者", "訳者",
+]);
+
+/** CS1日付の妥当性（YYYY / YYYY-MM-DD / YYYY年M月D日 / Month D, YYYY 等）。 */
+function cs1DateValid(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return true;
+  const ja = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(s) ?? /^(\d{4})年(\d{1,2})月$/.exec(s) ?? /^(\d{4})年$/.exec(s);
+  if (ja) {
+    const y = Number(ja[1]), m = Number(ja[2] ?? 1), d = Number(ja[3] ?? 1);
+    return m >= 1 && m <= 12 && d >= 1 && d <= new Date(y, m, 0).getDate();
+  }
+  const iso = /^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$/.exec(s);
+  if (iso) {
+    const y = Number(iso[1]), m = Number(iso[2] ?? 1), d = Number(iso[3] ?? 1);
+    return m >= 1 && m <= 12 && d >= 1 && d <= new Date(y, m, 0).getDate();
+  }
+  const months: Record<string, number> = {
+    january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8,
+    september: 9, october: 10, november: 11, december: 12,
+    jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
+  };
+  const en = /^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/.exec(s) ?? /^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/.exec(s);
+  if (en) {
+    const mName = (Number.isNaN(Number(en[1])) ? en[1] : en[2])?.toLowerCase() ?? "";
+    const d = Number(Number.isNaN(Number(en[1])) ? en[2] : en[1]);
+    const y = Number(en[3]);
+    const m = months[mName];
+    return m !== undefined && d >= 1 && d <= new Date(y, m, 0).getDate();
+  }
+  // 年だけ含む自由記述（例: 2026年春）は本家では警告対象。数字が無ければ不正。
+  return false;
+}
+
+function isbnValid(raw: string): boolean {
+  const s = raw.replace(/[-\s]/g, "").toUpperCase();
+  if (/^\d{9}[\dX]$/.test(s)) {
+    let sum = 0;
+    for (let i = 0; i < 10; i++) sum += (10 - i) * (s[i] === "X" ? 10 : Number(s[i]));
+    return sum % 11 === 0;
+  }
+  if (/^\d{13}$/.test(s)) {
+    let sum = 0;
+    for (let i = 0; i < 13; i++) sum += Number(s[i]) * (i % 2 === 0 ? 1 : 3);
+    return sum % 10 === 0;
+  }
+  return false;
+}
+
+/** author / last+first / author1..5 を著者リストに。 */
+function cs1People(a: Record<string, string>, base: string): string[] {
+  const out: string[] = [];
+  const one = (last?: string, first?: string, full?: string) => {
+    const v = full ?? [last, first].filter(Boolean).join(" ");
+    if (v) out.push(v);
+  };
+  if (base === "author") one(a.last, a.first, a.author ?? a.著者);
+  else if (base === "editor") one(a["editor-last"], a["editor-first"], a.editor ?? a.編集者);
+  for (let i = 1; i <= 5; i++) {
+    one(a[`${base === "author" ? "last" : `${base}-last`}${i}`], a[`${base === "author" ? "first" : `${base}-first`}${i}`], a[`${base}${i}`]);
+  }
+  if (base === "author" && a.authors) out.push(...a.authors.split(/[、,;]/).map((x) => x.trim()).filter(Boolean));
+  return [...new Set(out)];
+}
+
+function citeText(kind: string, args: TemplateArgs): { text: string; url?: string; errors: string[]; authors: string[]; year?: string } {
   const a = args.named;
-  const author = a.author ?? a.著者 ?? a.last ?? "";
-  const title = a.title ?? a.タイトル ?? args.positional[0] ?? "";
+  const errors: string[] = [];
+  const authors = cs1People(a, "author");
+  const editors = cs1People(a, "editor");
+  const title = a.title ?? a.タイトル ?? a.題名 ?? args.positional[0] ?? "";
   const url = a.url ?? a.URL;
-  const site = a.website ?? a.publisher ?? a.出版社 ?? a.journal ?? a.誌名 ?? a.work ?? "";
+  const work = a.journal ?? a.誌名 ?? a.work ?? a.website ?? a.newspaper ?? a.magazine ?? a.encyclopedia ?? a["book-title"] ?? "";
+  const publisher = a.publisher ?? a.出版社 ?? a.institution ?? "";
+  const location = a.location ?? a.place ?? a.場所 ?? "";
   const date = a.date ?? a.日付 ?? a.year ?? a.年 ?? "";
-  const access = a.accessdate ?? a.閲覧日 ?? "";
-  const extra = [a.edition, a.volume ? tr(UI_LANG, "{0}巻", a.volume) : "", a.issue ? tr(UI_LANG, "{0}号", a.issue) : "",
-    a.pages ?? a.page ?? a.ページ, a.chapter, a.location, a.editor ? tr(UI_LANG, "{0}編", a.editor) : ""].filter(Boolean);
-  const parts = [author, title ? `「${title}」` : "", site, date, ...extra].filter(Boolean);
-  let text = parts.join("、") || "出典";
+  const access = a["access-date"] ?? a.accessdate ?? a.閲覧日 ?? "";
+  const archiveUrl = a["archive-url"] ?? "";
+  const archiveDate = a["archive-date"] ?? "";
+  const year = date.match(/\d{4}/)?.[0];
+
+  if (!title) errors.push(tr(UI_LANG, "|title= が必要です"));
+  for (const [param, value] of [["date", a.date], ["access-date", access || undefined], ["archive-date", archiveDate || undefined]] as const) {
+    if (value && !cs1DateValid(value)) errors.push(tr(UI_LANG, "日付の値を確認してください: |{0}={1}", param, value));
+  }
+  if (access && !url) errors.push(tr(UI_LANG, "|access-date= には |url= が必要です"));
+  if (archiveUrl && !archiveDate) errors.push(tr(UI_LANG, "|archive-url= には |archive-date= が必要です"));
+  if (archiveDate && !archiveUrl) errors.push(tr(UI_LANG, "|archive-date= には |archive-url= が必要です"));
+  if (a.isbn && !isbnValid(a.isbn)) errors.push(tr(UI_LANG, "ISBNの値を確認してください: |isbn={0}", a.isbn));
+  if (a.doi && !/^10\.\d{4,9}\/\S+$/.test(a.doi.trim())) errors.push(tr(UI_LANG, "DOIの値を確認してください: |doi={0}", a.doi));
+  if (a.pmid && !/^\d+$/.test(a.pmid.trim())) errors.push(tr(UI_LANG, "PMIDの値を確認してください: |pmid={0}", a.pmid));
+  if (url && !/^https?:\/\//i.test(url)) errors.push(tr(UI_LANG, "URLの値を確認してください: |url={0}", url));
+  if (a.language && !/^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?$/.test(a.language.trim())) {
+    errors.push(tr(UI_LANG, "言語コードの値を確認してください: |language={0}", a.language));
+  }
+  for (const k of Object.keys(a)) {
+    if (!CS1_KNOWN_PARAMS.has(k) && k !== "URL") errors.push(tr(UI_LANG, "不明な引数 |{0}= は無視されます", k));
+  }
+
+  const ja = UI_LANG === "ja";
+  const joinPeople = (list: string[]) =>
+    list.length > 3 && a["display-authors"] !== "all"
+      ? `${list.slice(0, 3).join(ja ? "、" : ", ")}${ja ? tr(UI_LANG, "ほか") : " et al."}`
+      : list.join(ja ? "、" : ", ");
+  const parts: string[] = [];
+  if (authors.length > 0) parts.push(joinPeople(authors) + (date ? ` (${date})` : ""));
+  else if (date) parts.push(`(${date})`);
+  if (a.chapter) parts.push(`「${a.chapter}」${a["trans-chapter"] ? `〔${a["trans-chapter"]}〕` : ""}`);
+  if (title) {
+    const quoted = kind === "cite book" && !a.chapter ? `『${title}』` : `「${title}」`;
+    parts.push(quoted + (a["trans-title"] ? `〔${a["trans-title"]}〕` : ""));
+  }
+  if (editors.length > 0) parts.push(ja ? tr(UI_LANG, "{0}編", joinPeople(editors)) : `${joinPeople(editors)} (ed.)`);
+  if (a.translator ?? a.訳者) parts.push(ja ? tr(UI_LANG, "{0}訳", a.translator ?? a.訳者 ?? "") : `trans. ${a.translator}`);
+  if (work && work !== title) parts.push(kind === "cite journal" || kind === "cite book" ? `『${work}』` : work);
+  if (a.series) parts.push(a.series);
+  const volIssue = [
+    a.volume ?? a.巻 ? tr(UI_LANG, "{0}巻", a.volume ?? a.巻 ?? "") : "",
+    a.issue ?? a.number ?? a.号 ? tr(UI_LANG, "{0}号", a.issue ?? a.number ?? a.号 ?? "") : "",
+  ].filter(Boolean).join(" ");
+  if (volIssue) parts.push(volIssue);
+  if (a.edition ?? a.版) parts.push(tr(UI_LANG, "第{0}版", a.edition ?? a.版 ?? ""));
+  if (location && publisher) parts.push(`${location}: ${publisher}`);
+  else if (publisher) parts.push(publisher);
+  else if (location) parts.push(location);
+  const pages = a.pages ?? a.page ?? a.at ?? a.ページ;
+  if (pages) parts.push(/^\d/.test(pages) ? `p. ${pages}` : pages);
+  if (a.agency) parts.push(a.agency);
+  if (a.type) parts.push(a.type);
+  if (a.format) parts.push(`(${a.format})`);
+  if (a.language) parts.push(`（${langNameJa(a.language.trim().toLowerCase())}）`);
+  let text = parts.filter(Boolean).join(ja ? "、" : ". ") || tr(UI_LANG, "出典");
   if (a.isbn) text += `、ISBN ${a.isbn}`;
+  if (a.issn) text += `、ISSN ${a.issn}`;
   if (a.doi) text += `、DOI ${a.doi}`;
   if (a.pmid) text += `、PMID ${a.pmid}`;
-  if (a.quote) text += `「${a.quote}」`;
+  if (a.pmc) text += `、PMC ${a.pmc}`;
+  if (a.arxiv) text += `、arXiv:${a.arxiv}`;
+  if (a.bibcode) text += `、Bibcode: ${a.bibcode}`;
+  if (a.oclc) text += `、OCLC ${a.oclc}`;
+  if (a.id) text += `、${a.id}`;
+  if (archiveUrl) text += ja ? `（${archiveDate}${tr(UI_LANG, "にアーカイブ")}: ${archiveUrl}）` : ` (archived ${archiveDate}: ${archiveUrl})`;
   if (access) text += tr(UI_LANG, "（{0}閲覧）", access);
-  return { text, url: url && /^https?:\/\//i.test(url) ? url : undefined };
+  if (a.via) text += ja ? `（${a.via}経由）` : ` (via ${a.via})`;
+  if (a.quote) text += `「${a.quote}」`;
+  return { text, url: url && /^https?:\/\//i.test(url) ? url : undefined, errors, authors, year };
 }
 
 
@@ -2719,30 +2882,18 @@ function FigureShell({ title, caption, children }: { title?: string; caption?: s
 
 function LocationMapSvg({ args }: { args: TemplateArgs }) {
   const a = args.named;
-  const lat = Number(a.lat ?? a.緯度 ?? args.positional[0]) || 0;
-  const lon = Number(a.lon ?? a.lng ?? a.経度 ?? args.positional[1]) || 0;
+  const lat = Number(a.lat ?? a.緯度 ?? args.positional[1] ?? args.positional[0]) || 0;
+  const lon = Number(a.lon ?? a.lng ?? a.経度 ?? args.positional[2] ?? args.positional[1]) || 0;
   const span = Number(a.span ?? a.範囲 ?? 1) || 1;
-  const label = a.label ?? a.ラベル ?? args.positional[2] ?? "";
-  const w = 320, h = 220;
-  const grid: ReactNode[] = [];
-  for (let i = 1; i < 6; i++) {
-    grid.push(<line key={`v${i}`} x1={(w / 6) * i} y1={0} x2={(w / 6) * i} y2={h} stroke="#c8ccd1" strokeWidth={0.7} />);
-    grid.push(<line key={`h${i}`} x1={0} y1={(h / 6) * i} x2={w} y2={(h / 6) * i} stroke="#c8ccd1" strokeWidth={0.7} />);
-  }
+  const label = a.label ?? a.ラベル ?? a.mark ?? "";
+  const width = Math.min(600, Math.max(200, Number(a.width ?? a.幅 ?? 320) || 320));
+  const float = (a.float ?? "").toLowerCase();
   return (
-    <FigureShell title={a.title ?? a.題名} caption={a.caption ?? tr(UI_LANG, "緯度 {0}、経度 {1}（表示範囲 ±{2}°）", lat, lon, span)}>
-      <svg viewBox={`0 0 ${w} ${h}`} className="max-w-full" role="img" aria-label={`位置図 ${label}`}>
-        <rect x={0} y={0} width={w} height={h} fill="#eaf3e6" />
-        {grid}
-        <text x={6} y={14} fontSize={10} fill="#54595d">{(lat + span).toFixed(3)}°</text>
-        <text x={6} y={h - 6} fontSize={10} fill="#54595d">{(lat - span).toFixed(3)}°</text>
-        <text x={w - 6} y={h - 6} fontSize={10} fill="#54595d" textAnchor="end">{(lon + span).toFixed(3)}°</text>
-        <text x={w - 14} y={18} fontSize={12} fill="#202122">N↑</text>
-        <circle cx={w / 2} cy={h / 2} r={6} fill="#d33" stroke="#fff" strokeWidth={2} />
-        <path d={`M ${w / 2} ${h / 2 + 16} L ${w / 2 - 6} ${h / 2 + 4} L ${w / 2 + 6} ${h / 2 + 4} Z`} fill="#d33" />
-        {label && <text x={w / 2 + 10} y={h / 2 - 8} fontSize={13} fontWeight="bold" fill="#202122">{label}</text>}
-      </svg>
-    </FigureShell>
+    <div className={float === "left" ? "md:float-start md:me-4" : float === "none" || float === "center" ? "" : "md:float-end md:ms-4"}>
+      <FigureShell title={a.title ?? a.題名} caption={a.caption ?? tr(UI_LANG, "緯度 {0}、経度 {1}（表示範囲 ±{2}°）", lat, lon, span)}>
+        <SvgMap lat={lat} lon={lon} span={span} label={label} width={width} height={Math.round(width * 0.6875)} />
+      </FigureShell>
+    </div>
   );
 }
 
@@ -2902,6 +3053,1163 @@ function FamilyTreeSvg({ args }: { args: TemplateArgs }) {
   );
 }
 
+/* ---------- 座標・地図（{{coord}} / <mapframe> / {{Location map}} 共通） ---------- */
+
+type Coord = { lat: number; lon: number; display: Set<string>; name?: string; format?: string; error?: string };
+
+/** {{coord}} 引数の解析。本家の decimal / DM / DMS / display= / type: / region: 形式に対応。 */
+function parseCoordArgs(args: TemplateArgs): Coord {
+  const display = new Set<string>();
+  let name: string | undefined;
+  let format: string | undefined;
+  const nums: (number | string)[] = [];
+  const pushTok = (raw: string) => {
+    const t = raw.trim();
+    if (!t) return;
+    const kv = /^([A-Za-z][\w-]*)\s*[:=]\s*(.+)$/.exec(t);
+    if (kv && ["display", "name", "format", "type", "region", "globe", "source", "dim", "scale"].includes((kv[1] ?? "").toLowerCase())) {
+      const k = (kv[1] ?? "").toLowerCase(); const v = (kv[2] ?? "").trim();
+      if (k === "display") v.split(",").forEach((x) => display.add(x.trim().toLowerCase()));
+      else if (k === "name") name = v;
+      else if (k === "format") format = v.toLowerCase();
+      return;
+    }
+    if (/^[NSEW]$/i.test(t)) { nums.push(t.toUpperCase()); return; }
+    const n = Number(t);
+    if (Number.isFinite(n)) nums.push(n);
+  };
+  for (const p of args.positional) pushTok(p);
+  for (const [k, v] of Object.entries(args.named)) {
+    const lk = k.toLowerCase();
+    if (lk === "display") v.split(",").forEach((x) => display.add(x.trim().toLowerCase()));
+    else if (lk === "name") name = v;
+    else if (lk === "format") format = v.toLowerCase();
+  }
+  const namedLat = args.named.lat ?? args.named.latitude ?? args.named.緯度;
+  const namedLon = args.named.lon ?? args.named.long ?? args.named.longitude ?? args.named.経度;
+  let lat = namedLat !== undefined ? Number(namedLat) : NaN;
+  let lon = namedLon !== undefined ? Number(namedLon) : NaN;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    const hemi = nums.filter((x): x is string => typeof x === "string");
+    const vals = nums.filter((x): x is number => typeof x === "number");
+    const dms = (parts: number[], h?: string) => {
+      const [d = 0, m = 0, s = 0] = parts;
+      const sign = h === "S" || h === "W" || d < 0 ? -1 : 1;
+      return sign * (Math.abs(d) + m / 60 + s / 3600);
+    };
+    if (hemi.length >= 2 && vals.length >= 2) {
+      const per = Math.floor(vals.length / 2);
+      lat = dms(vals.slice(0, per), hemi[0]);
+      lon = dms(vals.slice(per, per * 2), hemi[1]);
+    } else if (vals.length >= 2) {
+      lat = vals[0] ?? NaN; lon = vals[1] ?? NaN;
+    }
+  }
+  if (display.size === 0) display.add("inline");
+  const error = !Number.isFinite(lat) || !Number.isFinite(lon)
+    ? tr(UI_LANG, "座標の値を確認してください")
+    : Math.abs(lat) > 90 || Math.abs(lon) > 180
+      ? tr(UI_LANG, "座標が範囲外です（緯度 {0}、経度 {1}）", lat, lon)
+      : undefined;
+  return { lat, lon, display, name, format, error };
+}
+
+function coordDms(value: number, pos: string, neg: string, lang: string): string {
+  const hemi = value >= 0 ? pos : neg;
+  const abs = Math.abs(value);
+  const d = Math.floor(abs);
+  const mFloat = (abs - d) * 60;
+  const m = Math.floor(mFloat);
+  const s = Math.round((mFloat - m) * 60);
+  const [dd, mm, ss] = s === 60 ? [d, m + 1, 0] : [d, m, s];
+  if (lang === "ja") {
+    const hemiJa = hemi === "N" ? tr(UI_LANG, "北緯") : hemi === "S" ? tr(UI_LANG, "南緯") : hemi === "E" ? tr(UI_LANG, "東経") : tr(UI_LANG, "西経");
+    return `${hemiJa}${dd}${tr(UI_LANG, "度")}${mm}${tr(UI_LANG, "分")}${ss}${tr(UI_LANG, "秒")}`;
+  }
+  return `${dd}°${String(mm).padStart(2, "0")}′${String(ss).padStart(2, "0")}″${hemi}`;
+}
+
+/** 座標の表示文字列（既定DMS、format=decで十進）。 */
+function formatCoord(c: { lat: number; lon: number; format?: string }, lang: string): string {
+  if (c.format === "dec") {
+    return lang === "ja"
+      ? `${c.lat >= 0 ? tr(UI_LANG, "北緯") : tr(UI_LANG, "南緯")} ${Math.abs(c.lat).toFixed(5)}${tr(UI_LANG, "度")} ${c.lon >= 0 ? tr(UI_LANG, "東経") : tr(UI_LANG, "西経")} ${Math.abs(c.lon).toFixed(5)}${tr(UI_LANG, "度")}`
+      : `${Math.abs(c.lat).toFixed(5)}°${c.lat >= 0 ? "N" : "S"} ${Math.abs(c.lon).toFixed(5)}°${c.lon >= 0 ? "E" : "W"}`;
+  }
+  return `${coordDms(c.lat, "N", "S", lang)} ${coordDms(c.lon, "E", "W", lang)}`;
+}
+
+function osmUrl(lat: number, lon: number, zoom = 12): string {
+  return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=${zoom}/${lat}/${lon}`;
+}
+
+/** 本文中の {{coord|…|display=title}}（記事右上表示用）。 */
+function extractTitleCoord(body: string): Coord | null {
+  for (const m of body.matchAll(/\{\{\s*(?:coord|座標)\s*\|([^{}]*)\}\}/gi)) {
+    const c = parseCoordArgs(parseTemplateArgs(splitTemplate(m[1] ?? "")));
+    if (!c.error && c.display.has("title")) return c;
+  }
+  return null;
+}
+
+/** 本文中の全座標（特別:座標付き記事用）。coord / Location map / mapframe から拾う。 */
+function extractAllCoords(body: string): { lat: number; lon: number; label?: string }[] {
+  const out: { lat: number; lon: number; label?: string }[] = [];
+  for (const m of body.matchAll(/\{\{\s*(?:coord|座標)\s*\|([^{}]*)\}\}/gi)) {
+    const c = parseCoordArgs(parseTemplateArgs(splitTemplate(m[1] ?? "")));
+    if (!c.error) out.push({ lat: c.lat, lon: c.lon, label: c.name });
+  }
+  for (const m of body.matchAll(/\{\{\s*(?:Location map|位置図|地図)\s*\|([^{}]*)\}\}/gi)) {
+    const a = parseTemplateArgs(splitTemplate(m[1] ?? ""));
+    const lat = Number(a.named.lat ?? a.named.緯度 ?? a.positional[1]);
+    const lon = Number(a.named.lon ?? a.named.lng ?? a.named.経度 ?? a.positional[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) out.push({ lat, lon, label: a.named.label ?? a.named.ラベル });
+  }
+  for (const m of body.matchAll(/<mapframe([^>]*)>/gi)) {
+    const attrs = m[1] ?? "";
+    const lat = Number(/latitude\s*=\s*"?(-?[\d.]+)/i.exec(attrs)?.[1]);
+    const lon = Number(/longitude\s*=\s*"?(-?[\d.]+)/i.exec(attrs)?.[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) out.push({ lat, lon });
+  }
+  return out;
+}
+
+type MapMarker = { lat: number; lon: number; label?: string };
+
+/** 外部タイル無しの簡易地図（SVGグリッド＋ピン）。Location map / mapframe 共通。 */
+function SvgMap({ lat, lon, span, markers, width = 320, height = 220, label }: {
+  lat: number; lon: number; span: number; markers?: MapMarker[]; width?: number; height?: number; label?: string;
+}) {
+  const w = width, h = height;
+  const lonSpan = span / Math.max(0.2, Math.cos((lat * Math.PI) / 180));
+  const project = (mlat: number, mlon: number) => ({
+    x: w / 2 + ((mlon - lon) / (lonSpan * 2)) * w,
+    y: h / 2 - ((mlat - lat) / (span * 2)) * h,
+  });
+  const pins: MapMarker[] = markers && markers.length > 0 ? markers : [{ lat, lon, label }];
+  const grid: ReactNode[] = [];
+  for (let i = 1; i < 6; i++) {
+    grid.push(<line key={`v${i}`} x1={(w / 6) * i} y1={0} x2={(w / 6) * i} y2={h} stroke="#c8ccd1" strokeWidth={0.7} />);
+    grid.push(<line key={`h${i}`} x1={0} y1={(h / 6) * i} x2={w} y2={(h / 6) * i} stroke="#c8ccd1" strokeWidth={0.7} />);
+  }
+  const scaleKm = span * 2 * 111.32 * (w / 4 / w);
+  const scaleLabel = scaleKm >= 1 ? `${Math.round(scaleKm)} km` : `${Math.round(scaleKm * 1000)} m`;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="max-w-full" role="img"
+      aria-label={tr(UI_LANG, "地図（緯度 {0}、経度 {1}）", lat.toFixed(5), lon.toFixed(5))}>
+      <rect x={0} y={0} width={w} height={h} fill="#eaf3e6" />
+      {grid}
+      <text x={6} y={14} fontSize={10} fill="#54595d">{(lat + span).toFixed(3)}°</text>
+      <text x={6} y={h - 6} fontSize={10} fill="#54595d">{(lat - span).toFixed(3)}°</text>
+      <text x={w - 6} y={h - 6} fontSize={10} fill="#54595d" textAnchor="end">{(lon + lonSpan).toFixed(3)}°</text>
+      <text x={6} y={h - 18} fontSize={10} fill="#54595d">{(lon - lonSpan).toFixed(3)}°</text>
+      <text x={w - 16} y={18} fontSize={12} fill="#202122">N↑</text>
+      <g stroke="#202122" strokeWidth={2}>
+        <line x1={10} y1={h - 26} x2={10 + w / 4} y2={h - 26} />
+      </g>
+      <text x={10 + w / 8} y={h - 30} fontSize={10} fill="#202122" textAnchor="middle">{scaleLabel}</text>
+      {pins.map((pin, i) => {
+        const { x, y } = project(pin.lat, pin.lon);
+        if (x < -20 || x > w + 20 || y < -20 || y > h + 20) return null;
+        return (
+          <g key={i}>
+            <circle cx={x} cy={y} r={6} fill="#d33" stroke="#fff" strokeWidth={2} />
+            <path d={`M ${x} ${y + 16} L ${x - 6} ${y + 4} L ${x + 6} ${y + 4} Z`} fill="#d33" />
+            {pin.label && (
+              <text x={Math.min(x + 10, w - 4)} y={Math.max(y - 8, 12)} fontSize={13} fontWeight="bold" fill="#202122"
+                textAnchor={x > w * 0.72 ? "end" : "start"}>{pin.label}</text>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** <mapframe latitude= longitude= zoom= width= height= text=>GeoJSON</mapframe> */
+function MapFrame({ attrsRaw, inner, nav }: { attrsRaw: string; inner: string; nav: Nav }) {
+  const attr = (k: string) => new RegExp(`${k}\\s*=\\s*"([^"]*)"|${k}\\s*=\\s*([^\\s>]+)`, "i").exec(attrsRaw);
+  const get = (k: string) => { const m = attr(k); return m?.[1] ?? m?.[2]; };
+  const markers: MapMarker[] = [];
+  try {
+    const geo = JSON.parse(inner.trim()) as unknown;
+    const walk = (v: unknown) => {
+      if (Array.isArray(v)) { v.forEach(walk); return; }
+      if (v && typeof v === "object") {
+        const o = v as Record<string, unknown>;
+        const geom = o.geometry as Record<string, unknown> | undefined;
+        const coords = (geom?.coordinates ?? o.coordinates) as unknown;
+        if (Array.isArray(coords) && typeof coords[0] === "number" && typeof coords[1] === "number") {
+          const props = (o.properties ?? {}) as Record<string, unknown>;
+          markers.push({
+            lon: coords[0], lat: coords[1],
+            label: typeof props.title === "string" ? props.title : undefined,
+          });
+        }
+        Object.values(o).forEach(walk);
+      }
+    };
+    walk(geo);
+  } catch { /* GeoJSONでなければ属性の座標だけ使う */ }
+  const lat = Number(get("latitude") ?? markers[0]?.lat ?? 0);
+  const lon = Number(get("longitude") ?? markers[0]?.lon ?? 0);
+  const zoom = Math.min(18, Math.max(1, Number(get("zoom") ?? 12) || 12));
+  const span = 360 / 2 ** zoom;
+  const width = Math.min(800, Math.max(200, Number(get("width") ?? 400) || 400));
+  const height = Math.min(600, Math.max(150, Number(get("height") ?? 300) || 300));
+  const text = get("text");
+  const align = (get("align") ?? "").toLowerCase();
+  const caption = text ?? tr(UI_LANG, "緯度 {0}、経度 {1}", lat.toFixed(5), lon.toFixed(5));
+  return (
+    <figure className={`mapframe my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 ${align === "left" ? "md:float-start md:me-4" : align === "center" ? "mx-auto w-fit" : "md:float-end md:ms-4"}`}>
+      <SvgMap lat={lat} lon={lon} span={span} markers={markers} width={width} height={height} />
+      <figcaption className="mt-1 text-center text-[0.85em] text-[var(--dim)]">
+        {caption}{" "}
+        <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(lat, lon, zoom)}>
+          {tr(UI_LANG, "OpenStreetMapで開く")}
+        </a>
+        <span className="sr-only">{nav.lang}</span>
+      </figcaption>
+    </figure>
+  );
+}
+
+
+/* ---------- モジュール（Scribunto/Lua簡易実行＋POST /api/invoke） ---------- */
+
+type LuaValue = null | boolean | number | string | Map<unknown, unknown> | LuaFn;
+type LuaFn =
+  | { kind: "lua"; params: string[]; body: LuaStmt[]; env: LuaEnv }
+  | { kind: "builtin"; fn: (args: LuaValue[]) => LuaValue };
+type LuaEnv = { vars: Map<string, LuaValue>; parent: LuaEnv | null };
+type LuaStmt =
+  | { t: "local"; names: string[]; exprs: LuaExpr[] }
+  | { t: "assign"; targets: LuaExpr[]; exprs: LuaExpr[] }
+  | { t: "return"; exprs: LuaExpr[] }
+  | { t: "if"; arms: { cond: LuaExpr | null; body: LuaStmt[] }[] }
+  | { t: "fornum"; name: string; from: LuaExpr; to: LuaExpr; step?: LuaExpr; body: LuaStmt[] }
+  | { t: "forin"; names: string[]; exprs: LuaExpr[]; body: LuaStmt[] }
+  | { t: "while"; cond: LuaExpr; body: LuaStmt[] }
+  | { t: "do"; body: LuaStmt[] }
+  | { t: "break" }
+  | { t: "expr"; expr: LuaExpr };
+type LuaExpr =
+  | { t: "nil" } | { t: "bool"; v: boolean } | { t: "num"; v: number } | { t: "str"; v: string }
+  | { t: "vararg" } | { t: "name"; name: string }
+  | { t: "index"; obj: LuaExpr; key: LuaExpr }
+  | { t: "call"; fn: LuaExpr; args: LuaExpr[]; selfName?: string }
+  | { t: "table"; items: { key?: LuaExpr; value: LuaExpr }[] }
+  | { t: "func"; params: string[]; body: LuaStmt[] }
+  | { t: "bin"; op: string; l: LuaExpr; r: LuaExpr }
+  | { t: "un"; op: string; e: LuaExpr };
+
+class LuaError extends Error {}
+class LuaReturn { constructor(public values: LuaValue[]) {} }
+class LuaBreak {}
+
+function luaTokenize(src: string): { kind: string; value: string }[] {
+  const out: { kind: string; value: string }[] = [];
+  let i = 0;
+  while (i < src.length) {
+    const c = src[i] ?? "";
+    if (/\s/.test(c)) { i++; continue; }
+    if (src.startsWith("--[[", i)) {
+      const end = src.indexOf("]]", i + 4);
+      i = end < 0 ? src.length : end + 2;
+      continue;
+    }
+    if (src.startsWith("--", i)) {
+      const end = src.indexOf("\n", i);
+      i = end < 0 ? src.length : end;
+      continue;
+    }
+    if (src.startsWith("[[", i)) {
+      const end = src.indexOf("]]", i + 2);
+      if (end < 0) throw new LuaError(tr(UI_LANG, "文字列が閉じていません"));
+      out.push({ kind: "str", value: src.slice(i + 2, end) });
+      i = end + 2;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let j = i + 1; let v = "";
+      while (j < src.length && src[j] !== c) {
+        if (src[j] === "\\") {
+          const n = src[j + 1] ?? "";
+          v += n === "n" ? "\n" : n === "t" ? "\t" : n === "r" ? "\r" : n;
+          j += 2;
+        } else { v += src[j]; j++; }
+      }
+      if (j >= src.length) throw new LuaError(tr(UI_LANG, "文字列が閉じていません"));
+      out.push({ kind: "str", value: v });
+      i = j + 1;
+      continue;
+    }
+    const num = /^(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)/.exec(src.slice(i));
+    if (num && /[\d.]/.test(c)) {
+      out.push({ kind: "num", value: num[0] });
+      i += num[0].length;
+      continue;
+    }
+    const name = /^[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF]*/.exec(src.slice(i));
+    if (name) {
+      out.push({ kind: "name", value: name[0] });
+      i += name[0].length;
+      continue;
+    }
+    const three = src.slice(i, i + 3);
+    const two = src.slice(i, i + 2);
+    if (three === "...") { out.push({ kind: "sym", value: "..." }); i += 3; continue; }
+    if (["..", "==", "~=", "<=", ">=", "//"].includes(two)) { out.push({ kind: "sym", value: two }); i += 2; continue; }
+    if ("+-*/%^#<>=(){}[];,:.".includes(c)) { out.push({ kind: "sym", value: c }); i++; continue; }
+    throw new LuaError(tr(UI_LANG, "予期しない文字です: {0}", c));
+  }
+  out.push({ kind: "eof", value: "" });
+  return out;
+}
+
+class LuaParser {
+  private pos = 0;
+  constructor(private toks: { kind: string; value: string }[]) {}
+  private peek() { return this.toks[this.pos] ?? { kind: "eof", value: "" }; }
+  private next() { return this.toks[this.pos++] ?? { kind: "eof", value: "" }; }
+  private is(v: string) { const t = this.peek(); return t.value === v && t.kind !== "str" && t.kind !== "num"; }
+  private accept(v: string) { if (this.is(v)) { this.pos++; return true; } return false; }
+  private expect(v: string) {
+    if (!this.accept(v)) throw new LuaError(tr(UI_LANG, "構文エラー: 「{0}」が必要です（「{1}」がありました）", v, this.peek().value || "EOF"));
+  }
+  private expectName(): string {
+    const t = this.next();
+    if (t.kind !== "name") throw new LuaError(tr(UI_LANG, "構文エラー: 名前が必要です（「{0}」がありました）", t.value || "EOF"));
+    return t.value;
+  }
+  parseChunk(): LuaStmt[] {
+    const body = this.parseBlock([]);
+    if (this.peek().kind !== "eof") throw new LuaError(tr(UI_LANG, "構文エラー: 「{0}」", this.peek().value));
+    return body;
+  }
+  private parseBlock(stops: string[]): LuaStmt[] {
+    const out: LuaStmt[] = [];
+    while (this.peek().kind !== "eof" && !stops.includes(this.peek().value)) {
+      if (this.accept(";")) continue;
+      out.push(this.parseStmt());
+      if (out[out.length - 1]?.t === "return") break;
+    }
+    return out;
+  }
+  private parseParams(): string[] {
+    this.expect("(");
+    const params: string[] = [];
+    if (!this.is(")")) {
+      for (;;) {
+        if (this.accept("...")) params.push("...");
+        else params.push(this.expectName());
+        if (!this.accept(",")) break;
+      }
+    }
+    this.expect(")");
+    return params;
+  }
+  private parseFuncBody(): { params: string[]; body: LuaStmt[] } {
+    const params = this.parseParams();
+    const body = this.parseBlock(["end"]);
+    this.expect("end");
+    return { params, body };
+  }
+  private parseStmt(): LuaStmt {
+    if (this.accept("local")) {
+      if (this.accept("function")) {
+        const name = this.expectName();
+        const { params, body } = this.parseFuncBody();
+        return { t: "local", names: [name], exprs: [{ t: "func", params, body }] };
+      }
+      const names = [this.expectName()];
+      while (this.accept(",")) names.push(this.expectName());
+      const exprs = this.accept("=") ? this.parseExprList() : [];
+      return { t: "local", names, exprs };
+    }
+    if (this.accept("function")) {
+      let target: LuaExpr = { t: "name", name: this.expectName() };
+      while (this.accept(".")) target = { t: "index", obj: target, key: { t: "str", v: this.expectName() } };
+      let self = false;
+      if (this.accept(":")) {
+        target = { t: "index", obj: target, key: { t: "str", v: this.expectName() } };
+        self = true;
+      }
+      const { params, body } = this.parseFuncBody();
+      return { t: "assign", targets: [target], exprs: [{ t: "func", params: self ? ["self", ...params] : params, body }] };
+    }
+    if (this.accept("return")) {
+      const stop = ["end", "else", "elseif", "until"];
+      const exprs = this.peek().kind === "eof" || stop.includes(this.peek().value) || this.is(";")
+        ? [] : this.parseExprList();
+      this.accept(";");
+      return { t: "return", exprs };
+    }
+    if (this.accept("if")) {
+      const arms: { cond: LuaExpr | null; body: LuaStmt[] }[] = [];
+      const cond = this.parseExpr();
+      this.expect("then");
+      arms.push({ cond, body: this.parseBlock(["elseif", "else", "end"]) });
+      while (this.accept("elseif")) {
+        const c = this.parseExpr();
+        this.expect("then");
+        arms.push({ cond: c, body: this.parseBlock(["elseif", "else", "end"]) });
+      }
+      if (this.accept("else")) arms.push({ cond: null, body: this.parseBlock(["end"]) });
+      this.expect("end");
+      return { t: "if", arms };
+    }
+    if (this.accept("for")) {
+      const first = this.expectName();
+      if (this.accept("=")) {
+        const from = this.parseExpr();
+        this.expect(",");
+        const to = this.parseExpr();
+        const step = this.accept(",") ? this.parseExpr() : undefined;
+        this.expect("do");
+        const body = this.parseBlock(["end"]);
+        this.expect("end");
+        return { t: "fornum", name: first, from, to, step, body };
+      }
+      const names = [first];
+      while (this.accept(",")) names.push(this.expectName());
+      this.expect("in");
+      const exprs = this.parseExprList();
+      this.expect("do");
+      const body = this.parseBlock(["end"]);
+      this.expect("end");
+      return { t: "forin", names, exprs, body };
+    }
+    if (this.accept("while")) {
+      const cond = this.parseExpr();
+      this.expect("do");
+      const body = this.parseBlock(["end"]);
+      this.expect("end");
+      return { t: "while", cond, body };
+    }
+    if (this.accept("do")) {
+      const body = this.parseBlock(["end"]);
+      this.expect("end");
+      return { t: "do", body };
+    }
+    if (this.accept("break")) return { t: "break" };
+    const first = this.parseSuffixed();
+    if (this.is("=") || this.is(",")) {
+      const targets = [first];
+      while (this.accept(",")) targets.push(this.parseSuffixed());
+      this.expect("=");
+      return { t: "assign", targets, exprs: this.parseExprList() };
+    }
+    return { t: "expr", expr: first };
+  }
+  private parseExprList(): LuaExpr[] {
+    const out = [this.parseExpr()];
+    while (this.accept(",")) out.push(this.parseExpr());
+    return out;
+  }
+  parseExpr(): LuaExpr { return this.parseOr(); }
+  private parseOr(): LuaExpr {
+    let l = this.parseAnd();
+    while (this.accept("or")) l = { t: "bin", op: "or", l, r: this.parseAnd() };
+    return l;
+  }
+  private parseAnd(): LuaExpr {
+    let l = this.parseCmp();
+    while (this.accept("and")) l = { t: "bin", op: "and", l, r: this.parseCmp() };
+    return l;
+  }
+  private parseCmp(): LuaExpr {
+    let l = this.parseConcat();
+    for (;;) {
+      const op = ["==", "~=", "<=", ">=", "<", ">"].find((o) => this.is(o));
+      if (!op) return l;
+      this.next();
+      l = { t: "bin", op, l, r: this.parseConcat() };
+    }
+  }
+  private parseConcat(): LuaExpr {
+    const l = this.parseAdd();
+    if (this.accept("..")) return { t: "bin", op: "..", l, r: this.parseConcat() };
+    return l;
+  }
+  private parseAdd(): LuaExpr {
+    let l = this.parseMul();
+    for (;;) {
+      if (this.accept("+")) l = { t: "bin", op: "+", l, r: this.parseMul() };
+      else if (this.accept("-")) l = { t: "bin", op: "-", l, r: this.parseMul() };
+      else return l;
+    }
+  }
+  private parseMul(): LuaExpr {
+    let l = this.parseUnary();
+    for (;;) {
+      const op = ["*", "/", "//", "%"].find((o) => this.is(o));
+      if (!op) return l;
+      this.next();
+      l = { t: "bin", op, l, r: this.parseUnary() };
+    }
+  }
+  private parseUnary(): LuaExpr {
+    if (this.accept("not")) return { t: "un", op: "not", e: this.parseUnary() };
+    if (this.accept("-")) return { t: "un", op: "-", e: this.parseUnary() };
+    if (this.accept("#")) return { t: "un", op: "#", e: this.parseUnary() };
+    return this.parsePow();
+  }
+  private parsePow(): LuaExpr {
+    const l = this.parseSuffixed();
+    if (this.accept("^")) return { t: "bin", op: "^", l, r: this.parseUnary() };
+    return l;
+  }
+  private parseSuffixed(): LuaExpr {
+    let e = this.parsePrimary();
+    for (;;) {
+      if (this.accept(".")) {
+        e = { t: "index", obj: e, key: { t: "str", v: this.expectName() } };
+      } else if (this.accept("[")) {
+        const key = this.parseExpr();
+        this.expect("]");
+        e = { t: "index", obj: e, key };
+      } else if (this.accept(":")) {
+        const name = this.expectName();
+        const args = this.parseCallArgs();
+        e = { t: "call", fn: { t: "index", obj: e, key: { t: "str", v: name } }, args: [e, ...args] };
+      } else if (this.is("(") || this.peek().kind === "str" || this.is("{")) {
+        e = { t: "call", fn: e, args: this.parseCallArgs() };
+      } else return e;
+    }
+  }
+  private parseCallArgs(): LuaExpr[] {
+    if (this.peek().kind === "str") return [{ t: "str", v: this.next().value }];
+    if (this.is("{")) return [this.parsePrimary()];
+    this.expect("(");
+    const args = this.is(")") ? [] : this.parseExprList();
+    this.expect(")");
+    return args;
+  }
+  private parsePrimary(): LuaExpr {
+    const t = this.peek();
+    if (this.accept("nil")) return { t: "nil" };
+    if (this.accept("true")) return { t: "bool", v: true };
+    if (this.accept("false")) return { t: "bool", v: false };
+    if (this.accept("...")) return { t: "vararg" };
+    if (t.kind === "num") { this.next(); return { t: "num", v: Number(t.value) }; }
+    if (t.kind === "str") { this.next(); return { t: "str", v: t.value }; }
+    if (this.accept("function")) {
+      const { params, body } = this.parseFuncBody();
+      return { t: "func", params, body };
+    }
+    if (this.accept("{")) {
+      const items: { key?: LuaExpr; value: LuaExpr }[] = [];
+      while (!this.is("}")) {
+        if (this.accept("[")) {
+          const key = this.parseExpr();
+          this.expect("]");
+          this.expect("=");
+          items.push({ key, value: this.parseExpr() });
+        } else if (this.peek().kind === "name" && this.toks[this.pos + 1]?.value === "=") {
+          const key = this.expectName();
+          this.expect("=");
+          items.push({ key: { t: "str", v: key }, value: this.parseExpr() });
+        } else {
+          items.push({ value: this.parseExpr() });
+        }
+        if (!this.accept(",") && !this.accept(";")) break;
+      }
+      this.expect("}");
+      return { t: "table", items };
+    }
+    if (this.accept("(")) {
+      const e = this.parseExpr();
+      this.expect(")");
+      return e;
+    }
+    if (t.kind === "name") { this.next(); return { t: "name", name: t.value }; }
+    throw new LuaError(tr(UI_LANG, "構文エラー: 「{0}」", t.value || "EOF"));
+  }
+}
+
+function luaTruthy(v: LuaValue): boolean { return v !== null && v !== false; }
+function luaToString(v: LuaValue): string {
+  if (v === null) return "nil";
+  if (typeof v === "boolean") return v ? "true" : "false";
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Math.round(v * 1e10) / 1e10);
+  if (typeof v === "string") return v;
+  if (v instanceof Map) return "table";
+  return "function";
+}
+function luaToNumber(v: LuaValue): number {
+  if (typeof v === "number") return v;
+  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
+  throw new LuaError(tr(UI_LANG, "数値演算に{0}値を使おうとしました", v === null ? "nil" : typeof v));
+}
+function luaEnvGet(env: LuaEnv, name: string): LuaValue {
+  for (let e: LuaEnv | null = env; e; e = e.parent) {
+    if (e.vars.has(name)) return e.vars.get(name) ?? null;
+  }
+  return null;
+}
+function luaEnvSet(env: LuaEnv, name: string, value: LuaValue) {
+  for (let e: LuaEnv | null = env; e; e = e.parent) {
+    if (e.vars.has(name)) { e.vars.set(name, value); return; }
+  }
+  let root = env;
+  while (root.parent) root = root.parent;
+  root.vars.set(name, value);
+}
+
+let luaSteps = 0;
+function luaStep() {
+  if (++luaSteps > 200000) throw new LuaError(tr(UI_LANG, "実行ステップ数の上限を超えました"));
+}
+
+function luaCall(fn: LuaValue, args: LuaValue[], what: string): LuaValue[] {
+  luaStep();
+  if (!fn || typeof fn !== "object" || fn instanceof Map) {
+    throw new LuaError(tr(UI_LANG, "{0}を呼び出そうとしました（関数ではありません）", what));
+  }
+  if (fn.kind === "builtin") return [fn.fn(args)];
+  const env: LuaEnv = { vars: new Map(), parent: fn.env };
+  fn.params.forEach((p, i) => {
+    if (p === "...") env.vars.set("...", args[i] ?? null);
+    else env.vars.set(p, args[i] ?? null);
+  });
+  try {
+    luaExecBlock(fn.body, env);
+  } catch (e) {
+    if (e instanceof LuaReturn) return e.values;
+    throw e;
+  }
+  return [null];
+}
+
+function luaIndex(obj: LuaValue, key: LuaValue): LuaValue {
+  if (obj instanceof Map) return (obj.get(key) as LuaValue) ?? null;
+  if (typeof obj === "string" && typeof key === "string") {
+    const lib = luaStringLib();
+    return (lib.get(key) as LuaValue) ?? null;
+  }
+  throw new LuaError(tr(UI_LANG, "{0}値にインデックス付けしようとしました", obj === null ? "nil" : typeof obj));
+}
+
+function luaEval(e: LuaExpr, env: LuaEnv): LuaValue {
+  luaStep();
+  switch (e.t) {
+    case "nil": return null;
+    case "bool": return e.v;
+    case "num": return e.v;
+    case "str": return e.v;
+    case "vararg": return luaEnvGet(env, "...");
+    case "name": return luaEnvGet(env, e.name);
+    case "index": return luaIndex(luaEval(e.obj, env), luaEval(e.key, env));
+    case "table": {
+      const table = new Map<unknown, unknown>();
+      let idx = 1;
+      for (const item of e.items) {
+        const value = luaEval(item.value, env);
+        if (item.key) table.set(luaEval(item.key, env), value);
+        else table.set(idx++, value);
+      }
+      return table;
+    }
+    case "func": return { kind: "lua", params: e.params, body: e.body, env };
+    case "call": {
+      const fn = luaEval(e.fn, env);
+      const args = e.args.map((a) => luaEval(a, env));
+      const what = e.fn.t === "name" ? `「${e.fn.name}」` : tr(UI_LANG, "関数でない値");
+      return luaCall(fn, args, what)[0] ?? null;
+    }
+    case "un": {
+      const v = luaEval(e.e, env);
+      if (e.op === "not") return !luaTruthy(v);
+      if (e.op === "-") return -luaToNumber(v);
+      if (typeof v === "string") return [...v].length;
+      if (v instanceof Map) {
+        let n = 0;
+        while (v.has(n + 1)) n++;
+        return n;
+      }
+      throw new LuaError(tr(UI_LANG, "長さ演算子を{0}値に使おうとしました", v === null ? "nil" : typeof v));
+    }
+    case "bin": {
+      if (e.op === "and") { const l = luaEval(e.l, env); return luaTruthy(l) ? luaEval(e.r, env) : l; }
+      if (e.op === "or") { const l = luaEval(e.l, env); return luaTruthy(l) ? l : luaEval(e.r, env); }
+      const l = luaEval(e.l, env);
+      const r = luaEval(e.r, env);
+      switch (e.op) {
+        case "..":
+          if (l === null || r === null) throw new LuaError(tr(UI_LANG, "文字列の連結にnil値を使おうとしました"));
+          return luaToString(l) + luaToString(r);
+        case "==": return l === r;
+        case "~=": return l !== r;
+        case "<": return typeof l === "string" && typeof r === "string" ? l < r : luaToNumber(l) < luaToNumber(r);
+        case ">": return typeof l === "string" && typeof r === "string" ? l > r : luaToNumber(l) > luaToNumber(r);
+        case "<=": return typeof l === "string" && typeof r === "string" ? l <= r : luaToNumber(l) <= luaToNumber(r);
+        case ">=": return typeof l === "string" && typeof r === "string" ? l >= r : luaToNumber(l) >= luaToNumber(r);
+        case "+": return luaToNumber(l) + luaToNumber(r);
+        case "-": return luaToNumber(l) - luaToNumber(r);
+        case "*": return luaToNumber(l) * luaToNumber(r);
+        case "/": return luaToNumber(l) / luaToNumber(r);
+        case "//": return Math.floor(luaToNumber(l) / luaToNumber(r));
+        case "%": return ((luaToNumber(l) % luaToNumber(r)) + luaToNumber(r)) % luaToNumber(r);
+        case "^": return luaToNumber(l) ** luaToNumber(r);
+      }
+      return null;
+    }
+  }
+}
+
+
+/** 式リスト評価。末尾の関数呼び出しは多値を展開する（pairs/ipairs含む）。 */
+function luaEvalList(exprs: LuaExpr[], env: LuaEnv): LuaValue[] {
+  const out: LuaValue[] = [];
+  exprs.forEach((e, i) => {
+    if (i === exprs.length - 1 && e.t === "call") {
+      const fn = luaEval(e.fn, env);
+      const args = e.args.map((a) => luaEval(a, env));
+      if (fn && typeof fn === "object" && !(fn instanceof Map)) {
+        out.push(...luaCall(fn, args, tr(UI_LANG, "関数でない値")));
+        return;
+      }
+    }
+    out.push(luaEval(e, env));
+  });
+  return out;
+}
+
+function luaExecBlock(stmts: LuaStmt[], env: LuaEnv) {
+  for (const stmt of stmts) {
+    luaStep();
+    switch (stmt.t) {
+      case "local": {
+        const values = luaEvalList(stmt.exprs, env);
+        stmt.names.forEach((n, i) => env.vars.set(n, values[i] ?? null));
+        break;
+      }
+      case "assign": {
+        const values = luaEvalList(stmt.exprs, env);
+        stmt.targets.forEach((target, i) => {
+          const value = values[i] ?? null;
+          if (target.t === "name") luaEnvSet(env, target.name, value);
+          else if (target.t === "index") {
+            const obj = luaEval(target.obj, env);
+            if (obj instanceof Map) obj.set(luaEval(target.key, env), value);
+            else throw new LuaError(tr(UI_LANG, "テーブルでない値に代入しようとしました"));
+          }
+        });
+        break;
+      }
+      case "return": throw new LuaReturn(luaEvalList(stmt.exprs, env));
+      case "if": {
+        for (const arm of stmt.arms) {
+          if (arm.cond === null || luaTruthy(luaEval(arm.cond, env))) {
+            luaExecBlock(arm.body, { vars: new Map(), parent: env });
+            break;
+          }
+        }
+        break;
+      }
+      case "fornum": {
+        const from = luaToNumber(luaEval(stmt.from, env));
+        const to = luaToNumber(luaEval(stmt.to, env));
+        const step = stmt.step ? luaToNumber(luaEval(stmt.step, env)) : 1;
+        if (step === 0) throw new LuaError(tr(UI_LANG, "forループのステップが0です"));
+        try {
+          for (let v = from; step > 0 ? v <= to : v >= to; v += step) {
+            luaStep();
+            const child: LuaEnv = { vars: new Map([[stmt.name, v]]), parent: env };
+            luaExecBlock(stmt.body, child);
+          }
+        } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
+        break;
+      }
+      case "forin": {
+        const values = luaEvalList(stmt.exprs, env);
+        let iter: LuaValue = values[0] ?? null;
+        if (iter instanceof Map && iter.has("__pairs")) {
+          const target = iter.get("__pairs") as LuaValue;
+          const ipairsOnly = iter.get("__ipairs") === true;
+          const entries: [LuaValue, LuaValue][] = target instanceof Map
+            ? [...target.entries()]
+                .filter(([k]) => !ipairsOnly || typeof k === "number")
+                .sort((x, y) => (typeof x[0] === "number" && typeof y[0] === "number" ? x[0] - y[0] : 0))
+                .map(([k, v]) => [k as LuaValue, v as LuaValue])
+            : [];
+          let cursor = 0;
+          // 多値を返す反復子はbuiltinの単一戻りでは表せないため、専用に直接回す
+          try {
+            while (cursor < entries.length) {
+              luaStep();
+              const entry = entries[cursor++];
+              if (!entry) break;
+              if (ipairsOnly && entry[0] !== cursor) break;
+              const child: LuaEnv = { vars: new Map(), parent: env };
+              stmt.names.forEach((n, i) => child.vars.set(n, entry[i] ?? null));
+              luaExecBlock(stmt.body, child);
+            }
+          } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
+          break;
+        }
+        const state = values[1] ?? null;
+        let control: LuaValue = values[2] ?? null;
+        try {
+          for (;;) {
+            luaStep();
+            const results = luaCall(iter, [state, control], tr(UI_LANG, "反復子"));
+            if ((results[0] ?? null) === null) break;
+            control = results[0] ?? null;
+            const child: LuaEnv = { vars: new Map(), parent: env };
+            stmt.names.forEach((n, i) => child.vars.set(n, results[i] ?? null));
+            luaExecBlock(stmt.body, child);
+          }
+        } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
+        break;
+      }
+      case "while":
+        try {
+          while (luaTruthy(luaEval(stmt.cond, env))) {
+            luaStep();
+            luaExecBlock(stmt.body, { vars: new Map(), parent: env });
+          }
+        } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
+        break;
+      case "do": luaExecBlock(stmt.body, { vars: new Map(), parent: env }); break;
+      case "break": throw new LuaBreak();
+      case "expr": luaEval(stmt.expr, env); break;
+    }
+  }
+}
+
+function luaBuiltin(fn: (args: LuaValue[]) => LuaValue): LuaFn {
+  return { kind: "builtin", fn };
+}
+function luaStringLib(): Map<unknown, unknown> {
+  const lib = new Map<unknown, unknown>();
+  const str = (v: LuaValue) => luaToString(v);
+  lib.set("upper", luaBuiltin(([s]) => str(s ?? null).toUpperCase()));
+  lib.set("lower", luaBuiltin(([s]) => str(s ?? null).toLowerCase()));
+  lib.set("len", luaBuiltin(([s]) => [...str(s ?? null)].length));
+  lib.set("rep", luaBuiltin(([s, n]) => str(s ?? null).repeat(Math.max(0, Math.min(10000, luaToNumber(n ?? 0))))));
+  lib.set("reverse", luaBuiltin(([s]) => [...str(s ?? null)].reverse().join("")));
+  lib.set("sub", luaBuiltin(([s, i, j]) => {
+    const chars = [...str(s ?? null)];
+    const from = luaToNumber(i ?? 1);
+    const to = j === undefined || j === null ? chars.length : luaToNumber(j);
+    const start = from < 0 ? Math.max(0, chars.length + from) : from - 1;
+    const end = to < 0 ? chars.length + to + 1 : to;
+    return chars.slice(start, end).join("");
+  }));
+  lib.set("format", luaBuiltin((args) => {
+    let fmt = str(args[0] ?? "");
+    let idx = 1;
+    fmt = fmt.replace(/%([-+ 0#]*)(\d*)(?:\.(\d+))?([sdifq%])/g, (_m, _flags: string, _w: string, prec: string | undefined, conv: string) => {
+      if (conv === "%") return "%";
+      const v = args[idx++] ?? null;
+      if (conv === "s") return luaToString(v);
+      if (conv === "q") return `"${luaToString(v).replace(/"/g, '\\"')}"`;
+      if (conv === "d" || conv === "i") return String(Math.trunc(luaToNumber(v)));
+      return luaToNumber(v).toFixed(prec ? Number(prec) : 6);
+    });
+    return fmt;
+  }));
+  lib.set("find", luaBuiltin(([s, pat]) => {
+    const at = str(s ?? null).indexOf(str(pat ?? null));
+    return at < 0 ? null : at + 1;
+  }));
+  return lib;
+}
+
+function luaGlobals(pageTitle: string, frameArgs: Map<unknown, unknown>): LuaEnv {
+  const g: LuaEnv = { vars: new Map(), parent: null };
+  const set = (k: string, v: LuaValue) => g.vars.set(k, v);
+  set("tostring", luaBuiltin(([v]) => luaToString(v ?? null)));
+  set("tonumber", luaBuiltin(([v]) => {
+    const n = typeof v === "number" ? v : Number(luaToString(v ?? null));
+    return Number.isFinite(n) ? n : null;
+  }));
+  set("type", luaBuiltin(([v]) =>
+    v === null ? "nil" : v instanceof Map ? "table" : typeof v === "object" ? "function" : typeof v));
+  set("error", luaBuiltin(([v]) => { throw new LuaError(luaToString(v ?? null)); }));
+  set("assert", luaBuiltin((args) => {
+    if (!luaTruthy(args[0] ?? null)) throw new LuaError(luaToString(args[1] ?? tr(UI_LANG, "アサーションに失敗しました")));
+    return args[0] ?? null;
+  }));
+  set("print", luaBuiltin(() => null));
+  set("select", luaBuiltin((args) => args[Number(args[0] ?? 1)] ?? null));
+  set("ipairs", luaBuiltin(([t]) => {
+    const iter = luaBuiltin(([tbl, i]) => {
+      const next = luaToNumber(i ?? 0) + 1;
+      if (tbl instanceof Map && tbl.has(next)) return next;
+      return null;
+    });
+    void iter;
+    // pairs/ipairs は多値が要るため専用マーカー関数として扱う（下のラッパー参照）
+    return luaPairsMarker(t ?? null, true);
+  }));
+  set("pairs", luaBuiltin(([t]) => luaPairsMarker(t ?? null, false)));
+  const math = new Map<unknown, unknown>();
+  for (const [k, f] of Object.entries({
+    floor: Math.floor, ceil: Math.ceil, abs: Math.abs, sqrt: Math.sqrt,
+    max: (...xs: number[]) => Math.max(...xs), min: (...xs: number[]) => Math.min(...xs),
+  })) {
+    math.set(k, luaBuiltin((args) => (f as (...xs: number[]) => number)(...args.map((a) => luaToNumber(a)))));
+  }
+  math.set("pi", Math.PI);
+  set("math", math);
+  set("string", luaStringLib());
+  const table = new Map<unknown, unknown>();
+  table.set("concat", luaBuiltin(([t, sep, i, j]) => {
+    if (!(t instanceof Map)) return "";
+    const from = i === undefined || i === null ? 1 : luaToNumber(i);
+    let to = j === undefined || j === null ? 0 : luaToNumber(j);
+    if (to === 0) { while (t.has(to + 1)) to++; }
+    const parts: string[] = [];
+    for (let k = from; k <= to; k++) parts.push(luaToString((t.get(k) as LuaValue) ?? null));
+    return parts.join(sep === undefined || sep === null ? "" : luaToString(sep));
+  }));
+  table.set("insert", luaBuiltin(([t, v]) => {
+    if (t instanceof Map) {
+      let n = 0;
+      while (t.has(n + 1)) n++;
+      t.set(n + 1, v ?? null);
+    }
+    return null;
+  }));
+  set("table", table);
+  const mwText = new Map<unknown, unknown>();
+  mwText.set("trim", luaBuiltin(([s]) => luaToString(s ?? null).trim()));
+  mwText.set("split", luaBuiltin(([s, sep]) => {
+    const out = new Map<unknown, unknown>();
+    luaToString(s ?? null).split(luaToString(sep ?? null)).forEach((part, i) => out.set(i + 1, part));
+    return out;
+  }));
+  mwText.set("encode", luaBuiltin(([s]) => encodeURIComponent(luaToString(s ?? null))));
+  const mwTitle = new Map<unknown, unknown>();
+  mwTitle.set("getCurrentTitle", luaBuiltin(() => {
+    const t = new Map<unknown, unknown>();
+    t.set("text", pageTitle);
+    t.set("fullText", pageTitle);
+    t.set("namespace", namespaceOfTitle(pageTitle) === "main" ? 0 : namespaceLabel(namespaceOfTitle(pageTitle)));
+    return t;
+  }));
+  const mw = new Map<unknown, unknown>();
+  mw.set("text", mwText);
+  mw.set("ustring", luaStringLib());
+  mw.set("title", mwTitle);
+  mw.set("getCurrentFrame", luaBuiltin(() => luaFrame(pageTitle, frameArgs)));
+  set("mw", mw);
+  return g;
+}
+
+/** pairs/ipairs: 反復子・状態・初期値の多値を返すため、呼び出し側で展開するマーカー。 */
+function luaPairsMarker(t: LuaValue, ipairsOnly: boolean): LuaValue {
+  const marker = new Map<unknown, unknown>();
+  marker.set("__pairs", t);
+  marker.set("__ipairs", ipairsOnly);
+  return marker;
+}
+
+function luaFrame(pageTitle: string, frameArgs: Map<unknown, unknown>): Map<unknown, unknown> {
+  const frame = new Map<unknown, unknown>();
+  frame.set("args", frameArgs);
+  frame.set("getParent", luaBuiltin(() => luaFrame(pageTitle, frameArgs)));
+  frame.set("expandTemplate", luaBuiltin(([spec]) => {
+    if (!(spec instanceof Map)) return "";
+    const title = luaToString((spec.get("title") as LuaValue) ?? null);
+    const targs = spec.get("args");
+    const parts: string[] = [];
+    if (targs instanceof Map) {
+      for (const [k, v] of [...targs.entries()].sort((x, y) => String(x[0]).localeCompare(String(y[0])))) {
+        parts.push(typeof k === "number" ? luaToString(v as LuaValue) : `${String(k)}=${luaToString(v as LuaValue)}`);
+      }
+    }
+    return `{{${title}${parts.length ? `|${parts.join("|")}` : ""}}}`;
+  }));
+  frame.set("preprocess", luaBuiltin(([s]) => luaToString(s ?? null)));
+  frame.set("callParserFunction", luaBuiltin(() => ""));
+  void pageTitle;
+  return frame;
+}
+
+/** モジュール本文（Lua）を実行して関数結果の文字列を返す。失敗時はLuaError。 */
+function runLuaModule(body: string, funcName: string, args: TemplateArgs, pageTitle: string): string {
+  const frameArgs = new Map<unknown, unknown>();
+  args.positional.forEach((v, i) => frameArgs.set(i + 1, v));
+  for (const [k, v] of Object.entries(args.named)) frameArgs.set(k, v);
+  const globals = luaGlobals(pageTitle, frameArgs);
+  const chunk = new LuaParser(luaTokenize(body)).parseChunk();
+  luaSteps = 0;
+  let returned: LuaValue = null;
+  try {
+    luaExecBlock(chunk, globals);
+  } catch (e) {
+    if (e instanceof LuaReturn) returned = e.values[0] ?? null;
+    else throw e;
+  }
+  let fn: LuaValue = null;
+  if (returned instanceof Map) fn = (returned.get(funcName) as LuaValue) ?? null;
+  if (fn === null && returned && typeof returned === "object" && !(returned instanceof Map)) fn = returned;
+  if (fn === null) fn = luaEnvGet(globals, funcName);
+  if (fn === null) {
+    throw new LuaError(tr(UI_LANG, "関数「{0}」がモジュールにありません", funcName));
+  }
+  const frame = luaFrame(pageTitle, frameArgs);
+  const result = luaCall(fn, [frame], `「${funcName}」`)[0] ?? null;
+  if (result === null) return "";
+  if (result instanceof Map) throw new LuaError(tr(UI_LANG, "モジュールがテーブルを返しました（文字列が必要です）"));
+  return luaToString(result);
+}
+
+/** モジュール本文から関数名と直前コメント（ドキュメント）を拾う。 */
+function moduleFunctions(body: string): { name: string; doc: string }[] {
+  const out: { name: string; doc: string }[] = [];
+  const lines = body.split("\n");
+  let pendingDoc: string[] = [];
+  for (const line of lines) {
+    const comment = /^\s*--+\s?(.*)$/.exec(line);
+    if (comment && !line.includes("function")) {
+      const text = (comment[1] ?? "").trim();
+      if (text) pendingDoc.push(text);
+      continue;
+    }
+    const m = /^\s*(?:local\s+)?function\s+(?:[\w]+\.)?([\w]+)\s*\(/.exec(line)
+      ?? /^\s*[\w]+\.([\w]+)\s*=\s*function\s*\(/.exec(line);
+    if (m) {
+      const name = m[1] ?? "";
+      if (name && !out.some((f) => f.name === name)) out.push({ name, doc: pendingDoc.join(" ") });
+      pendingDoc = [];
+    } else if (line.trim()) {
+      pendingDoc = [];
+    }
+  }
+  return out;
+}
+
+function isModuleTitle(title: string): boolean {
+  return /^(モジュール|Module):/.test(title);
+}
+function moduleNameOf(title: string): string {
+  return title.replace(/^(モジュール|Module):/, "");
+}
+
+const invokeCache = new Map<string, Promise<string>>();
+
+/** {{#invoke:モジュール|関数|引数}} の非同期展開。サーバー優先、無ければクライアント簡易実行。 */
+function InvokeTemplate({ moduleName, funcName, args, ctx }: {
+  moduleName: string; funcName: string; args: TemplateArgs; ctx: TemplateCtx;
+}) {
+  const [state, setState] = useState<{ kind: "loading" } | { kind: "ok"; text: string } | { kind: "error"; message: string }>({ kind: "loading" });
+  const cacheKey = JSON.stringify([ctx.lang, moduleName, funcName, args.positional, args.named, ctx.pageTitle ?? ""]);
+  useEffect(() => {
+    let alive = true;
+    const run = async (): Promise<string> => {
+      // 1) サーバー POST /api/invoke（あれば）
+      try {
+        const res = await fetch("/api/invoke", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            module: moduleName, function: funcName,
+            args: args.positional, named_args: args.named,
+            title: ctx.pageTitle ?? "", language: ctx.lang,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as Record<string, unknown>;
+          const value = data.result ?? data.output ?? data.wikitext ?? data.text ?? data.value;
+          if (typeof value === "string") return value;
+          const errObj = data.error as { message?: unknown } | string | undefined;
+          if (typeof errObj === "string") throw new LuaError(errObj);
+          if (errObj && typeof errObj.message === "string") throw new LuaError(errObj.message);
+          if (typeof data.message === "string") throw new LuaError(data.message);
+        } else if (res.status !== 404 && res.status !== 405 && res.status !== 501) {
+          const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+          const errObj = data?.error as { message?: unknown } | string | undefined;
+          if (typeof errObj === "string") throw new LuaError(errObj);
+          if (errObj && typeof errObj.message === "string") throw new LuaError(errObj.message);
+          if (data && typeof data.message === "string") throw new LuaError(data.message);
+        }
+      } catch (e) {
+        if (e instanceof LuaError) throw e;
+        /* サーバー未対応・通信失敗はクライアント実行へ */
+      }
+      // 2) モジュール本文を取得して簡易実行（表示言語版の中だけ）
+      const wanted = moduleName.replace(/_/g, " ");
+      const mod = (ctx.modules ?? []).find(
+        (a) => moduleNameOf(a.title) === wanted || moduleNameOf(a.title).replace(/_/g, " ") === wanted,
+      );
+      if (!mod) throw new LuaError(tr(UI_LANG, "モジュール「{0}」は存在しません。", moduleName));
+      const data = await api.getArticle({ slug: mod.slug });
+      if (data.article.language !== ctx.lang) {
+        throw new LuaError(tr(UI_LANG, "モジュール「{0}」はこの言語版にありません。", moduleName));
+      }
+      return runLuaModule(data.body, funcName, args, ctx.pageTitle ?? "");
+    };
+    let promise = invokeCache.get(cacheKey);
+    if (!promise) {
+      promise = run();
+      invokeCache.set(cacheKey, promise);
+      promise.catch(() => invokeCache.delete(cacheKey));
+    }
+    promise.then(
+      (text) => { if (alive) setState({ kind: "ok", text }); },
+      (e: unknown) => {
+        if (alive) setState({ kind: "error", message: e instanceof Error ? e.message : String(e) });
+      },
+    );
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cacheKey]);
+  if (state.kind === "loading") {
+    return <span className="text-[var(--dim)]" aria-busy="true">{tr(UI_LANG, "モジュール実行中…")}</span>;
+  }
+  if (state.kind === "error") {
+    return (
+      <span className="error mw-scripterror font-bold text-[#b32424]" role="alert">
+        {tr(UI_LANG, "スクリプトエラー: {0}", state.message)}
+      </span>
+    );
+  }
+  if (!state.text) return null;
+  if (/\n/.test(state.text) || /^(={2,6}|\{\||\[\[(ファイル|File):)/.test(state.text.trim())) {
+    return (
+      <Markdown body={state.text} nav={ctx.nav} files={ctx.files} lang={ctx.lang}
+        pageTitle={ctx.pageTitle} parentCtx={ctx} />
+    );
+  }
+  return <span>{renderInline(state.text, ctx.nav, `invoke-${moduleName}-${funcName}`, ctx)}</span>;
+}
+
+/** Luaコードの簡易シンタックスハイライト＋行番号（モジュールページ用）。 */
+function LuaCode({ body }: { body: string }) {
+  const keywords = new Set(["local", "function", "end", "if", "then", "else", "elseif", "for", "while", "do", "return", "break", "and", "or", "not", "in", "nil", "true", "false", "repeat", "until"]);
+  const renderLine = (line: string, li: number) => {
+    const parts = line.split(/(--.*$|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w]*\b)/g).filter((x) => x !== "");
+    return (
+      <div key={li} className="flex">
+        <span aria-hidden="true" className="w-10 shrink-0 pe-3 text-end text-[var(--dim)] select-none">{li + 1}</span>
+        <code className="whitespace-pre">
+          {parts.map((part, i) => {
+            const cls = part.startsWith("--") ? "text-[#72777d] italic"
+              : /^["']/.test(part) ? "text-[#14866d]"
+              : /^\d/.test(part) ? "text-[#b32424]"
+              : keywords.has(part) ? "font-bold text-[#3366cc]"
+              : undefined;
+            return <span key={i} className={cls}>{part}</span>;
+          })}
+          {line === "" ? " " : null}
+        </code>
+      </div>
+    );
+  };
+  return (
+    <pre className="overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-2 py-2 font-mono text-[0.88em] leading-relaxed">
+      {body.replace(/\n$/, "").split("\n").map(renderLine)}
+    </pre>
+  );
+}
+
+
 function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode {
 
   const parts = splitTemplate(inner);
@@ -2927,6 +4235,19 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
   // パーサー関数
   if (rawName.startsWith("#")) {
     const fn = rawName.slice(1).split(":")[0]?.trim().toLowerCase() ?? "";
+    if (fn === "invoke") {
+      const moduleName = rawName.slice(rawName.indexOf(":") + 1).trim();
+      const funcName = (p[0] ?? "").trim();
+      const invokeArgs: TemplateArgs = { positional: p.slice(1), named: args.named };
+      if (!moduleName || !funcName) {
+        return (
+          <span key={key} className="error mw-scripterror font-bold text-[#b32424]" role="alert">
+            {tr(UI_LANG, "スクリプトエラー: #invokeにはモジュール名と関数名が必要です")}
+          </span>
+        );
+      }
+      return <InvokeTemplate key={key} moduleName={moduleName} funcName={funcName} args={invokeArgs} ctx={ctx} />;
+    }
     const first = rawName.slice(rawName.indexOf(":") + 1).trim();
     if (fn === "if") return <span key={key}>{inline(first ? (p[0] ?? "") : (p[1] ?? ""))}</span>;
     if (fn === "ifeq") return <span key={key}>{inline(first === (p[0] ?? "") ? (p[1] ?? "") : (p[2] ?? ""))}</span>;
@@ -3110,12 +4431,23 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       return <span key={key}>{p[0]} {p[1]}{converted ? `（${converted}）` : ""}</span>;
     }
     case "coord": {
-      const nums = p.filter((x) => /^-?\d+(\.\d+)?$/.test(x));
-      const lat = nums[0] ?? args.named.lat ?? ""; const lon = nums[1] ?? args.named.lon ?? args.named.long ?? "";
-      const label = `${lat}, ${lon}`;
+      const c = parseCoordArgs(args);
+      if (c.error) {
+        return (
+          <span key={key} className="error font-bold text-[#b32424]" role="alert">
+            {tr(UI_LANG, "座標エラー: {0}", c.error)}
+          </span>
+        );
+      }
+      // display=title のみは記事右上表示（ArticleView）で出し、本文中には出さない（本家）
+      if (!c.display.has("inline")) return <span key={key} className="geo" hidden>{`${c.lat}; ${c.lon}`}</span>;
       return (
-        <span key={key} className="text-[0.92em]">
-          <a className="wiki-link" target="_blank" rel="noreferrer" href={`https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=12/${lat}/${lon}`}>📍 {label}</a>
+        <span key={key} className="geo text-[0.92em]">
+          <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(c.lat, c.lon)}
+            title={tr(UI_LANG, "緯度 {0}、経度 {1} の地図を開く", c.lat.toFixed(5), c.lon.toFixed(5))}>
+            {c.name ? `${c.name} ` : ""}{formatCoord(c, ctx.lang)}
+          </a>
+          <span className="sr-only">{`${c.lat}; ${c.lon}`}</span>
         </span>
       );
     }
@@ -3209,10 +4541,16 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       const year = yearIdx >= 0 ? p[yearIdx] : p[1];
       const loc = args.named.p ? `, p. ${args.named.p}` : args.named.pp ? `, pp. ${args.named.pp}` : args.named.loc ? `, ${args.named.loc}` : args.named.at ? `, ${args.named.at}` : "";
       const text = `${authors.join(ctx.lang === "ja" ? "・" : ", ")}${year ? ` ${year}` : ""}${loc}`;
-      const refName = `sfn-${authors.join("-")}-${year ?? ""}${loc}`;
+      const refName = args.named.ref ?? `sfn-${authors.join("-")}-${year ?? ""}${loc}`;
       let entry = ctx.cites.find((c) => c.refName === refName && !c.group);
       if (!entry) {
-        entry = { n: ctx.cites.filter((c) => !c.group).length + 1, text, refName, uses: 0, anchorId: citeRefAnchor(authors, year) };
+        entry = {
+          n: ctx.cites.filter((c) => !c.group).length + 1,
+          text: text + (args.named.ps ?? ""),
+          refName, uses: 0,
+          linkAnchor: citeRefAnchor(authors, year),
+          errors: authors.length === 0 || !year ? [tr(UI_LANG, "sfnには著者と年が必要です")] : undefined,
+        };
         ctx.cites.push(entry);
       }
       entry.uses = (entry.uses ?? 0) + 1;
@@ -3224,7 +4562,8 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       const authors = (yearIdx > 0 ? p.slice(0, yearIdx) : p.slice(0, 1)).filter(Boolean);
       const year = yearIdx >= 0 ? p[yearIdx] : p[1];
       const loc = args.named.p ? `, p. ${args.named.p}` : args.named.pp ? `, pp. ${args.named.pp}` : "";
-      const label = `${authors.join(ctx.lang === "ja" ? "・" : " & ")}${year ? ` ${year}` : ""}${loc}`;
+      const shownAuthors = authors.length > 2 ? [authors[0] ?? "", ctx.lang === "ja" ? tr(UI_LANG, "ほか") : "et al."] : authors;
+      const label = `${shownAuthors.join(ctx.lang === "ja" ? "・" : " & ")}${year ? ` ${year}` : ""}${loc}`;
       const link = (
         <a href={`#${citeRefAnchor(authors, year)}`} className="wiki-link">{label}</a>
       );
@@ -3302,7 +4641,7 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
           <aside
             key={key}
             aria-label={tr(UI_LANG, "{0}の情報ボックス", title)}
-            className="my-3 w-full border border-[var(--border)] bg-[var(--surface)] text-[0.92em] md:float-end md:clear-end md:mt-1 md:mb-3 md:ms-4 md:w-[280px]"
+            className="infobox my-3 w-full border border-[var(--border)] bg-[var(--surface)] text-[0.92em] md:float-end md:clear-end md:mt-1 md:mb-3 md:ms-4 md:w-[280px]"
           >
             <p className="px-2 py-1.5 text-center font-bold" style={headColor ? { background: headColor, color: "#202122" } : undefined}>
               <span className={headColor ? "" : "bg-[var(--infobox-head)] -mx-2 -my-1.5 block px-2 py-1.5"}>{title}</span>
@@ -3382,14 +4721,40 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
     case "cite news":
     case "cite journal": {
       const c = citeText(name, args);
-      const author = args.named.author ?? args.named.著者 ?? args.named.last ?? "";
-      const year = (args.named.year ?? args.named.date ?? args.named.年 ?? "").match(/\d{4}/)?.[0];
       const anchorId = args.named.ref
         ? (args.named.ref.startsWith("CITEREF") ? args.named.ref : `CITEREF${args.named.ref.replace(/\s+/g, "")}`)
-        : author ? citeRefAnchor([author], year) : undefined;
-      const entry: CiteEntry = { n: ctx.cites.filter((x) => !x.group).length + 1, ...c, uses: 1, anchorId };
+        : c.authors.length > 0 ? citeRefAnchor(c.authors, c.year) : undefined;
+      const entry: CiteEntry = {
+        n: ctx.cites.filter((x) => !x.group).length + 1,
+        text: c.text, url: c.url, errors: c.errors, uses: 1, anchorId,
+      };
       ctx.cites.push(entry);
       return citeMarker(key, entry);
+    }
+    case "harvard citation": {
+      // {{harvard citation|著者|年|title=…}} は参考文献リストに直接置く形式（脚注番号なし）
+      const positionalAuthors = p.filter((x) => !/^\d{4}/.test(x));
+      const positionalYear = p.find((x) => /^\d{4}/.test(x));
+      const merged: TemplateArgs = {
+        positional: [],
+        named: {
+          ...args.named,
+          author: args.named.author ?? positionalAuthors.join("、"),
+          year: args.named.year ?? args.named.date ?? positionalYear ?? "",
+        },
+      };
+      const c = citeText("cite book", merged);
+      const anchorId = args.named.ref
+        ? (args.named.ref.startsWith("CITEREF") ? args.named.ref : `CITEREF${args.named.ref.replace(/\s+/g, "")}`)
+        : citeRefAnchor(c.authors.length > 0 ? c.authors : positionalAuthors, c.year ?? positionalYear);
+      return (
+        <span key={key} id={anchorId} className="citation scroll-mt-[70px]">
+          {c.url ? <ExtLink href={c.url}>{c.text}</ExtLink> : c.text}
+          {c.errors.length > 0 && (
+            <span className="cs1-error font-bold text-[#b32424]"> ({tr(UI_LANG, "エラー")}: {c.errors.join("; ")})</span>
+          )}
+        </span>
+      );
     }
     case "reflist":
       return (
@@ -3515,7 +4880,12 @@ function ReferenceList({ cites, group, nav, ctx, colWidth }: { cites: CiteEntry[
                 <a href={`#cite_ref-${group ? `${group}-` : ""}${c.n}-0`} className="wiki-link cite-backlink" aria-label={tr(UI_LANG, "本文へ戻る")}>↑</a>
               )}
             </span>
-            {c.url ? <ExtLink href={c.url}>{c.text}</ExtLink> : nav && ctx ? renderInline(c.text, nav, `ref-${c.n}`, ctx) : c.text}
+            {c.linkAnchor ? (
+              <a href={`#${c.linkAnchor}`} className="wiki-link">{c.text}</a>
+            ) : c.url ? <ExtLink href={c.url}>{c.text}</ExtLink> : nav && ctx ? renderInline(c.text, nav, `ref-${c.n}`, ctx) : c.text}
+            {c.errors && c.errors.length > 0 && (
+              <span className="cs1-error font-bold text-[#b32424]"> ({tr(UI_LANG, "エラー")}: {c.errors.join("; ")})</span>
+            )}
           </li>
         ))}
       </ol>
@@ -3572,7 +4942,10 @@ function templateDocs(): TemplateDoc[] { return [
   { name: "dablink", desc: tr(UI_LANG, "曖昧さ回避系の汎用案内文。"), usage: "{{dablink|案内文}}", params: tr(UI_LANG, "第1引数=案内文") },
   { name: "details", desc: tr(UI_LANG, "詳細記事への案内（mainと同等）。"), usage: "{{details|記事名}}", params: tr(UI_LANG, "第1引数以降=記事名") },
   { name: "convert", desc: tr(UI_LANG, "単位変換を表示する。"), usage: "{{convert|100|km|mi}}", params: tr(UI_LANG, "値、変換前単位、変換後単位") },
-  { name: "coord", desc: tr(UI_LANG, "座標と地図リンクを表示する。"), usage: "{{coord|35.68|139.76}}", params: tr(UI_LANG, "緯度、経度") },
+  { name: "coord", desc: tr(UI_LANG, "座標と地図リンクを表示する。display=titleで記事右上、DMS形式も可。"), usage: "{{coord|35|41|22|N|139|41|30|E|display=inline,title}}", params: tr(UI_LANG, "緯度、経度、display=inline/title、format=dec、name=") },
+  { name: "#invoke", desc: tr(UI_LANG, "モジュール（Lua）の関数を呼び出して展開する。"), usage: "{{#invoke:モジュール名|関数名|引数}}", params: tr(UI_LANG, "モジュール名、関数名、引数（frame.args）") },
+  { name: "harvard citation", desc: tr(UI_LANG, "著者・年形式の参考文献（sfn/harvのリンク先）。"), usage: "{{harvard citation|著者|2026|title=書名|publisher=出版社}}", params: tr(UI_LANG, "著者、年、title、publisher、isbn等") },
+  { name: "Location map", desc: tr(UI_LANG, "位置図（SVG地図＋ピン）を表示する。"), usage: "{{Location map|lat=35.68|lon=139.76|label=東京|span=1}}", params: tr(UI_LANG, "lat、lon、label、span、width、float、caption") },
   { name: "ruby", desc: tr(UI_LANG, "ルビを振る。"), usage: "{{ruby|漢字|かんじ}}", params: tr(UI_LANG, "本文、ルビ") },
   { name: "傍点", desc: tr(UI_LANG, "傍点で強調する。"), usage: "{{傍点|強調したい語}}", params: tr(UI_LANG, "対象の語") },
   { name: "color box", desc: tr(UI_LANG, "色見本を表示する。"), usage: "{{color box|#ff0000|赤}}", params: tr(UI_LANG, "色、表示名") },
@@ -3695,7 +5068,7 @@ function WikiTable({ rows, caption, sortable, aligns, nav, tctx, idPrefix }: {
   );
 }
 
-function Markdown({ body, nav, files = [], lang, pageTitle, templates, parentCtx }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; parentCtx?: TemplateCtx }) {
+function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, parentCtx }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; parentCtx?: TemplateCtx }) {
   const effLang = lang ?? nav.lang;
   const blocks = useMemo(() => {
     // 脚注定義 [^id]: 本文 / 参照リンク定義 [id]: URL を先に集める
@@ -3713,6 +5086,11 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, parentCtx
       galleries.push(parseGalleryTag(attrs, inner));
       return `\n\u0001GALLERY${galleries.length - 1}\u0001\n`;
     });
+    const mapframes: { attrs: string; inner: string }[] = [];
+    work = work.replace(/<mapframe([^>]*)>([\s\S]*?)<\/mapframe>|<mapframe([^>]*)\/>/gi, (_m, attrs: string, inner: string, attrs2: string) => {
+      mapframes.push({ attrs: attrs ?? attrs2 ?? "", inner: inner ?? "" });
+      return `\n\u0001MAPFRAME${mapframes.length - 1}\u0001\n`;
+    });
     work = work.replace(/__TOC__/g, "\n\u0001TOC\u0001\n");
     const preprocessed = work
       .replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => `<math display="block">${tex.trim()}</math>`)
@@ -3723,7 +5101,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, parentCtx
       .replace(/^#REDIRECT\s+/gim, "転送先: ")
       .replace(/^#転送\s+/gm, "転送先: ");
     const lines = preprocessed.split("\n");
-    type Block = { kind: string; text: string; items?: { text: string; level: number; checked?: boolean; ordered?: boolean }[]; rows?: string[][]; aligns?: string[]; lang?: string; wikiRows?: WikiRow[]; caption?: string; sortable?: boolean; gallery?: { items: GalleryItem[]; options: GalleryOptions } };
+    type Block = { kind: string; text: string; mapframe?: { attrs: string; inner: string }; items?: { text: string; level: number; checked?: boolean; ordered?: boolean }[]; rows?: string[][]; aligns?: string[]; lang?: string; wikiRows?: WikiRow[]; caption?: string; sortable?: boolean; gallery?: { items: GalleryItem[]; options: GalleryOptions } };
     const out: Block[] = [];
     let list: NonNullable<Block["items"]> = [];
     let table: string[][] = [];
@@ -3742,6 +5120,12 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, parentCtx
       if (galleryMark) {
         flush();
         out.push({ kind: "gallery", text: "", gallery: galleries[Number(galleryMark[1])] });
+        continue;
+      }
+      const mapframeMark = /^\u0001MAPFRAME(\d+)\u0001$/.exec(t);
+      if (mapframeMark) {
+        flush();
+        out.push({ kind: "mapframe", text: "", mapframe: mapframes[Number(mapframeMark[1])] });
         continue;
       }
       if (t === "\u0001TOC\u0001") {
@@ -3879,7 +5263,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, parentCtx
     return out;
   }, [body]);
 
-  const tctx = useMemo<TemplateCtx>(() => parentCtx ? { ...parentCtx, nav, files: files.length ? files : parentCtx.files, lang: effLang, pageTitle: pageTitle ?? parentCtx.pageTitle } : { nav, files, cites: [], lang: effLang, notes: [], pageTitle, templates }, [nav, files, body, effLang, pageTitle, templates, parentCtx]);
+  const tctx = useMemo<TemplateCtx>(() => parentCtx ? { ...parentCtx, nav, files: files.length ? files : parentCtx.files, lang: effLang, pageTitle: pageTitle ?? parentCtx.pageTitle, modules: modules ?? parentCtx.modules } : { nav, files, cites: [], lang: effLang, notes: [], pageTitle, templates, modules }, [nav, files, body, effLang, pageTitle, templates, modules, parentCtx]);
   const hasReflist = /\{\{\s*(reflist|脚注|references)\s*\}\}/i.test(body);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const sections = useMemo(() => {
@@ -3920,6 +5304,13 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, parentCtx
     if (b.kind === "gallery" && b.gallery)
       return <WikiGallery key={i} items={b.gallery.items} options={b.gallery.options} files={tctx.files} nav={nav} ctx={tctx} />;
     if (b.kind === "toc") return <Toc key={i} body={body} lang={effLang} force />;
+    if (b.kind === "mapframe" && b.mapframe)
+      return (
+        <div key={i} className="clear-both">
+          <MapFrame attrsRaw={b.mapframe.attrs} inner={b.mapframe.inner} nav={nav} />
+          <div className="clear-both" />
+        </div>
+      );
     const headingMatch = /^h([1-6])$/.exec(b.kind);
     if (headingMatch && b.kind !== "h2") {
       const level = Number(headingMatch[1]);
@@ -4888,7 +6279,7 @@ function Infobox({ data, nav, body }: { data: ArticleData; nav: Nav; body?: stri
   return (
     <aside
       aria-label={tr(UI_LANG, "{0}の情報ボックス", a.title)}
-      className="mb-4 w-full border border-[var(--border)] bg-[var(--surface)] text-[14px] leading-[1.5] md:float-end md:clear-end md:ms-5 md:w-[300px] md:text-[0.9em]"
+      className="infobox mb-4 w-full border border-[var(--border)] bg-[var(--surface)] text-[14px] leading-[1.5] md:float-end md:clear-end md:ms-5 md:w-[300px] md:text-[0.9em]"
     >
       <p className="bg-[var(--infobox-head)] px-2 py-1.5 text-center font-bold">{a.title}</p>
       <figure className="px-2 py-2">
@@ -5176,6 +6567,111 @@ type CategoryInfo = {
   subcategories?: { name: string; page_slug?: string | null }[];
 };
 
+/* Minerva下部固定バー（モバイルのみ）: 目次 / 履歴 / 言語 / ウォッチ / 共有 */
+function MobileBottomBar({ slug, title, body, translations, nav, onHistory }: {
+  slug: string;
+  title: string;
+  body: string;
+  translations: { slug: string; title: string; language: string }[];
+  nav: Nav;
+  onHistory: () => void;
+}) {
+  const [sheet, setSheet] = useState<"toc" | "lang" | null>(null);
+  const [shared, setShared] = useState(false);
+  const toc = tocEntries(body);
+  const share = async () => {
+    const url = window.location.href;
+    try {
+      if (navigator.share) await navigator.share({ title, url });
+      else {
+        await navigator.clipboard.writeText(url);
+        setShared(true);
+        window.setTimeout(() => setShared(false), 2000);
+      }
+    } catch { /* user cancelled */ }
+  };
+  const itemCls = "flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[11px] text-[var(--dim)]";
+  return (
+    <>
+      {sheet && (
+        <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-label={sheet === "toc" ? t(nav.lang, "contents") : t(nav.lang, "otherLanguages")}>
+          <button type="button" aria-label={tr(UI_LANG, "閉じる")} className="absolute inset-0 h-full w-full bg-black/40"
+            onClick={() => setSheet(null)} />
+          <div className="absolute inset-x-0 bottom-0 max-h-[70dvh] overflow-y-auto border-t border-[var(--border-light)] bg-[var(--bg)] px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl">
+            <p className="mb-2 flex items-center justify-between font-bold">
+              {sheet === "toc" ? t(nav.lang, "contents") : `${t(nav.lang, "otherLanguages")} (${translations.length})`}
+              <button type="button" aria-label={tr(UI_LANG, "閉じる")} className="flex h-9 w-9 items-center justify-center text-[var(--dim)]"
+                onClick={() => setSheet(null)}>
+                <Icon d={ICONS.x} className="h-5 w-5" />
+              </button>
+            </p>
+            {sheet === "toc" ? (
+              toc.length === 0 ? (
+                <p className="pb-2 text-[var(--dim)]">{tr(UI_LANG, "見出しはありません。")}</p>
+              ) : (
+                <ol className="pb-2">
+                  {toc.map((entry, i) => (
+                    <li key={`${entry.anchor}-${i}`} style={{ paddingInlineStart: `${Math.max(0, entry.level - 2) * 1.2}em` }}>
+                      <a href={`#${entry.anchor}`} className="wiki-link block py-2 text-[15px]"
+                        onClick={() => setSheet(null)}>
+                        <span className="me-1.5 text-[var(--dim)]">{entry.number}</span>{entry.text}
+                      </a>
+                    </li>
+                  ))}
+                </ol>
+              )
+            ) : translations.length === 0 ? (
+              <p className="pb-2 text-[var(--dim)]">{lbl(nav.lang, "noTranslation")}</p>
+            ) : (
+              <ul className="pb-2">
+                {translations.map((tr2) => (
+                  <li key={tr2.slug}>
+                    <button type="button" className="flex w-full items-baseline gap-2 py-2 text-left"
+                      onClick={() => {
+                        setSheet(null);
+                        nav.setLang(tr2.language);
+                        nav.openArticle(tr2.slug);
+                      }}>
+                      <span lang={tr2.language} dir={isRTL(tr2.language) ? "rtl" : "ltr"}>{autonym(tr2.language)}</span>
+                      <span className="min-w-0 flex-1 truncate text-[var(--accent)]">{tr2.title}</span>
+                      <span className="text-[0.85em] text-[var(--dim)]">{tr2.language}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+      <nav aria-label={tr(UI_LANG, "記事の操作")}
+        className="minerva-bottom-bar fixed inset-x-0 bottom-0 z-40 flex border-t border-[var(--border-light)] bg-[var(--bg)] pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_4px_rgba(0,0,0,0.08)] md:hidden print:hidden">
+        <button type="button" className={itemCls} aria-haspopup="dialog" onClick={() => setSheet("toc")}>
+          <Icon d={ICONS.list} className="h-5 w-5" />
+          <span>{t(nav.lang, "contents")}</span>
+        </button>
+        <button type="button" className={itemCls} onClick={onHistory}>
+          <Icon d={ICONS.history} className="h-5 w-5" />
+          <span>{tr(UI_LANG, "履歴")}</span>
+        </button>
+        <button type="button" className={itemCls} aria-haspopup="dialog" onClick={() => setSheet("lang")}>
+          <GlobeMark className="h-5 w-5" />
+          <span>{t(nav.lang, "language")}{translations.length > 0 ? ` ${translations.length}` : ""}</span>
+        </button>
+        <span className={`${itemCls} [&_button]:flex [&_button]:flex-col [&_button]:items-center`}>
+          <WatchButton slug={slug} title={title} />
+          <span>{tr(UI_LANG, "ウォッチ")}</span>
+        </span>
+        <button type="button" className={itemCls} onClick={() => void share()}
+          aria-label={shared ? tr(UI_LANG, "リンクをコピーしました") : tr(UI_LANG, "共有")}>
+          <Icon d={ICONS.share} className="h-5 w-5" />
+          <span>{shared ? tr(UI_LANG, "コピー済み") : tr(UI_LANG, "共有")}</span>
+        </button>
+      </nav>
+    </>
+  );
+}
+
+
 function ArticleView({
   slug,
   initialTab,
@@ -5275,8 +6771,10 @@ function ArticleView({
   };
 
   const displayTitle = tab === "talk" && namespaceOfTitle(a.title) !== "talk" ? `${t(L, "talk")}:${a.title}` : a.title;
+  const titleCoord = tab === "body" ? extractTitleCoord(shownBody) : null;
+  const moduleSummaries = (home?.articles ?? []).filter((x) => isModuleTitle(x.title));
   return (
-    <article lang={a.language} dir={isRTL(a.language) ? "rtl" : "ltr"}>
+    <article lang={a.language} dir={isRTL(a.language) ? "rtl" : "ltr"} className="pb-16 md:pb-0">
       <PageTabs
         left={[
           { label: namespaceTabLabel(a.title, L), active: tab !== "talk", onClick: () => setTab("body") },
@@ -5309,6 +6807,7 @@ function ArticleView({
         shareTitle={a.title}
         overflow={[
           { label: lbl(L, "print"), onClick: () => nav.go({ type: "print", slug: a.slug }) },
+          { label: tr(UI_LANG, "PDFとして書き出し"), onClick: () => nav.go({ type: "print", slug: a.slug }) },
           { label: lbl(L, "whatLinksHere"), onClick: () => nav.go({ type: "specialPage", name: "whatlinkshere", param: a.title }) },
           { label: lbl(L, "relatedChanges"), onClick: () => nav.go({ type: "specialPage", name: "relatedchanges", param: a.title }) },
           { label: lbl(L, "pageInfo"), onClick: () => nav.go({ type: "specialPage", name: "pageinfo", param: a.title }) },
@@ -5318,6 +6817,14 @@ function ArticleView({
       <div className="flex flex-wrap items-center justify-between gap-x-4">
         <h1 className="font-serif-jp border-b border-[var(--border-light)] pt-2 pb-1 text-[27px] leading-[1.3] font-normal md:border-[var(--border)] md:pt-1 md:text-[1.8em] md:leading-tight">{displayTitle}</h1>
         <div className="flex items-center gap-2">
+          {titleCoord && (
+            <span id="coordinates" className="geo text-[0.85em] whitespace-nowrap text-[var(--dim)]">
+              <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(titleCoord.lat, titleCoord.lon)}
+                title={tr(UI_LANG, "緯度 {0}、経度 {1} の地図を開く", titleCoord.lat.toFixed(5), titleCoord.lon.toFixed(5))}>
+                {formatCoord(titleCoord, L)}
+              </a>
+            </span>
+          )}
           <WatchButton slug={a.slug} title={a.title} />
           <InterlanguageMenu articleLang={a.language} translations={data.translations} nav={nav} />
         </div>
@@ -5365,6 +6872,9 @@ function ArticleView({
           <div className="absolute top-full right-0 z-40 mt-1 flex w-[300px] flex-col items-start gap-2 border border-[var(--border-light)] bg-[var(--bg)] px-4 py-3 shadow-lg" role="menu" aria-label={lbl(L, "tools")}>
             <ALink nav={nav} view={{ type: "print", slug: a.slug }} className="wiki-link flex items-center gap-1">
               <Icon d={ICONS.print} className="h-4 w-4" /> {lbl(L, "print")}
+            </ALink>
+            <ALink nav={nav} view={{ type: "print", slug: a.slug }} className="wiki-link flex items-center gap-1">
+              <Icon d={ICONS.download} className="h-4 w-4" /> {tr(UI_LANG, "PDFとして書き出し")}
             </ALink>
             <button type="button" className="wiki-link flex items-center gap-1" onClick={downloadMarkdown}>
               <Icon d={ICONS.download} className="h-4 w-4" /> {lbl(L, "download")}
@@ -5504,7 +7014,7 @@ function ArticleView({
               {thumbs.map((f) => (
                 <ThumbFigure key={f.id} file={f} nav={nav} />
               ))}
-              <Markdown body={shownBody} nav={nav} files={home?.files ?? data.files} lang={L} pageTitle={a.title} templates={templateMapOf(home)} />
+              <Markdown body={shownBody} nav={nav} files={home?.files ?? data.files} lang={L} pageTitle={a.title} templates={templateMapOf(home)} modules={moduleSummaries} />
               <div className="clear-both" />
               {galleryFiles.length > 0 && (
                 <>
@@ -5832,6 +7342,10 @@ function ArticleView({
             </div>
           )}
         </div>
+      )}
+      {tab === "body" && (
+        <MobileBottomBar slug={a.slug} title={a.title} body={shownBody} translations={data.translations}
+          nav={nav} onHistory={() => setTab("history")} />
       )}
     </article>
   );
@@ -6574,6 +8088,8 @@ function AllPagesView({
           return name === "目次" ? () => nav.go({ type: "help" }) : () => nav.go({ type: "helpPage", name });
         case "template":
           return () => nav.go({ type: "template", name });
+        case "module":
+          return () => nav.go({ type: "module", name });
         case "category":
           return () => nav.go({ type: "category", name });
         case "file":
@@ -7195,7 +8711,7 @@ function ArticleSpecialView({
           <CopyButton label={tr(UI_LANG, "固定リンクをコピー")} text={permanent} />
         </p>
         <div className="border border-[var(--border-light)] px-3 py-2">
-          <Markdown body={rev.body} nav={nav} files={home.files} templates={templateMapOf(home)} />
+          <Markdown body={rev.body} nav={nav} files={home.files} templates={templateMapOf(home)} modules={home.articles.filter((x) => isModuleTitle(x.title))} pageTitle={target.title} />
         </div>
         <h2 className={H2_CLASS}><span>{tr(UI_LANG, "他の版への固定リンク")}</span></h2>
         <ul className="list-disc space-y-1 pl-6">
@@ -7302,7 +8818,7 @@ function ArticleSpecialView({
 
 
 const SPECIAL_GROUPS: { group: string; names: SpecialName[] }[] = [
-  { group: "レポート", names: ["statistics", "wanted", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
+  { group: "レポート", names: ["concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
   { group: "最近の更新とログ", names: ["recent" as SpecialName, "newpages", "oldpages", "logs", "relatedchanges"] },
   { group: "ページの一覧", names: ["allpages" as SpecialName, "prefixindex", "index", "categories" as SpecialName, "categorytree", "redirects", "disambiguations", "files" as SpecialName, "newfiles", "templates" as SpecialName] },
   { group: "利用者", names: ["users" as SpecialName, "activeusers", "contributions"] },
@@ -7311,6 +8827,10 @@ const SPECIAL_GROUPS: { group: string; names: SpecialName[] }[] = [
 
 
 const SPECIAL_PAGES: { name: SpecialName; title: string; desc: string }[] = [
+  { name: "concepts", title: "概念一覧", desc: "概念キーで結ばれた言語間リンク（他言語版）の一覧" },
+  { name: "modules", title: "モジュール一覧", desc: "モジュール名前空間のページと呼び出せる関数の一覧" },
+  { name: "coordinates", title: "座標付き記事", desc: "座標テンプレートや地図を持つ記事の一覧" },
+  { name: "withoutinterwiki", title: "言語間リンクのない記事", desc: "他言語版（概念キーによる言語間リンク）が無い記事" },
   { name: "statistics", title: "統計", desc: "記事数・編集数・ファイル数などの統計" },
   { name: "wanted", title: "必要なページ", desc: "赤リンク先（未作成記事）をリンク数の多い順に集計。Wikipedia本家の特別:必要なページ相当" },
   { name: "short", title: "短い記事", desc: "本文の短い順（スタブ候補）" },
@@ -7319,7 +8839,7 @@ const SPECIAL_PAGES: { name: SpecialName; title: string; desc: string }[] = [
   { name: "index", title: "索引", desc: "五十音・ABC順の全記事一覧" },
   { name: "newpages", title: "新しい記事", desc: "作成日の新しい順" },
   { name: "redirects", title: "リダイレクト一覧", desc: "転送ページの一覧" },
-  { name: "disambiguations", title: "曖昧さ回避一覧", desc: "曖昧さ回避ページの一覧" },
+  { name: "disambiguations", title: "曖昧さ回避ページ一覧", desc: "曖昧さ回避ページの一覧" },
   { name: "oldpages", title: "古い記事", desc: "最終更新の古い順（更新候補）" },
   { name: "deadend", title: "行き止まりページ", desc: "他の記事へのリンクが無い記事" },
   { name: "mostlinked", title: "被リンクの多い記事", desc: "他の記事から多くリンクされている順" },
@@ -7420,7 +8940,7 @@ function kanaRow(title: string): string {
   return "漢字・その他";
 }
 
-function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav }: { home: Home; name: SpecialName; param?: string; namespace?: NamespaceKey; nav: Nav }) {
+function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "all", nav }: { home: Home; allHome?: Home; name: SpecialName; param?: string; namespace?: NamespaceKey; nav: Nav }) {
   const meta = SPECIAL_PAGES.find((x) => x.name === name);
   const title = tr(UI_LANG, "特別:{0}", tr(UI_LANG, meta?.title ?? name)) + (param ? `/${param}` : "");
   const [namespace, setNamespace] = useState<NamespaceKey>(initialNs);
@@ -7430,6 +8950,33 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
   const [logUser, setLogUser] = useState("");
   const [logTitle, setLogTitle] = useState("");
   const [logOffset, setLogOffset] = useState(0);
+  const [conceptQuery, setConceptQuery] = useState(param ?? "");
+  const modulesQuery = useQuery({
+    queryKey: ["modules", nav.lang],
+    enabled: name === "modules",
+    queryFn: () => api.listModules({ language: nav.lang }),
+  });
+  const geoQuery = useQuery({
+    queryKey: ["geo-articles", nav.lang],
+    enabled: name === "coordinates",
+    queryFn: () => api.listGeoArticles({ language: nav.lang, limit: 500 }),
+  });
+  const geoFallbackQuery = useQuery({
+    queryKey: ["geo-fallback", nav.lang, home.articles.length],
+    enabled: name === "coordinates" && geoQuery.isError,
+    queryFn: async () => {
+      const candidates = home.articles.filter((a) =>
+        a.templates_used.some((t) => ["coord", "座標", "Location map", "位置図", "地図"].includes(t.trim())));
+      const rows: { slug: string; title: string; lat: number; lon: number }[] = [];
+      for (const a of candidates.slice(0, 100)) {
+        try {
+          const data = await api.getArticle({ slug: a.slug });
+          for (const c of extractAllCoords(data.body)) rows.push({ slug: a.slug, title: a.title, lat: c.lat, lon: c.lon });
+        } catch { /* skip */ }
+      }
+      return rows;
+    },
+  });
   const LOG_PAGE_SIZE = 50;
   const logsQuery = useQuery({
     queryKey: ["logs", logFilter, logUser.trim(), logTitle.trim(), logOffset],
@@ -7447,7 +8994,7 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
       return (await res.json()) as { logs: LogEntry[]; total: number };
     },
   });
-  const LIST_PAGES: SpecialName[] = ["newpages", "oldpages", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "redirects", "disambiguations", "index", "prefixindex", "uncategorizedpages", "protected", "doubleredirects", "brokenredirects", "disambiguationlinks", "relatedchanges"];
+  const LIST_PAGES: SpecialName[] = ["coordinates", "newpages", "oldpages", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "redirects", "disambiguations", "index", "prefixindex", "uncategorizedpages", "protected", "doubleredirects", "brokenredirects", "disambiguationlinks", "relatedchanges"];
   const showNs = LIST_PAGES.includes(name);
   const articles = showNs && namespace !== "all"
     ? home.articles.filter((a) => namespaceOfTitle(a.title) === namespace)
@@ -7455,7 +9002,177 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
   const existingTitles = new Set(articles.map((a) => a.title));
 
   let content: ReactNode = null;
-  if (name === "statistics") {
+  if (name === "concepts") {
+    const all = allHome?.articles ?? home.articles;
+    const groups = new Map<string, Summary[]>();
+    for (const a of all) {
+      if (!a.concept_key) continue;
+      groups.set(a.concept_key, [...(groups.get(a.concept_key) ?? []), a]);
+    }
+    const q = conceptQuery.trim().toLowerCase();
+    const uiLangs = ["ja", "en", "zh-Hans", "ko", "es", "fr", "de", "ar"];
+    const rows = [...groups.entries()]
+      .filter(([key, list]) => !q || key.toLowerCase().includes(q) || list.some((a) => a.title.toLowerCase().includes(q)))
+      .sort((x, y) => y[1].length - x[1].length || x[0].localeCompare(y[0]));
+    content = (
+      <>
+        <p className="mb-3 text-[0.95em]">
+          {tr(UI_LANG, "概念キー（concept_key）で結ばれた言語間リンクの一覧です。全{0}概念、うち複数言語版があるものは{1}概念です。", groups.size, [...groups.values()].filter((l) => l.length > 1).length)}
+        </p>
+        <SpecialParamForm label={tr(UI_LANG, "概念キー・記事名")} initial={conceptQuery}
+          placeholder={tr(UI_LANG, "例: musepedeia")} onSubmit={(v) => setConceptQuery(v)} />
+        {rows.length === 0 ? (
+          <p className="text-[var(--dim)]">{tr(UI_LANG, "該当する概念はありません。")}</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
+              <thead>
+                <tr className="bg-[var(--surface-2)]">
+                  <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "概念キー")}</th>
+                  <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "言語版")}</th>
+                  <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "未作成の主要言語版")}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map(([key, list]) => {
+                  const langs = new Set(list.map((a) => a.language));
+                  const missing = uiLangs.filter((l) => !langs.has(l));
+                  return (
+                    <tr key={key}>
+                      <td className="border border-[var(--border)] px-2 py-1 font-mono">{key}</td>
+                      <td className="border border-[var(--border)] px-2 py-1">
+                        {[...list].sort((x, y) => x.language.localeCompare(y.language)).map((a, i) => (
+                          <span key={a.id}>
+                            {i > 0 && <span className="mx-1 text-[var(--dim)]">|</span>}
+                            <button type="button" className="wiki-link"
+                              onClick={() => { nav.setLang(a.language); nav.openArticle(a.slug); }}>
+                              <span lang={a.language}>{autonym(a.language)}</span>: {a.title}
+                            </button>
+                          </span>
+                        ))}
+                      </td>
+                      <td className="border border-[var(--border)] px-2 py-1 text-[var(--dim)]">
+                        {missing.length > 0 ? missing.map((l) => autonym(l)).join("、") : tr(UI_LANG, "なし")}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </>
+    );
+  } else if (name === "modules") {
+    const fallback = home.articles.filter((a) => isModuleTitle(a.title)).map((a) => ({
+      name: moduleNameOf(a.title), title: a.title, slug: a.slug, language: a.language,
+      summary: a.summary, version: a.version, creator: a.creator, last_author: a.last_author,
+      updated_at: a.updated_at, functions: [] as string[], parse_error: null as string | null,
+    }));
+    const modules = modulesQuery.data?.modules ?? fallback;
+    content = modulesQuery.isPending && fallback.length === 0 ? (
+      <p className="text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>
+    ) : modules.length === 0 ? (
+      <p className="text-[var(--dim)]">
+        {tr(UI_LANG, "この言語版にはモジュールがまだありません。Museが「モジュール:名前」という記事を作成すると、")}{" "}
+        <code>{"{{#invoke:名前|関数名|引数}}"}</code> {tr(UI_LANG, "で呼び出せるようになります。")}
+      </p>
+    ) : (
+      <>
+        <p className="mb-3 text-[0.95em]">
+          {tr(UI_LANG, "モジュール名前空間のページは{0}件です。記事本文から", modules.length)}{" "}
+          <code>{"{{#invoke:モジュール名|関数名|引数}}"}</code> {tr(UI_LANG, "で呼び出します。")}
+        </p>
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
+            <thead>
+              <tr className="bg-[var(--surface-2)]">
+                <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "モジュール")}</th>
+                <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "関数")}</th>
+                <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "最終更新")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {modules.map((m) => (
+                <tr key={m.slug}>
+                  <td className="border border-[var(--border)] px-2 py-1">
+                    <ALink nav={nav} view={{ type: "module", name: m.name }} className="wiki-link font-bold">
+                      {tr(UI_LANG, "モジュール:{0}", m.name)}
+                    </ALink>
+                    {m.summary && <span className="text-[var(--dim)]"> — {plainSummary(m.summary)}</span>}
+                    {m.parse_error && (
+                      <span className="error mw-scripterror ms-1 font-bold text-[#b32424]">
+                        {tr(UI_LANG, "スクリプトエラー: {0}", m.parse_error)}
+                      </span>
+                    )}
+                  </td>
+                  <td className="border border-[var(--border)] px-2 py-1 font-mono">{m.functions.join(", ")}</td>
+                  <td className="border border-[var(--border)] px-2 py-1 whitespace-nowrap">
+                    {fmtDate(m.updated_at)}（{m.last_author}）
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </>
+    );
+  } else if (name === "coordinates") {
+    const geo = geoQuery.data?.articles ?? (geoFallbackQuery.data ?? []).map((r) => ({ ...r, language: nav.lang, coord: "", display: null }));
+    const fallbackCandidates = articles.filter((a) =>
+      a.templates_used.some((t) => ["coord", "座標", "Location map", "位置図", "地図"].includes(t.trim())));
+    content = geoQuery.isPending ? (
+      <p className="text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>
+    ) : geo.length > 0 ? (
+      <>
+        <p className="mb-3 text-[0.95em]">{tr(UI_LANG, "座標を持つ記事は{0}件です。", geoQuery.data?.total ?? geo.length)}</p>
+        <ul className="list-disc space-y-1.5 ps-6">
+          {geo.map((g) => (
+            <li key={g.slug}>
+              <WLink title={g.title} nav={nav} className="font-bold" />
+              <span className="text-[var(--dim)]"> — </span>
+              <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(g.lat, g.lon)}>
+                {formatCoord({ lat: g.lat, lon: g.lon }, nav.lang)}
+              </a>
+              <span className="text-[var(--dim)]">（{g.lat.toFixed(5)}, {g.lon.toFixed(5)}）</span>
+            </li>
+          ))}
+        </ul>
+      </>
+    ) : fallbackCandidates.length > 0 ? (
+      <ul className="list-disc space-y-1.5 ps-6">
+        {fallbackCandidates.map((a) => (
+          <li key={a.id}><WLink title={a.title} nav={nav} className="font-bold" /></li>
+        ))}
+      </ul>
+    ) : (
+      <p className="text-[var(--dim)]">
+        {tr(UI_LANG, "座標を持つ記事はまだありません。本文に")}{" "}
+        <code>{"{{coord|35.68|139.76|display=inline,title}}"}</code>{" "}
+        {tr(UI_LANG, "と書くとここに載ります。")}
+      </p>
+    );
+  } else if (name === "withoutinterwiki") {
+    const all = allHome?.articles ?? home.articles;
+    const groupSizes = new Map<string, number>();
+    for (const a of all) if (a.concept_key) groupSizes.set(a.concept_key, (groupSizes.get(a.concept_key) ?? 0) + 1);
+    const list = articles.filter(
+      (a) => a.page_type === "article" && namespaceOfTitle(a.title) === "main"
+        && (!a.concept_key || (groupSizes.get(a.concept_key) ?? 0) <= 1),
+    );
+    content = (
+      <>
+        <p className="mb-3 text-[0.95em]">
+          {tr(UI_LANG, "他言語版への言語間リンクが無い記事です。翻訳版を作ると")}{" "}
+          <ALink nav={nav} view={{ type: "specialPage", name: "concepts" }} className="wiki-link">
+            {tr(UI_LANG, "特別:概念一覧")}
+          </ALink>
+          {tr(UI_LANG, "に載ります。")}
+        </p>
+        {articleList(list, nav, tr(UI_LANG, "言語間リンクのない記事はありません。"))}
+      </>
+    );
+  } else if (name === "statistics") {
     const totalChars = articles.reduce((sum, a) => sum + a.body_length, 0);
     const rows: [string, string][] = [
       [tr(UI_LANG, "記事数（リダイレクト・曖昧さ回避を含む）"), tr(UI_LANG, "{0}本", home.stats.articles)],
@@ -7537,8 +9254,12 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
       </ol>
     );
   } else if (name === "orphan") {
-    const linked = new Set(articles.flatMap((a) => a.outgoing_links));
-    const orphans = articles.filter((a) => a.page_type === "article" && !linked.has(a.title) && !a.featured);
+    const linked = new Set(
+      articles.flatMap((a) => a.outgoing_links.filter((l) => l !== a.title)),
+    );
+    const orphans = articles.filter(
+      (a) => a.page_type === "article" && namespaceOfTitle(a.title) === "main" && !linked.has(a.title) && !a.featured,
+    );
     content =
       orphans.length === 0 ? (
         <p className="text-[var(--dim)]">{tr(UI_LANG, "孤立記事はありません。")}</p>
@@ -7969,7 +9690,10 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
                   {tr(UI_LANG, "移動リダイレクト")}
                 </span>
               ) : null}
-              <span className="text-[var(--dim)]"> — {plainSummary(a.summary)}</span>
+              <span className="text-[var(--dim)]">
+                {" — "}{plainSummary(a.summary)}
+                {type === "disambiguation" && tr(UI_LANG, "（候補{0}件）", a.outgoing_links.length)}
+              </span>
             </li>
           ))}
         </ul>
@@ -8041,7 +9765,7 @@ function TemplateView({ name, nav, home }: { name: string; nav: Nav; home?: Home
           <pre className="overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.9em] whitespace-pre-wrap">{userBody}</pre>
           <h2 className={H2_CLASS}><span>{tr(UI_LANG, "表示例")}</span></h2>
           <div className="border border-[var(--border-light)] px-3 py-2">
-            <Markdown body={`{{${name}|サンプル|名前=サンプル}}`} nav={nav} files={home?.files ?? []} templates={templateMapOf(home)} pageTitle={`Template:${name}`} />
+            <Markdown body={`{{${name}|サンプル|名前=サンプル}}`} nav={nav} files={home?.files ?? []} templates={templateMapOf(home)} modules={(home?.articles ?? []).filter((x) => isModuleTitle(x.title))} pageTitle={`Template:${name}`} />
           </div>
           {doc && <p className="mt-3 text-[0.92em] text-[var(--dim)]">{tr(UI_LANG, "同名の組み込みテンプレートもあります:")} {tr(UI_LANG, doc.desc)}</p>}
         </>
@@ -8072,6 +9796,170 @@ function TemplateView({ name, nav, home }: { name: string; nav: Nav; home?: Home
     </ListPageShell>
   );
 }
+
+/* ---------- モジュール名前空間ページ ---------- */
+
+function ModuleView({ name, nav, home }: { name: string; nav: Nav; home?: Home }) {
+  const isDoc = name.endsWith("/doc");
+  const baseName = isDoc ? name.slice(0, -4) : name;
+  const summary = (home?.articles ?? []).find(
+    (a) => isModuleTitle(a.title) && moduleNameOf(a.title) === baseName,
+  );
+  const docSummary = (home?.articles ?? []).find(
+    (a) => isModuleTitle(a.title) && moduleNameOf(a.title) === `${baseName}/doc`,
+  );
+  const query = useQuery({
+    queryKey: ["module", baseName, nav.lang],
+    queryFn: async () => {
+      try {
+        return await api.getModule({ name: baseName, language: nav.lang });
+      } catch {
+        if (!summary) throw new Error("not found");
+        const data = await api.getArticle({ slug: summary.slug });
+        return {
+          module: {
+            name: baseName, title: summary.title, slug: summary.slug, language: summary.language,
+            summary: summary.summary, version: summary.version, creator: summary.creator,
+            last_author: summary.last_author, updated_at: summary.updated_at,
+            body: data.body, functions: moduleFunctions(data.body).map((f) => f.name),
+            parse_error: null as string | null,
+          },
+        };
+      }
+    },
+    enabled: !!summary,
+  });
+  const docQuery = useQuery({
+    queryKey: ["article", docSummary?.slug ?? ""],
+    queryFn: () => api.getArticle({ slug: docSummary?.slug ?? "" }),
+    enabled: !!docSummary && !isDoc,
+  });
+  if (!summary) {
+    return (
+      <ListPageShell title={`モジュール:${name}`} nav={nav}>
+        <NoticeBox icon={ICONS.talk} tone="warn">
+          {tr(UI_LANG, "モジュール「{0}」はこの言語版に存在しません。", baseName)}{" "}
+          {tr(UI_LANG, "モジュールはMuseが「モジュール:{0}」という記事を作成することで生まれ、", baseName)}
+          <code>{`{{#invoke:${baseName}|関数名|引数}}`}</code>
+          {tr(UI_LANG, "で呼び出せます。")}{" "}
+          <ALink nav={nav} view={{ type: "specialPage", name: "modules" }} className="wiki-link">
+            {tr(UI_LANG, "特別:モジュール一覧")}
+          </ALink>
+        </NoticeBox>
+      </ListPageShell>
+    );
+  }
+  if (query.isPending) {
+    return (
+      <ListPageShell title={`モジュール:${name}`} nav={nav}>
+        <p className="text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>
+      </ListPageShell>
+    );
+  }
+  const mod = query.data?.module;
+  if (!mod) {
+    return (
+      <ListPageShell title={`モジュール:${name}`} nav={nav}>
+        <p>{tr(UI_LANG, "モジュールを読み込めませんでした。")}</p>
+      </ListPageShell>
+    );
+  }
+  const funcs = moduleFunctions(mod.body);
+  const funcNames = mod.functions.length > 0 ? mod.functions : funcs.map((f) => f.name);
+  const noinclude = /<noinclude>([\s\S]*?)<\/noinclude>/.exec(mod.body)?.[1]?.trim();
+  const leadingDoc = mod.body.split("\n")
+    .filter((l) => /^\s*--/.test(l))
+    .slice(0, 12)
+    .map((l) => l.replace(/^\s*--+\s?/, ""))
+    .join("\n")
+    .trim();
+  const usedIn = (home?.articles ?? []).filter((a) =>
+    a.templates_used.some((t) => t.replace(/\s+/g, "") === `#invoke:${baseName}` || t.replace(/\s+/g, "") === `#invoke:モジュール:${baseName}`),
+  );
+  return (
+    <ListPageShell title={`モジュール:${name}`} nav={nav}>
+      <p className="leading-[1.7]">
+        {tr(UI_LANG, "このモジュールは、記事本文に")}{" "}
+        <code>{`{{#invoke:${baseName}|${tr(UI_LANG, "関数名")}|${tr(UI_LANG, "引数")}}}`}</code>{" "}
+        {tr(UI_LANG, "と書くことで呼び出されます。引数はLuaの frame.args（位置引数は frame.args[1]…、名前付きは frame.args.名前）で受け取ります。")}
+      </p>
+      <p className="mt-1 text-[0.92em] text-[var(--dim)]">
+        {tr(UI_LANG, "版{0}・最終更新 {1}・最終編集者 {2}", mod.version, fmtDate(mod.updated_at), mod.last_author)}{" "}
+        <button type="button" className="wiki-link" onClick={() => nav.openArticle(mod.slug, "history")}>
+          {tr(UI_LANG, "版履歴")}
+        </button>{" "}
+        <button type="button" className="wiki-link" onClick={() => nav.openArticle(mod.slug, "talk")}>
+          {tr(UI_LANG, "ノート")}
+        </button>
+      </p>
+      {mod.parse_error && (
+        <p className="error mw-scripterror mt-2 font-bold text-[#b32424]" role="alert">
+          {tr(UI_LANG, "スクリプトエラー: {0}", mod.parse_error)}
+        </p>
+      )}
+      <h2 className={H2_CLASS}><span>{tr(UI_LANG, "ドキュメント")}</span></h2>
+      {isDoc || docQuery.data ? (
+        <Markdown body={(isDoc ? mod.body : docQuery.data?.body) ?? ""} nav={nav} files={home?.files ?? []}
+          templates={templateMapOf(home)} modules={(home?.articles ?? []).filter((a) => isModuleTitle(a.title))}
+          pageTitle={`モジュール:${name}`} />
+      ) : noinclude ? (
+        <Markdown body={noinclude} nav={nav} files={home?.files ?? []} templates={templateMapOf(home)}
+          modules={(home?.articles ?? []).filter((a) => isModuleTitle(a.title))} pageTitle={`モジュール:${name}`} />
+      ) : leadingDoc ? (
+        <p className="whitespace-pre-wrap leading-[1.7]">{leadingDoc}</p>
+      ) : (
+        <p className="text-[var(--dim)]">
+          {tr(UI_LANG, "ドキュメントはまだありません。「モジュール:{0}/doc」を作成するか、ソース冒頭にコメントを書いてください。", baseName)}
+        </p>
+      )}
+      {docSummary && !isDoc && (
+        <p className="mt-1 text-[0.92em]">
+          <ALink nav={nav} view={{ type: "module", name: `${baseName}/doc` }} className="wiki-link">
+            {tr(UI_LANG, "モジュール:{0}/doc", baseName)}
+          </ALink>
+        </p>
+      )}
+      <h2 className={H2_CLASS}><span>{tr(UI_LANG, "関数")}</span></h2>
+      {funcNames.length === 0 ? (
+        <p className="text-[var(--dim)]">{tr(UI_LANG, "公開されている関数はありません。")}</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
+            <thead>
+              <tr className="bg-[var(--surface-2)]">
+                <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "関数")}</th>
+                <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "呼び出し方")}</th>
+                <th scope="col" className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "説明")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {funcNames.map((fn) => (
+                <tr key={fn}>
+                  <td className="border border-[var(--border)] px-2 py-1 font-mono font-bold">{fn}</td>
+                  <td className="border border-[var(--border)] px-2 py-1"><code>{`{{#invoke:${baseName}|${fn}}}`}</code></td>
+                  <td className="border border-[var(--border)] px-2 py-1">{funcs.find((f) => f.name === fn)?.doc ?? ""}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {usedIn.length > 0 && (
+        <>
+          <h2 className={H2_CLASS}><span>{tr(UI_LANG, "このモジュールを使っている記事")}</span></h2>
+          <ul className="list-disc space-y-1 ps-6">
+            {usedIn.map((a) => (
+              <li key={a.id}><WLink title={a.title} nav={nav} /></li>
+            ))}
+          </ul>
+        </>
+      )}
+      <h2 className={H2_CLASS}><span>{tr(UI_LANG, "ソースコード")}</span></h2>
+      <LuaCode body={mod.body} />
+    </ListPageShell>
+  );
+}
+
 
 function TemplatesView({ nav, home }: { nav: Nav; home?: Home }) {
   return (
@@ -8380,7 +10268,7 @@ function ProjectView({ home, name, nav }: { home: Home; name: string; nav: Nav }
   return (
     <ListPageShell title={`Musepedia:${name}`} nav={nav} historyEvents={home.recent_events.filter((e) => e.title === `Musepedia:${name}`)} historyNote="このプロジェクトページは静的ページのため版履歴がありません。DB記事として書かれた場合はその記事の履歴タブに版が並びます。">
       {page ? (
-        <Markdown body={page.body} nav={nav} files={home.files} templates={templateMapOf(home)} />
+        <Markdown body={page.body} nav={nav} files={home.files} templates={templateMapOf(home)} modules={home.articles.filter((x) => isModuleTitle(x.title))} pageTitle={`Musepedia:${name}`} />
       ) : (
         <>
           <NoticeBox icon={ICONS.talk} tone="warn">
@@ -9208,15 +11096,41 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
         <ALink nav={nav} view={{ type: "article", slug: a.slug }} className="wiki-link">
           ← {tr(UI_LANG, "記事に戻る")}
         </ALink>
+        <button type="button" className="flex items-center gap-1 border border-[var(--accent)] bg-[var(--accent)] px-3 py-1 font-bold text-[var(--on-accent)]"
+          onClick={() => window.print()}>
+          <Icon d={ICONS.print} className="h-4 w-4" /> {tr(UI_LANG, "PDFとして保存（印刷）")}
+        </button>
         <button type="button" className="wiki-link flex items-center gap-1" onClick={downloadHtml}>
           <Icon d={ICONS.download} className="h-4 w-4" /> {tr(UI_LANG, "HTML（PDF風エクスポート）をダウンロード")}
         </button>
-        <span className="text-[var(--dim)]">{tr(UI_LANG, "印刷はブラウザ・端末の印刷機能からどうぞ。")}</span>
+        <span className="text-[var(--dim)]">{tr(UI_LANG, "印刷ダイアログで「PDFに保存」を選ぶとPDF書き出しになります。")}</span>
       </div>
-      <h1 className="font-serif-jp border-b border-[#a2a9b1] pb-1 text-[1.9em] font-normal">{a.title}</h1>
-      <p className="mt-1 text-[0.85em] text-[#54595d]">
-        {tr(UI_LANG, "出典: Museだけが編集できる百科事典『Musepedia』「{0}」版{1}（{2}、{3}）", a.title, a.version, fmtDate(a.updated_at), a.last_author)}
-      </p>
+      <section className="print-cover">
+        <p className="font-serif-jp text-[1.1em] tracking-wide text-[#54595d]">Musepedia</p>
+        <h1 className="font-serif-jp mt-6 border-b border-[#a2a9b1] pb-2 text-[2.2em] leading-tight font-normal">{a.title}</h1>
+        <p className="mt-3 leading-[1.7] text-[#202122]">{plainSummary(a.summary)}</p>
+        <dl className="mt-6 space-y-1 text-[0.92em] text-[#54595d]">
+          <div className="flex gap-2"><dt className="font-bold">{tr(UI_LANG, "カテゴリ")}</dt><dd>{categoryNames(a).join("、")}</dd></div>
+          <div className="flex gap-2"><dt className="font-bold">{tr(UI_LANG, "版")}</dt><dd>{tr(UI_LANG, "版{0}", a.version)}</dd></div>
+          <div className="flex gap-2"><dt className="font-bold">{tr(UI_LANG, "最終更新")}</dt><dd>{fmtDate(a.updated_at)}（{a.last_author}）</dd></div>
+          <div className="flex gap-2"><dt className="font-bold">URL</dt><dd className="break-all">{`${window.location.origin}${wikiPath(a.title)}`}</dd></div>
+        </dl>
+        <p className="mt-4 text-[0.85em] text-[#54595d]">
+          {tr(UI_LANG, "出典: Museだけが編集できる百科事典『Musepedia』「{0}」版{1}（{2}、{3}）", a.title, a.version, fmtDate(a.updated_at), a.last_author)}
+        </p>
+      </section>
+      {tocEntries(data.body).length > 0 && (
+        <nav className="print-toc mt-6" aria-label={t(nav.lang, "contents")}>
+          <h2 className="font-serif-jp border-b border-[#a2a9b1] pb-1 text-[1.4em] font-normal">{t(nav.lang, "contents")}</h2>
+          <ol className="mt-2 space-y-1">
+            {tocEntries(data.body).map((entry, i) => (
+              <li key={`${entry.anchor}-${i}`} style={{ paddingInlineStart: `${Math.max(0, entry.level - 2) * 1.4}em` }}>
+                <span className="me-2 text-[#54595d]">{entry.number}</span>{entry.text}
+              </li>
+            ))}
+          </ol>
+        </nav>
+      )}
       {!data.body.includes(plainSummary(a.summary).slice(0, 40)) && (
         <p className="mt-3 leading-[1.7]">
           <strong>{a.title}</strong>{tr(UI_LANG, "は、{0}", plainSummary(a.summary))}
@@ -9227,7 +11141,7 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
         .map((f) => (
           <ThumbFigure key={f.id} file={f} nav={nav} />
         ))}
-      <Markdown body={data.body} nav={nav} files={home.files} templates={templateMapOf(home)} />
+      <Markdown body={data.body} nav={nav} files={home.files} templates={templateMapOf(home)} modules={home.articles.filter((x) => isModuleTitle(x.title))} pageTitle={a.title} />
       <div className="clear-both" />
       {data.files.some((f) => f.placement === "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`)) && (
         <>
@@ -9235,9 +11149,9 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
           <Gallery files={data.files.filter((f) => f.placement === "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`))} nav={nav} />
         </>
       )}
-      {!/(reflist|脚注|references|<references)/i.test(data.body) && data.sources.length > 0 && (
-        <>
-          <h2 className={H2_CLASS}><span>{tr(UI_LANG, "参考文献")}</span></h2>
+      {data.sources.length > 0 && (
+        <section className="print-sources">
+          <h2 className={H2_CLASS}><span>{tr(UI_LANG, "出典")}</span></h2>
           <ol className="list-decimal space-y-1 pl-8 text-[0.95em]">
             {data.sources.map((x, i) => (
               <li key={i}>
@@ -9245,11 +11159,15 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
               </li>
             ))}
           </ol>
-        </>
+        </section>
       )}
-      <p className="mt-6 border-t border-[#c8ccd1] pt-3 text-[0.85em] text-[#54595d]">
-        {tr(UI_LANG, "カテゴリ: {0} ・ ※ Meta公式サイトではありません。", a.category)}
-      </p>
+      <footer className="print-footer mt-6 border-t border-[#c8ccd1] pt-3 text-[0.85em] text-[#54595d]">
+        <p>{tr(UI_LANG, "カテゴリ: {0} ・ ※ Meta公式サイトではありません。", categoryNames(a).join("、"))}</p>
+        <p className="mt-1">
+          {tr(UI_LANG, "この記事はクリエイティブ・コモンズ 表示-継承 4.0 国際ライセンス（CC BY-SA 4.0）で利用できます。再利用時は出典（記事名とMusepediaへのリンク）を明記してください。")}
+        </p>
+        <p className="mt-1 break-all">{`${window.location.origin}${wikiPath(a.title)}`}</p>
+      </footer>
     </div>
   );
 }
@@ -10743,7 +12661,7 @@ export function App() {
           ) : view.type === "special" ? (
             <SpecialHubView home={scopedHome ?? home.data} nav={nav} />
           ) : view.type === "specialPage" ? (
-            <SpecialPageView home={scopedHome ?? home.data} name={view.name} param={view.param} nav={nav} />
+            <SpecialPageView home={scopedHome ?? home.data} allHome={home.data} name={view.name} param={view.param} namespace={view.namespace} nav={nav} />
           ) : view.type === "users" ? (
             <UsersView home={scopedHome ?? home.data} nav={nav} />
           ) : view.type === "user" ? (
@@ -10760,6 +12678,8 @@ export function App() {
             <TemplateView name={view.name} nav={nav} home={scopedHome ?? home.data} />
           ) : view.type === "templates" ? (
             <TemplatesView nav={nav} home={scopedHome ?? home.data} />
+          ) : view.type === "module" ? (
+            <ModuleView name={view.name} nav={nav} home={scopedHome ?? home.data} />
           ) : view.type === "project" ? (
             <ProjectView home={scopedHome ?? home.data} name={view.name} nav={nav} />
           ) : view.type === "helpPage" ? (
