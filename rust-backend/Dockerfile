@@ -31,6 +31,7 @@ COPY rust-backend/scripts /app/scripts
 RUN chmod -R a+rX /app/client /app/migrations /app/scripts \
     && mkdir -p /data/blobs && chown -R musepedia /data
 ENV PORT=3000 STATIC_DIR=/app/client/dist BLOB_DIR=/data/blobs
+VOLUME ["/data"]
 USER musepedia
 EXPOSE 3000
 CMD ["/app/musepedia-rust-backend"]
