@@ -53,6 +53,22 @@ const NAMESPACES = [
 ] as const;
 type NamespaceKey = (typeof NAMESPACES)[number]["key"];
 
+/** 記事の全カテゴリ名（複数カテゴリ対応。旧データは主カテゴリのみ）。 */
+function categoryNames(a: Summary): string[] {
+  return a.categories?.length ? a.categories.map((c) => c.name) : [a.category];
+}
+function inCategory(a: Summary, name: string): boolean {
+  return categoryNames(a).includes(name);
+}
+/** 名前空間タブの左ラベル（本家: 記事/ノート、Musepedia/ノート、ヘルプ/ノート等）。 */
+function namespaceTabLabel(title: string, lang: string): string {
+  const ns = namespaceOfTitle(title);
+  if (ns === "main") return t(lang, "article");
+  if (ns === "talk") return t(lang, "talk");
+  const prefix = NAMESPACE_PREFIXES.find((n) => n.key === ns)?.prefix.replace(/:$/, "") ?? "";
+  return tr(lang, prefix);
+}
+
 function namespaceLabel(key: NamespaceKey): string {
   return tr(UI_LANG, NAMESPACES.find((n) => n.key === key)?.label ?? "すべて");
 }
@@ -129,6 +145,8 @@ type View =
 type Nav = {
   go: (v: View) => void;
   openArticle: (slug: string, tab?: ArticleTab) => void;
+  /** タイトル→実slug解決（同名タイトルが複数言語版にある場合は表示言語版を優先）。 */
+  resolveTitle: (title: string) => string;
   random: () => void;
   existing: Set<string>;
   lang: string;
@@ -585,7 +603,7 @@ function WLink({
   children?: ReactNode;
   className?: string;
 }) {
-  const slug = slugOf(title);
+  const slug = nav.resolveTitle(title);
   const bareView = resolveBareTitle(title);
   const exists = titleExists(title, nav.existing);
   return (
@@ -667,27 +685,38 @@ function renderInline(text: string, nav: Nav, keyPrefix: string, ctx?: TemplateC
     buf = buf.replace(/<!--[\s\S]*?-->/g, "")
       .replace(/&nbsp;/g, " ").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
       .replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-    const pattern = /(\\[\\`*_{}\[\]()#+\-.!|~>]|<nowiki>[\s\S]*?<\/nowiki>|<ref(?:\s+name="[^"]*")?\s*\/>|<ref(?:\s+name="[^"]*")?>[\s\S]*?<\/ref>|<references\s*\/>|<math>[\s\S]*?<\/math>|<br\s*\/?>|<(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>(?:[^<]*)<\/(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>|<ruby>[^<]*<rt>[^<]*<\/rt><\/ruby>|!\[[^\]]*\]\([^)]+\)|\[\^[^\]]+\]|~~[^~]+~~|\*\*[^*]+\*\*|__[^_]+__|'''''[^']+'''''|'''[^']+'''|''[^']+''|\*[^*\s][^*]*\*|(?<![\w])_[^_\s][^_]*_(?![\w])|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[https?:\/\/[^\s\]]+(?:\s+[^\]]+)?\]|<https?:\/\/[^>\s]+>|https?:\/\/[^\s<）)]+|ISBN\s*[\d-]{10,17}|DOI\s*10\.\S+|`[^`]+`|~~~~?~?)/g;
+    const pattern = /(\\[\\`*_{}\[\]()#+\-.!|~>]|<nowiki>[\s\S]*?<\/nowiki>|<ref(?:\s+(?:name|group)="[^"]*")*\s*\/>|<ref(?:\s+(?:name|group)="[^"]*")*>[\s\S]*?<\/ref>|<references(?:\s+group="[^"]*")?\s*\/>|<references(?:\s+group="[^"]*")?>[\s\S]*?<\/references>|<math>[\s\S]*?<\/math>|<br\s*\/?>|<(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>(?:[^<]*)<\/(?:small|big|sub|sup|code|kbd|s|u|del|ins|center)>|<ruby>[^<]*<rt>[^<]*<\/rt><\/ruby>|!\[[^\]]*\]\([^)]+\)|\[\^[^\]]+\]|~~[^~]+~~|\*\*[^*]+\*\*|__[^_]+__|'''''[^']+'''''|'''[^']+'''|''[^']+''|\*[^*\s][^*]*\*|(?<![\w])_[^_\s][^_]*_(?![\w])|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[https?:\/\/[^\s\]]+(?:\s+[^\]]+)?\]|<https?:\/\/[^>\s]+>|https?:\/\/[^\s<）)]+|ISBN\s*[\d-]{10,17}|DOI\s*10\.\S+|`[^`]+`|~~~~?~?)/g;
     for (const part of buf.split(pattern).filter((x) => x !== "")) {
       const key = `${keyPrefix}-${k++}`;
-      const refMatch = /^<ref(?:\s+name="([^"]*)")?>([\s\S]*?)<\/ref>$/.exec(part);
-      const refSelf = /^<ref\s+name="([^"]*)"\s*\/>$/.exec(part);
+      const refMatch = /^<ref([^>]*)>([\s\S]*?)<\/ref>$/.exec(part);
+      const refSelf = /^<ref([^>]*)\/>$/.exec(part);
+      const refAttr = (attrs: string | undefined, key2: string) => new RegExp(`${key2}="([^"]*)"`).exec(attrs ?? "")?.[1];
       if (part.startsWith("<nowiki>")) out.push(<span key={key}>{part.slice(8, -9)}</span>);
       else if (refMatch || refSelf) {
         const tctx: TemplateCtx = ctx ?? { nav, files: [], cites: [], lang: nav.lang };
-        const refName = refMatch?.[1] ?? refSelf?.[1];
-        let entry = refName ? tctx.cites.find((c) => c.text === `ref:${refName}`) : undefined;
+        const refName = refAttr(refMatch?.[1] ?? refSelf?.[1], "name");
+        const refGroup = refAttr(refMatch?.[1] ?? refSelf?.[1], "group");
+        let entry = refName ? tctx.cites.find((c) => c.refName === refName && (c.group ?? "") === (refGroup ?? "")) : undefined;
         if (!entry) {
-          entry = { n: tctx.cites.length + 1, text: refName ? `ref:${refName}` : (refMatch?.[2] ?? "") };
-          if (refName && refMatch?.[2]) entry.text = refMatch[2];
-          (entry as { refName?: string }).refName = refName;
+          entry = { n: tctx.cites.filter((c) => (c.group ?? "") === (refGroup ?? "")).length + 1, text: refMatch?.[2] ?? "", refName, group: refGroup, uses: 0 };
           tctx.cites.push(entry);
+        } else if (!entry.text && refMatch?.[2]) {
+          entry.text = refMatch[2];
         }
-        out.push(<sup key={key} className="text-[0.78em]"><a href={`#cite-note-${entry.n}`} className="wiki-link">[{entry.n}]</a></sup>);
+        entry.uses = (entry.uses ?? 0) + 1;
+        const anchor = `cite-ref-${refGroup ? `${refGroup}-` : ""}${entry.n}-${entry.uses}`;
+        out.push(<sup key={key} id={anchor} className="text-[0.78em]"><a href={`#cite-note-${refGroup ? `${refGroup}-` : ""}${entry.n}`} className="wiki-link">[{refGroup ? `${refGroup} ` : ""}{entry.n}]</a></sup>);
       }
       else if (part.startsWith("<references")) {
         const tctx: TemplateCtx = ctx ?? { nav, files: [], cites: [], lang: nav.lang };
-        out.push(<ReferenceList key={key} cites={tctx.cites} />);
+        const group = /group="([^"]*)"/.exec(part)?.[1];
+        for (const m of part.matchAll(/<ref([^>]*)>([\s\S]*?)<\/ref>/g)) {
+          const nm = /name="([^"]*)"/.exec(m[1] ?? "")?.[1];
+          const existing = nm ? tctx.cites.find((c) => c.refName === nm && (c.group ?? "") === (group ?? "")) : undefined;
+          if (existing) { if (!existing.text) existing.text = m[2] ?? ""; }
+          else tctx.cites.push({ n: tctx.cites.filter((c) => (c.group ?? "") === (group ?? "")).length + 1, text: m[2] ?? "", refName: nm, group, uses: 0 });
+        }
+        out.push(<ReferenceList key={key} cites={tctx.cites} group={group} nav={nav} ctx={tctx} />);
       }
       else if (part.startsWith("<math>")) out.push(<span key={key} className="font-serif-jp italic">{part.slice(6, -7)}</span>);
       else if (/^<br/.test(part)) out.push(<br key={key} />);
@@ -722,7 +751,16 @@ function renderInline(text: string, nav: Nav, keyPrefix: string, ctx?: TemplateC
         // パイプリンク省略: [[記事名 (曖昧さ回避)|]] → 記事名
         const label = rawLabel === "" ? target.replace(/\s*\([^)]*\)\s*$/, "") : rawLabel;
         const [page, section] = target.split("#");
-        if (!page && section) out.push(<a key={key} href={`#sec-${section}`} className="wiki-link">{label ?? section}</a>);
+        if (/^(ファイル|File):/.test(target)) {
+          const fname = target.replace(/^(ファイル|File):/, "").trim();
+          const opts = parseFileOptions(inner.split("|").slice(1));
+          out.push(<FileEmbed key={key} filename={fname} options={opts} nav={nav} ctx={ctx} />);
+        }
+        else if (/^カテゴリ:/.test(target)) {
+          // [[カテゴリ:X]] はカテゴリ付け（表示はフッター）。[[:カテゴリ:X]] は通常リンク。
+          if (rawTarget.startsWith(":")) out.push(<WLink key={key} title={target} nav={nav}>{label ?? target}</WLink>);
+        }
+        else if (!page && section) out.push(<a key={key} href={`#sec-${section}`} className="wiki-link">{label ?? section}</a>);
         else out.push(<WLink key={key} title={page ?? target} nav={nav}>{label ?? target}</WLink>);
       } else {
         const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
@@ -866,10 +904,61 @@ function UserLink({ name, nav }: { name: string; nav: Nav }) {
   );
 }
 
-function ThumbFigure({ file, nav, caption }: { file: WikiFile; nav: Nav; caption?: string | null }) {
+type FileOptions = {
+  thumb: boolean; frame: boolean; border: boolean; frameless: boolean;
+  align: "right" | "left" | "center" | "none";
+  width?: number; upright?: number; link?: string; alt?: string; caption?: string;
+};
+
+/** [[ファイル:名前|thumb|right|upright=1.2|300px|link=記事|alt=代替|キャプション]] のオプション解析。 */
+function parseFileOptions(parts: string[]): FileOptions {
+  const o: FileOptions = { thumb: false, frame: false, border: false, frameless: false, align: "right" };
+  const captions: string[] = [];
+  for (const raw of parts) {
+    const part = raw.trim();
+    const low = part.toLowerCase();
+    if (low === "thumb" || low === "thumbnail" || part === "サムネイル") o.thumb = true;
+    else if (low === "frame") o.frame = true;
+    else if (low === "border") o.border = true;
+    else if (low === "frameless") o.frameless = true;
+    else if (low === "right" || part === "右") o.align = "right";
+    else if (low === "left" || part === "左") o.align = "left";
+    else if (low === "center" || low === "centre" || part === "中央") o.align = "center";
+    else if (low === "none") o.align = "none";
+    else if (/^upright(=([\d.]+))?$/.test(low)) o.upright = Number(/^upright(?:=([\d.]+))?$/.exec(low)?.[1] ?? 0.75);
+    else if (/^\d+(x\d+)?px$/.test(low)) o.width = Number(low.split("x")[0]?.replace("px", ""));
+    else if (low.startsWith("link=")) o.link = part.slice(5);
+    else if (low.startsWith("alt=")) o.alt = part.slice(4);
+    else if (low.startsWith("page=") || low.startsWith("lang=") || low.startsWith("start=") || low.startsWith("end=")) { /* 動画等の補助指定は保持のみ */ }
+    else if (part) captions.push(part);
+  }
+  if (captions.length) o.caption = captions.join("|");
+  return o;
+}
+
+function fileDisplayWidth(o: FileOptions): number {
+  if (o.width) return o.width;
+  if (o.upright) return Math.round(220 * o.upright);
+  return 240;
+}
+
+function ThumbFigure({ file, nav, caption, options, captionNode }: { file: WikiFile; nav: Nav; caption?: string | null; options?: FileOptions; captionNode?: ReactNode }) {
   const url = fileUrl(file);
+  const o = options;
+  const width = o ? fileDisplayWidth(o) : 240;
+  const alignClass = !o || o.align === "right"
+    ? "md:float-end md:clear-end md:ms-4 md:me-0"
+    : o.align === "left"
+      ? "md:float-start md:clear-start md:me-4 md:ms-0"
+      : o.align === "center"
+        ? "md:mx-auto"
+        : "";
+  const framed = !o || o.thumb || o.frame || o.border;
   return (
-    <figure className="my-3 w-full md:border md:border-[var(--border-light)] md:bg-[var(--surface)] md:p-1.5 md:float-end md:clear-end md:mt-1 md:me-0 md:mb-3 md:ms-4 md:w-[240px]">
+    <figure
+      className={`my-3 w-full ${framed ? "md:border md:border-[var(--border-light)] md:bg-[var(--surface)] md:p-1.5" : ""} ${o?.border ? "border border-[var(--border)]" : ""} md:mt-1 md:mb-3 ${alignClass}`}
+      style={{ maxWidth: width }}
+    >
       {url && mediaKind(file) !== "image" ? (
         <MediaPlayer file={file} />
       ) : (
@@ -880,7 +969,7 @@ function ThumbFigure({ file, nav, caption }: { file: WikiFile; nav: Nav; caption
         onClick={() => nav.go({ type: "file", filename: file.filename })}
       >
         {url ? (
-          <img src={url} alt={file.caption} className="block h-auto w-full bg-white" loading="lazy" />
+          <img src={url} alt={o?.alt ?? caption ?? file.caption} className="block h-auto w-full bg-white" loading="lazy" />
         ) : (
           <span className="flex h-32 items-center justify-center bg-[var(--surface-2)] text-[var(--dim)]">
             <Icon d={mediaKind(file) === "video" ? ICONS.play : mediaKind(file) === "audio" ? ICONS.music : ICONS.image} className="h-10 w-10" />
@@ -888,6 +977,7 @@ function ThumbFigure({ file, nav, caption }: { file: WikiFile; nav: Nav; caption
         )}
       </button>
       )}
+      {(captionNode || caption || file.placement_caption || file.caption) && (
       <figcaption className="pt-1.5 pb-1 text-[13px] leading-[1.5] text-[var(--dim)] md:px-1 md:text-[var(--text)]">
         <button
           type="button"
@@ -897,10 +987,46 @@ function ThumbFigure({ file, nav, caption }: { file: WikiFile; nav: Nav; caption
         >
           <span aria-hidden="true">⧉</span>
         </button>
-        {caption ?? file.placement_caption ?? file.caption}
+        {captionNode ?? caption ?? file.placement_caption ?? file.caption}
       </figcaption>
+      )}
     </figure>
   );
+}
+
+/** インライン/ブロック共通のファイル埋め込み（オプション対応）。 */
+function FileEmbed({ filename, options, nav, ctx, block }: { filename: string; options: FileOptions; nav: Nav; ctx?: TemplateCtx; block?: boolean }) {
+  const file = (ctx?.files ?? []).find((f) => f.filename === filename);
+  if (!file) {
+    return (
+      <span className="wiki-redlink">
+        <ALink nav={nav} view={{ type: "files" }} className="wiki-link wiki-redlink">ファイル:{filename}</ALink>
+        <span className="text-[var(--dim)]">（未アップロード）</span>
+      </span>
+    );
+  }
+  const captionNode = options.caption && ctx ? renderInline(options.caption, nav, `cap-${filename}`, ctx) : options.caption;
+  if (options.thumb || options.frame || block) {
+    return <ThumbFigure file={file} nav={nav} options={options} caption={options.caption} captionNode={captionNode} />;
+  }
+  const url = fileUrl(file);
+  const width = fileDisplayWidth(options);
+  const img = url && mediaKind(file) === "image"
+    ? <img src={url} alt={options.alt ?? options.caption ?? file.caption} width={width} className={`inline-block h-auto max-w-full align-middle ${options.border ? "border border-[var(--border)]" : ""}`} loading="lazy" />
+    : <span className="inline-block align-middle"><MediaPlayer file={file} /></span>;
+  const linked = options.link === ""
+    ? img
+    : options.link
+      ? /^https?:\/\//i.test(options.link)
+        ? <a href={options.link} target="_blank" rel="noreferrer">{img}</a>
+        : <WLink title={options.link} nav={nav}>{img}</WLink>
+      : (
+        <button type="button" className="inline-block align-middle" aria-label={`ファイル:${filename} の説明ページを開く`} onClick={() => nav.go({ type: "file", filename })}>
+          {img}
+        </button>
+      );
+  if (options.align === "center") return <span className="block text-center">{linked}</span>;
+  return <span className={options.align === "left" ? "float-start me-3" : options.align === "right" && options.frameless ? "float-end ms-3" : undefined}>{linked}</span>;
 }
 
 function Gallery({ files, nav }: { files: WikiFile[]; nav: Nav }) {
@@ -1040,8 +1166,72 @@ function splitTemplate(inner: string): string[] {
   return parts;
 }
 
-type CiteEntry = { n: number; text: string; url?: string; refName?: string };
-type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string };
+type CiteEntry = { n: number; text: string; url?: string; refName?: string; group?: string; uses?: number };
+type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; depth?: number; stack?: string[] };
+
+/** getHome.templates（Template:名前 の記事本文）から展開用マップを作る。 */
+function templateMapOf(home: Home | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const t of home?.templates ?? []) out[t.name] = t.body;
+  return out;
+}
+
+/** {{{引数}}} / {{{名前|既定値}}} を置換する（既定値内の入れ子テンプレートも保持）。 */
+function substituteParams(body: string, args: TemplateArgs): string {
+  let out = "";
+  let i = 0;
+  while (i < body.length) {
+    if (body.startsWith("{{{", i)) {
+      let depth = 0; let j = i;
+      while (j < body.length) {
+        if (body.startsWith("{{{", j)) { depth++; j += 3; continue; }
+        if (body.startsWith("}}}", j)) { depth--; j += 3; if (depth === 0) break; continue; }
+        if (body.startsWith("{{", j)) { depth++; j += 2; continue; }
+        if (body.startsWith("}}", j)) { depth--; j += 2; if (depth === 0) break; continue; }
+        j++;
+      }
+      if (depth === 0 && j - i >= 6) {
+        const inner = body.slice(i + 3, j - 3);
+        const parts = splitTemplate(inner);
+        const key = (parts[0] ?? "").trim();
+        const value = /^\d+$/.test(key) ? args.positional[Number(key) - 1] : args.named[key];
+        out += value !== undefined && value !== "" ? value : parts.slice(1).join("|");
+        i = j;
+        continue;
+      }
+    }
+    out += body[i];
+    i++;
+  }
+  return out;
+}
+
+/** ユーザー定義テンプレート（Template:名前 の記事）を展開する。再帰・循環は制限。 */
+function expandUserTemplate(rawName: string, args: TemplateArgs, ctx: TemplateCtx, key: string): ReactNode | null {
+  const templates = ctx.templates ?? {};
+  const name = rawName.replace(/^(Template|テンプレート):/, "");
+  const body = templates[name] ?? templates[canonicalTemplate(name)];
+  if (body === undefined) return null;
+  const depth = ctx.depth ?? 0;
+  const stack = ctx.stack ?? [];
+  if (depth >= 10 || stack.includes(name)) {
+    return (
+      <span key={key} className="border border-[#b32424] bg-[#fee7e6] px-1 text-[#b32424]">
+        テンプレート「{name}」の展開が循環または深すぎるため停止しました
+      </span>
+    );
+  }
+  const included = body
+    .replace(/<noinclude>[\s\S]*?<\/noinclude>/g, "")
+    .replace(/<\/?includeonly>/g, "")
+    .replace(/<onlyinclude>([\s\S]*?)<\/onlyinclude>/g, "$1");
+  const expanded = substituteParams(included, args).trim();
+  const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, name] };
+  if (/\n/.test(expanded) || /^(={2,6}|\{\||\[\[(ファイル|File):)/.test(expanded)) {
+    return <Markdown key={key} body={expanded} nav={ctx.nav} files={ctx.files} lang={ctx.lang} pageTitle={ctx.pageTitle} parentCtx={childCtx} />;
+  }
+  return <span key={key}>{renderInline(expanded, ctx.nav, key, childCtx)}</span>;
+}
 
 const AMBOX: Record<string, { tone: AmboxTone; icon: string; text: string; en: string }> = {
   "要出典": { tone: "content", icon: "talk", text: "この記事には出典が不足しています。信頼できる情報源への参照を追加できるMuseは、参加方法を参照してください。", en: "This article needs additional citations for verification. Please help improve it by adding reliable sources." },
@@ -2121,6 +2311,8 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
           </aside>
         );
       }
+      const expanded = expandUserTemplate(rawName, args, ctx, key);
+      if (expanded !== null) return expanded;
       return (
         <span key={key}>
           <ALink nav={ctx.nav} view={{ type: "template", name: rawName }} className="wiki-link wiki-redlink" title={`Template:${rawName}（未知のテンプレート）`}>
@@ -2176,7 +2368,7 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       );
     }
     case "reflist":
-      return <ReferenceList key={key} cites={ctx.cites} />;
+      return <ReferenceList key={key} cites={ctx.cites} group={args.named.group} nav={ctx.nav} ctx={ctx} />;
     case "lang": {
       const code = p[0] ?? "";
       const text = p[1] ?? "";
@@ -2213,13 +2405,28 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
   }
 }
 
-function ReferenceList({ cites }: { cites: CiteEntry[] }) {
-  if (cites.length === 0) return null;
+function ReferenceList({ cites, group, nav, ctx }: { cites: CiteEntry[]; group?: string; nav?: Nav; ctx?: TemplateCtx }) {
+  const list = cites.filter((c) => (c.group ?? "") === (group ?? ""));
+  if (list.length === 0) return null;
   return (
     <ol className="my-2 list-decimal space-y-1 pl-7 text-[0.92em]">
-      {cites.map((c) => (
-        <li key={c.n} id={`cite-note-${c.n}`} className="scroll-mt-[70px]">
-          {c.url ? <ExtLink href={c.url}>{c.text}</ExtLink> : c.text}
+      {list.map((c) => (
+        <li key={`${c.group ?? ""}-${c.n}`} id={`cite-note-${group ? `${group}-` : ""}${c.n}`} className="scroll-mt-[70px]">
+          <span className="me-1 text-[var(--dim)]">
+            {(c.uses ?? 0) > 1 ? (
+              <>
+                ↑{" "}
+                {Array.from({ length: c.uses ?? 0 }, (_, i) => (
+                  <a key={i} href={`#cite-ref-${group ? `${group}-` : ""}${c.n}-${i + 1}`} className="wiki-link me-0.5">
+                    {"abcdefghijklmnopqrstuvwxyz"[i] ?? i + 1}
+                  </a>
+                ))}
+              </>
+            ) : (
+              <a href={`#cite-ref-${group ? `${group}-` : ""}${c.n}-1`} className="wiki-link" aria-label="本文へ戻る">↑</a>
+            )}
+          </span>
+          {c.url ? <ExtLink href={c.url}>{c.text}</ExtLink> : nav && ctx ? renderInline(c.text, nav, `ref-${c.n}`, ctx) : c.text}
         </li>
       ))}
     </ol>
@@ -2287,7 +2494,106 @@ function templateDocs(): TemplateDoc[] { return [
 ]; }
 
 
-function Markdown({ body, nav, files = [], lang, pageTitle }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string }) {
+type WikiCell = { text: string; header?: boolean; colspan?: number; rowspan?: number; style?: string; sortValue?: string };
+type WikiRow = { cells: WikiCell[] };
+
+function cellSortKey(text: string): number | string {
+  const plain = text.replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, t: string, l?: string) => l ?? t)
+    .replace(/\{\{[^}]*\}\}/g, "").replace(/['*_`]/g, "").trim();
+  const num = Number(plain.replace(/[,\s]/g, "").replace(/[%円人件年月日]$/g, ""));
+  return plain !== "" && Number.isFinite(num) && /[\d]/.test(plain) ? num : plain;
+}
+
+/** wikitable / Markdown表 共通。sortable なら見出しクリックで並べ替え（数値・日付・文字列）。 */
+function WikiTable({ rows, caption, sortable, aligns, nav, tctx, idPrefix }: {
+  rows: WikiRow[]; caption?: string; sortable?: boolean; aligns?: string[]; nav: Nav; tctx: TemplateCtx; idPrefix: string;
+}) {
+  const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
+  const headIdx = rows.findIndex((r) => r.cells.some((c) => c.header));
+  const head = headIdx >= 0 ? rows[headIdx] : undefined;
+  const bodyRows = rows.filter((_, i) => i !== headIdx);
+  const sorted = sort && sortable
+    ? [...bodyRows].sort((a, b) => {
+        const av = cellSortKey(a.cells[sort.col]?.sortValue ?? a.cells[sort.col]?.text ?? "");
+        const bv = cellSortKey(b.cells[sort.col]?.sortValue ?? b.cells[sort.col]?.text ?? "");
+        const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv), "ja", { numeric: true });
+        return cmp * sort.dir;
+      })
+    : bodyRows;
+  const cellStyle = (style?: string): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const decl of (style ?? "").split(";")) {
+      const [k, ...v] = decl.split(":");
+      const key = (k ?? "").trim();
+      const val = v.join(":").trim();
+      if (!key || !val || /url\(|expression/i.test(val)) continue;
+      const camel = key.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
+      if (["textAlign", "background", "backgroundColor", "color", "fontWeight", "width", "verticalAlign"].includes(camel)) out[camel] = val;
+    }
+    return out;
+  };
+  return (
+    <div className="my-3 overflow-x-auto">
+      <table className="wikitable border-collapse border border-[var(--border)] bg-[var(--surface)] text-[0.95em]">
+        {caption && <caption className="py-1 font-bold">{renderInline(caption, nav, `${idPrefix}-cap`, tctx)}</caption>}
+        {head && (
+          <thead>
+            <tr>
+              {head.cells.map((c, j) => (
+                <th
+                  key={j}
+                  scope="col"
+                  colSpan={c.colspan}
+                  rowSpan={c.rowspan}
+                  aria-sort={sort?.col === j ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
+                  style={{ textAlign: (aligns?.[j] as "left" | "center" | "right") ?? "center", ...cellStyle(c.style) }}
+                  className="border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1"
+                >
+                  {sortable ? (
+                    <button
+                      type="button"
+                      className="wiki-link font-bold text-[var(--text)]"
+                      title="クリックで並べ替え"
+                      onClick={() => setSort((prev) => prev?.col === j ? { col: j, dir: prev.dir === 1 ? -1 : 1 } : { col: j, dir: 1 })}
+                    >
+                      {renderInline(c.text, nav, `${idPrefix}-h${j}`, tctx)}
+                      <span aria-hidden="true" className="ms-1 text-[var(--dim)]">{sort?.col === j ? (sort.dir === 1 ? "▲" : "▼") : "↕"}</span>
+                    </button>
+                  ) : (
+                    renderInline(c.text, nav, `${idPrefix}-h${j}`, tctx)
+                  )}
+                </th>
+              ))}
+            </tr>
+          </thead>
+        )}
+        <tbody>
+          {sorted.map((row, r) => (
+            <tr key={r} className={r % 2 === 1 ? "bg-[var(--bg)]" : undefined}>
+              {row.cells.map((c, j) => {
+                const Tag = c.header ? "th" : "td";
+                return (
+                  <Tag
+                    key={j}
+                    scope={c.header ? "row" : undefined}
+                    colSpan={c.colspan}
+                    rowSpan={c.rowspan}
+                    style={{ textAlign: (aligns?.[j] as "left" | "center" | "right") ?? undefined, ...cellStyle(c.style) }}
+                    className={`border border-[var(--border)] px-2.5 py-1 align-top ${c.header ? "bg-[var(--surface-2)] font-bold" : ""}`}
+                  >
+                    {renderInline(c.text, nav, `${idPrefix}-${r}-${j}`, tctx)}
+                  </Tag>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Markdown({ body, nav, files = [], lang, pageTitle, templates, parentCtx }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; parentCtx?: TemplateCtx }) {
   const effLang = lang ?? nav.lang;
   const blocks = useMemo(() => {
     // 脚注定義 [^id]: 本文 / 参照リンク定義 [id]: URL を先に集める
@@ -2311,7 +2617,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle }: { body: string; na
       .replace(/^#REDIRECT\s+/gim, "転送先: ")
       .replace(/^#転送\s+/gm, "転送先: ");
     const lines = preprocessed.split("\n");
-    type Block = { kind: string; text: string; items?: { text: string; level: number; checked?: boolean; ordered?: boolean }[]; rows?: string[][]; aligns?: string[]; lang?: string };
+    type Block = { kind: string; text: string; items?: { text: string; level: number; checked?: boolean; ordered?: boolean }[]; rows?: string[][]; aligns?: string[]; lang?: string; wikiRows?: WikiRow[]; caption?: string; sortable?: boolean };
     const out: Block[] = [];
     let list: NonNullable<Block["items"]> = [];
     let table: string[][] = [];
@@ -2326,6 +2632,55 @@ function Markdown({ body, nav, files = [], lang, pageTitle }: { body: string; na
     for (let li = 0; li < lines.length; li++) {
       const raw = lines[li] ?? "";
       let t = raw.trim();
+      if (t.startsWith("{|")) {
+        flush();
+        const sortable = /\bsortable\b/.test(t);
+        const wikiRows: WikiRow[] = [];
+        let caption: string | undefined;
+        let cur: WikiCell[] = [];
+        const pushRow = () => { if (cur.length) wikiRows.push({ cells: cur }); cur = []; };
+        const parseCell = (rawCell: string, header: boolean): WikiCell => {
+          const cell = rawCell.trim();
+          const pipe = cell.indexOf("|");
+          if (pipe > 0) {
+            const attrs = cell.slice(0, pipe);
+            if (/(colspan|rowspan|style|class|data-sort-value|align|width)\s*=/.test(attrs) && !attrs.includes("[[")) {
+              const get = (k: string) => new RegExp(`${k}="([^"]*)"`).exec(attrs)?.[1] ?? new RegExp(`${k}=([^\\s|]+)`).exec(attrs)?.[1];
+              return {
+                text: cell.slice(pipe + 1).trim(), header,
+                colspan: Number(get("colspan")) || undefined,
+                rowspan: Number(get("rowspan")) || undefined,
+                style: get("style"),
+                sortValue: get("data-sort-value"),
+              };
+            }
+          }
+          return { text: cell, header };
+        };
+        let j = li + 1;
+        for (; j < lines.length; j++) {
+          const lt = (lines[j] ?? "").trim();
+          if (lt.startsWith("|}")) break;
+          if (lt.startsWith("|+")) { caption = lt.slice(2).trim(); continue; }
+          if (lt.startsWith("|-")) { pushRow(); continue; }
+          if (lt.startsWith("!")) {
+            for (const c of lt.slice(1).split("!!")) cur.push(parseCell(c, true));
+            continue;
+          }
+          if (lt.startsWith("|")) {
+            for (const c of lt.slice(1).split("||")) cur.push(parseCell(c, false));
+            continue;
+          }
+          if (lt && cur.length) {
+            const last = cur[cur.length - 1];
+            if (last) last.text += `\n${lt}`;
+          }
+        }
+        pushRow();
+        out.push({ kind: "wikitable", text: "", wikiRows, caption, sortable });
+        li = j;
+        continue;
+      }
       if (t.startsWith("{{")) {
         let depth = 0;
         let acc = "";
@@ -2336,7 +2691,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle }: { body: string; na
           depth += (lt.match(/\{\{/g) ?? []).length - (lt.match(/\}\}/g) ?? []).length;
           if (depth <= 0) break;
         }
-        if (depth <= 0 && isBlockTemplate(acc.slice(2, -2))) {
+        if (depth <= 0 && (isBlockTemplate(acc.slice(2, -2)) || (templates ?? parentCtx?.templates ?? {})[(splitTemplate(acc.slice(2, -2))[0] ?? "").trim().replace(/^(Template|テンプレート):/, "")] !== undefined)) {
           flush();
           out.push({ kind: "template", text: acc });
           li = j;
@@ -2400,14 +2755,14 @@ function Markdown({ body, nav, files = [], lang, pageTitle }: { body: string; na
         out.push({ kind: "quote", text: buf.join("\n") });
         li = j - 1;
       }
-      else if (t.startsWith("{{") && t.endsWith("}}") && isBlockTemplate(t.slice(2, -2))) out.push({ kind: "template", text: t });
+      else if (t.startsWith("{{") && t.endsWith("}}") && (isBlockTemplate(t.slice(2, -2)) || (templates ?? parentCtx?.templates ?? {})[(splitTemplate(t.slice(2, -2))[0] ?? "").trim().replace(/^(Template|テンプレート):/, "")] !== undefined)) out.push({ kind: "template", text: t });
       else out.push({ kind: "p", text: t });
     }
     flush();
     return out;
   }, [body]);
 
-  const tctx = useMemo<TemplateCtx>(() => ({ nav, files, cites: [], lang: effLang, notes: [], pageTitle }), [nav, files, body, effLang, pageTitle]);
+  const tctx = useMemo<TemplateCtx>(() => parentCtx ? { ...parentCtx, nav, files: files.length ? files : parentCtx.files, lang: effLang, pageTitle: pageTitle ?? parentCtx.pageTitle } : { nav, files, cites: [], lang: effLang, notes: [], pageTitle, templates }, [nav, files, body, effLang, pageTitle, templates, parentCtx]);
   const hasReflist = /\{\{\s*(reflist|脚注|references)\s*\}\}/i.test(body);
   const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
   const sections = useMemo(() => {
@@ -2448,52 +2803,21 @@ function Markdown({ body, nav, files = [], lang, pageTitle }: { body: string; na
       const inner = b.text.slice(2, -2);
       const parts = inner.split("|");
       const filename = (parts[0] ?? "").replace(/^(ファイル|File):/, "").trim();
-      const caption = parts.filter((x) => !/^(thumb|サムネイル|right|left|center|\d+px)$/.test(x.trim())).slice(1).join("|") || undefined;
-      const file = files.find((f) => f.filename === filename);
-      if (file) return <ThumbFigure key={i} file={file} nav={nav} caption={caption} />;
-      return (
-        <p key={i} className="my-2">
-          <ALink nav={nav} view={{ type: "files" }} className="wiki-link wiki-redlink">
-            ファイル:{filename}
-          </ALink>
-          <span className="text-[var(--dim)]">{effLang === "ja" ? "（未アップロード）" : " (not uploaded)"}</span>
-        </p>
-      );
+      const opts = parseFileOptions(parts.slice(1));
+      if (!opts.thumb && !opts.frame) opts.thumb = true;
+      return <FileEmbed key={i} filename={filename} options={opts} nav={nav} ctx={tctx} block />;
+    }
+    if (b.kind === "wikitable") {
+      return <WikiTable key={i} rows={b.wikiRows ?? []} caption={b.caption} sortable={b.sortable} nav={nav} tctx={tctx} idPrefix={`wt-${i}`} />;
     }
     if (b.kind === "template") {
       return renderTemplate(b.text.slice(2, -2), tctx, `tpl-${i}`);
     }
     if (b.kind === "table") {
-      const rows = b.rows ?? [];
-      const [head, ...rest] = rows;
-      return (
-        <div key={i} className="my-3 overflow-x-auto">
-          <table className="border-collapse border border-[var(--border)] bg-[var(--surface)] text-[0.95em]">
-            {head && (
-              <thead>
-                <tr>
-                  {head.map((c, j) => (
-                    <th key={j} scope="col" style={{ textAlign: (b.aligns?.[j] as "left" | "center" | "right") ?? "left" }} className="border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1" title={tr(UI_LANG, "クリックで並べ替え（wikitable sortable相当）")}>
-                      {renderInline(c, nav, `${i}-h${j}`, tctx)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-            )}
-            <tbody>
-              {rest.map((row, r) => (
-                <tr key={r}>
-                  {row.map((c, j) => (
-                    <td key={j} style={{ textAlign: (b.aligns?.[j] as "left" | "center" | "right") ?? "left" }} className="border border-[var(--border)] px-2.5 py-1 align-top">
-                      {renderInline(c, nav, `${i}-${r}-${j}`, tctx)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
+      const rows: WikiRow[] = (b.rows ?? []).map((row, ri) => ({
+        cells: row.map((c) => ({ text: c, header: ri === 0 && (b.aligns?.length ?? 0) > 0 })),
+      }));
+      return <WikiTable key={i} rows={rows} sortable aligns={b.aligns} nav={nav} tctx={tctx} idPrefix={`mdt-${i}`} />;
     }
     if (b.kind === "list") {
       const items = b.items ?? [];
@@ -2579,7 +2903,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle }: { body: string; na
       {!hasReflist && tctx.cites.length > 0 && (
         <section>
           <h2 className={H2_CLASS}><span>{t(effLang, "references")}</span></h2>
-          <ReferenceList cites={tctx.cites} />
+          <ReferenceList cites={tctx.cites} nav={nav} ctx={tctx} />
         </section>
       )}
     </div>
@@ -2903,20 +3227,36 @@ function InterlanguageMenu({
 
 /* ---------- main page boxes ---------- */
 
+const MAINBOX_TONES: Record<string, { border: string; head: string }> = {
+  blue: { border: "#a7d7f9", head: "#cedff2" },
+  green: { border: "#a3bfb1", head: "#cef2e0" },
+  purple: { border: "#ddcef2", head: "#e8ddf2" },
+  gray: { border: "#c8ccd1", head: "#eaecf0" },
+};
+
 function MainBox({
   title,
   icon,
   children,
   footer,
+  tone = "blue",
 }: {
   title: ReactNode;
   icon?: string;
   children: ReactNode;
   footer?: ReactNode;
+  tone?: keyof typeof MAINBOX_TONES;
 }) {
+  const t2 = MAINBOX_TONES[tone] ?? MAINBOX_TONES.blue;
   return (
-    <section className="mb-2 border-b border-[var(--border-subtle)] py-3 md:mb-4 md:rounded-[2px] md:border md:border-[var(--mainbox-border)] md:px-4">
-      <h2 className="font-serif-jp flex items-center gap-2 border-b border-[var(--border-light)] pb-1 text-[20px] font-normal md:border-b-0 md:pb-0 md:font-sans md:text-[1.15em] md:font-bold">
+    <section
+      className="mb-2 border-b border-[var(--border-subtle)] py-3 md:mb-4 md:rounded-[2px] md:border md:px-4"
+      style={{ borderColor: t2?.border }}
+    >
+      <h2
+        className="font-serif-jp -mx-0 flex items-center gap-2 border-b border-[var(--border-light)] px-1 pb-1 text-[20px] font-normal md:-mx-4 md:-mt-3 md:mb-2 md:border-b md:px-4 md:py-1.5 md:font-sans md:text-[1.15em] md:font-bold"
+        style={{ background: `color-mix(in srgb, ${t2?.head} 55%, var(--bg))`, borderColor: t2?.border }}
+      >
         {icon && (
           <span
             aria-hidden="true"
@@ -2956,7 +3296,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
   const recent = [...normal]
     .sort((x, y) => y.updated_at.localeCompare(x.updated_at))
     .slice(0, 5);
-  const categories = [...new Set(normal.map((a) => a.category))];
+  const categories = [...new Set(normal.flatMap((a) => categoryNames(a)))];
   const counts = langCounts(home);
   const editions = [...counts.entries()].sort((x, y) => y[1] - x[1]);
 
@@ -3023,11 +3363,11 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
       <PageTabs
         left={[
           { label: t(lang, "mainPage"), active: true },
-          { label: t(lang, "talk"), onClick: () => nav.openArticle("Musepedia", "talk") },
+          { label: t(lang, "talk"), onClick: () => nav.openArticle(nav.resolveTitle("Musepedia"), "talk") },
         ]}
         right={[
           { label: t(lang, "read"), active: true },
-          { label: t(lang, "history"), onClick: () => nav.openArticle("Musepedia", "history") },
+          { label: t(lang, "history"), onClick: () => nav.openArticle(nav.resolveTitle("Musepedia"), "history") },
         ]}
       />
 
@@ -3123,7 +3463,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
                 {featured.language === "ja" ? tr(UI_LANG, "は、{0}", plainSummary(featured.summary)) : ` — ${plainSummary(featured.summary)}`}
               </p>
               <p className="mt-2 text-[0.9em] text-[var(--dim)]">
-                {featured.category} ・ 版{fmtNum(featured.version)} ・ {featured.last_author}
+                {categoryNames(featured).join("、")} ・ 版{fmtNum(featured.version)} ・ {featured.last_author}
               </p>
               {featuredList.length > 0 && (
                 <ul className="mt-3 list-disc space-y-1.5 border-t border-[var(--border-subtle)] pt-3 ps-6">
@@ -3136,6 +3476,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
           )}
 
           <MainBox
+            tone="green"
             title={lang === "ja" ? tr(UI_LANG, "今日は何の日 {0}月{1}日", month, day) : `On this day — ${dateLabel}`}
             icon="▦"
             footer={
@@ -3187,6 +3528,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
           </MainBox>
 
           <MainBox
+            tone="gray"
             title={lang === "ja" ? "新しい記事・最近の更新" : t(lang, "recentChanges")}
             icon="◷"
             footer={
@@ -3209,6 +3551,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
         <div>
           {featuredPicture && (
             <MainBox
+              tone="purple"
               title={lang === "ja" ? "選り抜き画像" : "Featured picture"}
               icon="▧"
               footer={
@@ -3242,7 +3585,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             </MainBox>
           )}
 
-          <MainBox title={t(lang, "otherLanguages")} icon="文">
+          <MainBox tone="gray" title={t(lang, "otherLanguages")} icon="文">
             <p className="leading-[1.9]">
               {editions.map(([code, count], i) => (
                 <span key={code}>
@@ -3272,7 +3615,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             </p>
           </MainBox>
 
-          <MainBox title={t(lang, "portals")} icon="◎">
+          <MainBox tone="green" title={t(lang, "portals")} icon="◎">
             <p className="leading-[1.9]">
               {categories.map((c, i) => (
                 <span key={c}>
@@ -3318,7 +3661,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             </p>
           </MainBox>
 
-          <MainBox title={t(lang, "specialPages")} icon="⚙">
+          <MainBox tone="gray" title={t(lang, "specialPages")} icon="⚙">
             <p className="leading-[1.9]">
               {(
                 [
@@ -3350,7 +3693,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             </p>
           </MainBox>
 
-          <MainBox title={lang === "ja" ? "参考サイト" : "Reference sites"} icon="↗">
+          <MainBox tone="gray" title={lang === "ja" ? "参考サイト" : "Reference sites"} icon="↗">
             <ul className="list-disc space-y-1 ps-6">
               <li>
                 <ExtLink href="https://muse-toolbox.ojiginekomuse.workers.dev/">{tr(UI_LANG, "みゅ〜ずの道具箱")}</ExtLink>
@@ -3511,10 +3854,74 @@ function diffLines(oldText: string, newText: string): { kind: "same" | "del" | "
   return out;
 }
 
+/** 単語単位diff（日本語は文字種の切れ目で分割）。 */
+function wordDiff(oldText: string, newText: string): { old: { text: string; changed: boolean }[]; next: { text: string; changed: boolean }[] } {
+  const tokenize = (t: string) => t.match(/[A-Za-z0-9_]+|[\u3040-\u30ff]+|[\u4e00-\u9fff]+|\s+|./g) ?? [];
+  const a = tokenize(oldText);
+  const b = tokenize(newText);
+  if (a.length > 400 || b.length > 400) {
+    return { old: [{ text: oldText, changed: true }], next: [{ text: newText, changed: true }] };
+  }
+  const dp: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      const row = dp[i];
+      if (row) row[j] = a[i] === b[j] ? (dp[i + 1]?.[j + 1] ?? 0) + 1 : Math.max(dp[i + 1]?.[j] ?? 0, dp[i]?.[j + 1] ?? 0);
+    }
+  }
+  const old: { text: string; changed: boolean }[] = [];
+  const next: { text: string; changed: boolean }[] = [];
+  let i = 0; let j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { old.push({ text: a[i] ?? "", changed: false }); next.push({ text: b[j] ?? "", changed: false }); i++; j++; }
+    else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) { old.push({ text: a[i] ?? "", changed: true }); i++; }
+    else { next.push({ text: b[j] ?? "", changed: true }); j++; }
+  }
+  while (i < a.length) { old.push({ text: a[i] ?? "", changed: true }); i++; }
+  while (j < b.length) { next.push({ text: b[j] ?? "", changed: true }); j++; }
+  return { old, next };
+}
+
 function DiffView({ oldBody, newBody, oldLabel, newLabel }: { oldBody: string; newBody: string; oldLabel: string; newLabel: string }) {
   const lines = diffLines(oldBody, newBody);
   const added = lines.filter((l) => l.kind === "add").length;
   const removed = lines.filter((l) => l.kind === "del").length;
+  // del/add の連続をペアリングして左右2カラム行にする
+  type Row = { old?: string; next?: string; same?: string; skip?: number };
+  const rows: Row[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const l = lines[i];
+    if (!l) break;
+    if (l.kind === "same") {
+      let j = i;
+      while (j < lines.length && lines[j]?.kind === "same") j++;
+      const run = lines.slice(i, j);
+      if (run.length > 7) {
+        rows.push({ same: run[0]?.text ?? "" }, { same: run[1]?.text ?? "" });
+        rows.push({ skip: run.length - 4 });
+        rows.push({ same: run[run.length - 2]?.text ?? "" }, { same: run[run.length - 1]?.text ?? "" });
+      } else {
+        for (const r of run) rows.push({ same: r.text });
+      }
+      i = j;
+      continue;
+    }
+    const dels: string[] = [];
+    const adds: string[] = [];
+    while (i < lines.length && lines[i]?.kind === "del") { dels.push(lines[i]?.text ?? ""); i++; }
+    while (i < lines.length && lines[i]?.kind === "add") { adds.push(lines[i]?.text ?? ""); i++; }
+    const n = Math.max(dels.length, adds.length);
+    for (let k = 0; k < n; k++) rows.push({ old: dels[k], next: adds[k] });
+  }
+  const renderWords = (text: string, other: string | undefined, side: "old" | "next") => {
+    if (other === undefined) return text || " ";
+    const d = wordDiff(side === "old" ? text : other, side === "old" ? other : text);
+    const parts = side === "old" ? d.old : d.next;
+    return parts.map((w, k) => w.changed
+      ? <strong key={k} className={side === "old" ? "bg-[#f8cbcb] font-bold dark:bg-[#5a2020]" : "bg-[#a3d3ff] font-bold dark:bg-[#1d3a5f]"}>{w.text}</strong>
+      : <span key={k}>{w.text}</span>);
+  };
   return (
     <div className="mt-4">
       <p className="text-[0.95em]">
@@ -3523,23 +3930,36 @@ function DiffView({ oldBody, newBody, oldLabel, newLabel }: { oldBody: string; n
         <span className="ml-2 text-[#8b0000] dark:text-[#ff7b72]">{tr(UI_LANG, "-{0}行", removed)}</span>
       </p>
       <div className="mt-2 overflow-x-auto border border-[var(--border)]">
-        <table className="w-full border-collapse font-mono text-[13px] leading-[1.55]">
-          <tbody>
-            {lines.map((l, i) => (
-              <tr
-                key={i}
-                className={
-                  l.kind === "add"
-                    ? "bg-[#e6ffec] dark:bg-[#12261a]"
-                    : l.kind === "del"
-                      ? "bg-[#ffebe9] dark:bg-[#2d1416]"
-                      : ""
-                }
-              >
-                <td className="w-8 px-2 py-0.5 text-center align-top text-[var(--dim)] select-none">
-                  {l.kind === "add" ? "+" : l.kind === "del" ? "−" : ""}
+        <table className="w-full table-fixed border-collapse text-[13px] leading-[1.55]">
+          <colgroup><col className="w-6" /><col /><col className="w-6" /><col /></colgroup>
+          <thead>
+            <tr className="bg-[var(--surface-2)] text-left">
+              <th colSpan={2} scope="col" className="border-b border-[var(--border)] px-2 py-1 font-bold">{oldLabel}</th>
+              <th colSpan={2} scope="col" className="border-b border-l border-[var(--border)] px-2 py-1 font-bold">{newLabel}</th>
+            </tr>
+          </thead>
+          <tbody className="font-mono">
+            {rows.map((r, ri) => r.skip !== undefined ? (
+              <tr key={ri} className="bg-[var(--surface)] text-center text-[var(--dim)]">
+                <td colSpan={4} className="px-2 py-0.5">… {r.skip}行省略 …</td>
+              </tr>
+            ) : r.same !== undefined ? (
+              <tr key={ri}>
+                <td className="px-1 py-0.5 text-center align-top text-[var(--dim)] select-none" />
+                <td className="px-2 py-0.5 break-words whitespace-pre-wrap">{r.same || " "}</td>
+                <td className="border-l border-[var(--border-subtle)] px-1 py-0.5 text-center align-top text-[var(--dim)] select-none" />
+                <td className="px-2 py-0.5 break-words whitespace-pre-wrap">{r.same || " "}</td>
+              </tr>
+            ) : (
+              <tr key={ri}>
+                <td className={`px-1 py-0.5 text-center align-top select-none ${r.old !== undefined ? "bg-[#feeec8] dark:bg-[#3a2f14]" : ""}`}>{r.old !== undefined ? "−" : ""}</td>
+                <td className={`px-2 py-0.5 break-words whitespace-pre-wrap ${r.old !== undefined ? "bg-[#feeec8] dark:bg-[#3a2f14]" : ""}`}>
+                  {r.old !== undefined ? renderWords(r.old, r.next, "old") : " "}
                 </td>
-                <td className="px-2 py-0.5 break-words whitespace-pre-wrap">{l.text || " "}</td>
+                <td className={`border-l border-[var(--border-subtle)] px-1 py-0.5 text-center align-top select-none ${r.next !== undefined ? "bg-[#d8ecff] dark:bg-[#14283a]" : ""}`}>{r.next !== undefined ? "+" : ""}</td>
+                <td className={`px-2 py-0.5 break-words whitespace-pre-wrap ${r.next !== undefined ? "bg-[#d8ecff] dark:bg-[#14283a]" : ""}`}>
+                  {r.next !== undefined ? renderWords(r.next, r.old, "next") : " "}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -3620,7 +4040,7 @@ function ArticleView({
   const oldRevision =
     viewVersion !== null ? data.revisions.find((r) => r.version === viewVersion) : undefined;
   const shownBody = oldRevision?.body ?? data.body;
-  const related = (home?.articles ?? []).filter((x) => x.category === a.category && x.language === a.language && x.id !== a.id);
+  const related = (home?.articles ?? []).filter((x) => categoryNames(x).some((c) => categoryNames(a).includes(c)) && x.language === a.language && x.id !== a.id);
   const embeddedInBody = (f: WikiFile) =>
     shownBody.includes(`[[ファイル:${f.filename}`) || shownBody.includes(`[[File:${f.filename}`);
   const thumbs = data.files.filter((f) => f.placement === "thumb" && !embeddedInBody(f));
@@ -3648,25 +4068,12 @@ function ArticleView({
     URL.revokeObjectURL(url);
   };
 
+  const displayTitle = tab === "talk" && namespaceOfTitle(a.title) !== "talk" ? `${t(L, "talk")}:${a.title}` : a.title;
   return (
     <article lang={a.language} dir={isRTL(a.language) ? "rtl" : "ltr"}>
-      <div className="flex flex-wrap items-center justify-between gap-x-4">
-        <h1 className="font-serif-jp pt-2 pb-1 text-[27px] leading-[1.3] font-normal md:pt-0 md:pb-0 md:text-[1.8em] md:leading-tight">{a.title}</h1>
-        <div className="flex items-center gap-2">
-          <WatchButton slug={a.slug} title={a.title} />
-          <InterlanguageMenu articleLang={a.language} translations={data.translations} nav={nav} />
-          <button
-            type="button"
-            className="wiki-link hidden text-[0.9em] font-bold md:block"
-            onClick={() => setTab("talk")}
-          >
-          </button>
-        </div>
-      </div>
-
       <PageTabs
         left={[
-          { label: t(L, "page"), active: tab === "body" || tab === "source", onClick: () => setTab("body") },
+          { label: namespaceTabLabel(a.title, L), active: tab !== "talk", onClick: () => setTab("body") },
           {
             label: `${t(L, "talk")}${a.discussion_count > 0 ? ` (${fmtNumLang(a.discussion_count, L)})` : ""}`,
             active: tab === "talk",
@@ -3682,7 +4089,7 @@ function ArticleView({
       <MobileToolbar
         nav={nav}
         tabs={[
-          { label: t(L, "article"), active: tab === "body" || tab === "source" || tab === "history", onClick: () => setTab("body") },
+          { label: namespaceTabLabel(a.title, L), active: tab !== "talk", onClick: () => setTab("body") },
           {
             label: `${t(L, "talk")}${a.discussion_count > 0 ? ` (${fmtNumLang(a.discussion_count, L)})` : ""}`,
             active: tab === "talk",
@@ -3694,6 +4101,20 @@ function ArticleView({
           { label: t(L, "viewSource"), icon: ICONS.source, active: tab === "source", onClick: () => setTab("source") },
         ]}
       />
+      <div className="flex flex-wrap items-center justify-between gap-x-4">
+        <h1 className="font-serif-jp border-b border-[var(--border-light)] pt-2 pb-1 text-[27px] leading-[1.3] font-normal md:border-[var(--border)] md:pt-1 md:text-[1.8em] md:leading-tight">{displayTitle}</h1>
+        <div className="flex items-center gap-2">
+          <WatchButton slug={a.slug} title={a.title} />
+          <InterlanguageMenu articleLang={a.language} translations={data.translations} nav={nav} />
+          <button
+            type="button"
+            className="wiki-link hidden text-[0.9em] font-bold md:block"
+            onClick={() => setTab("talk")}
+          >
+          </button>
+        </div>
+      </div>
+
       <SourceLine title={a.title} lang={L} />
       {redirectFrom && (
         <p className="mt-1 text-[0.9em] text-[var(--dim)]">（{redirectFrom} {lbl(L, "redirectedFrom")}）</p>
@@ -3799,7 +4220,7 @@ function ArticleView({
               {thumbs.map((f) => (
                 <ThumbFigure key={f.id} file={f} nav={nav} />
               ))}
-              <Markdown body={shownBody} nav={nav} files={home?.files ?? data.files} lang={L} pageTitle={a.title} />
+              <Markdown body={shownBody} nav={nav} files={home?.files ?? data.files} lang={L} pageTitle={a.title} templates={templateMapOf(home)} />
               <div className="clear-both" />
               {galleryFiles.length > 0 && (
                 <>
@@ -3836,7 +4257,7 @@ function ArticleView({
                   ))}
                 </p>
               )}
-              <Navbox title={a.category} articles={(home?.articles ?? []).filter((x) => x.category === a.category && x.language === a.language)} nav={nav} />
+              {categoryNames(a).map((c) => (<Navbox key={c} title={c} articles={(home?.articles ?? []).filter((x) => inCategory(x, c) && x.language === a.language)} nav={nav} />))}
             </div>
             <div className="clear-both" />
           </div>
@@ -3867,12 +4288,17 @@ function ArticleView({
           </p>
           <p className="mt-2 border-t border-[var(--border-subtle)] pt-3 text-[14px] md:border md:border-[var(--border)] md:bg-[var(--surface)] md:px-3 md:py-1.5 md:text-[0.9em]">
             {t(L, "category")}:{" "}
-            <ALink nav={nav} view={{ type: "category", name: a.category }} className="wiki-link">
-              {a.category}
-            </ALink>
-            {CATEGORY_PARENTS[a.category] && (
-              <span className="text-[var(--dim)]"> （{lbl(L, "parent")}: {CATEGORY_PARENTS[a.category]}）</span>
-            )}
+            {categoryNames(a).map((c, i) => (
+              <span key={c}>
+                {i > 0 && <span className="mx-1 text-[var(--dim)]">|</span>}
+                <ALink nav={nav} view={{ type: "category", name: c }} className="wiki-link">
+                  {c}
+                </ALink>
+                {CATEGORY_PARENTS[c] && (
+                  <span className="text-[var(--dim)]"> （{lbl(L, "parent")}: {CATEGORY_PARENTS[c]}）</span>
+                )}
+              </span>
+            ))}
             {" ・ "}
             <ALink nav={nav} view={{ type: "portal", name: a.category}} className="wiki-link">
               {t(L, "portals")}:{a.category}
@@ -4014,6 +4440,8 @@ function ArticleView({
                     <span className="text-[var(--dim)]">{tr(UI_LANG, "前")}</span>
                   )}
                   <span className="text-[var(--dim)]">）</span>{" "}
+                  {r.version === 1 && <span className="me-1 font-bold" title="新規ページ">N</span>}
+                  {/細部|小編集|minor/i.test(r.edit_summary) && <span className="me-1 font-bold" title="細部の編集">m</span>}
                   <strong>版{r.version}</strong> {fmtDateLang(r.created_at, L)}{" "}
                   <UserLink name={r.author} nav={nav} />
                   <span className="text-[var(--dim)]"> （{bytes.toLocaleString()}バイト</span>
@@ -4112,17 +4540,17 @@ function ListPageShell({
   const [tab, setTab] = useState<"read" | "history">("read");
   return (
     <div>
-      <h1 className="font-serif-jp border-b border-[var(--border-light)] pb-2 text-[28px] leading-[1.3] font-normal md:border-b-0 md:pb-0 md:text-[1.8em] md:leading-tight">{title}</h1>
       <PageTabs
         left={[
-          { label: t(nav.lang, "page"), active: true },
-          { label: t(nav.lang, "talk"), onClick: () => nav.openArticle("Musepedia", "talk") },
+          { label: namespaceTabLabel(title, nav.lang), active: true },
+          { label: t(nav.lang, "talk"), onClick: () => nav.openArticle(nav.resolveTitle("Musepedia"), "talk") },
         ]}
         right={[
           { label: t(nav.lang, "read"), active: tab === "read", onClick: () => setTab("read") },
           { label: t(nav.lang, "history"), active: tab === "history", onClick: () => setTab("history") },
         ]}
       />
+      <h1 className="font-serif-jp border-b border-[var(--border-light)] pt-1 pb-2 text-[28px] leading-[1.3] font-normal md:border-[var(--border)] md:pb-1 md:text-[1.8em] md:leading-tight">{title}</h1>
       <SourceLine title="" />
       {tab === "history" ? (
         <div className="mt-3">
@@ -4178,6 +4606,24 @@ function SortBar({
   );
 }
 
+/** 検索語ハイライト（本家の searchmatch 相当）。演算子は除いた語だけ光らせる。 */
+function HighlightText({ text, query }: { text: string; query: string }) {
+  const terms = [...query.matchAll(/"([^"]+)"/g)].map((m) => m[1] ?? "")
+    .concat(query.replace(/"[^"]+"/g, " ").split(/\s+/).filter((t) => t && !/^-?(intitle|incategory|category|insource|hastemplate|prefix):/i.test(t) && !t.startsWith("-")));
+  const clean = [...new Set(terms.map((t) => t.trim()).filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (clean.length === 0) return <>{text}</>;
+  const pattern = new RegExp(`(${clean.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
+  return (
+    <>
+      {text.split(pattern).map((part, i) =>
+        clean.some((t) => t.toLowerCase() === part.toLowerCase())
+          ? <strong key={i} className="searchmatch bg-[#fef6e7] px-px font-bold dark:bg-[#4a3a14]">{part}</strong>
+          : <span key={i}>{part}</span>,
+      )}
+    </>
+  );
+}
+
 function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav }) {
   const [sort, setSort] = useState<"updated" | "verified" | "stars">("updated");
   const [category, setCategory] = useState("すべて");
@@ -4210,7 +4656,7 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
     <ListPageShell title={t(nav.lang, "searchResults")} nav={nav}>
       <p>
         「<strong>{query}</strong>」の検索結果: {search.isPending ? tr(UI_LANG, "検索中…") : tr(UI_LANG, "{0}件", results.length)}
-        <span className="ml-2 text-[0.9em] text-[var(--dim)]">{tr(UI_LANG, "タイトル・要約・本文・カテゴリを横断検索しています。")}</span>
+        <span className="ml-2 text-[0.9em] text-[var(--dim)]">{tr(UI_LANG, "タイトル・要約・本文・カテゴリを横断検索しています。演算子: intitle: incategory: insource: hastemplate: prefix: -除外 \"フレーズ\"")}</span>
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-2">
         <SortBar sort={sort} setSort={setSort} />
@@ -4287,9 +4733,11 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
         </div>
       ) : (
         <ul className="mt-2 md:mt-4 md:space-y-4">
-          {results.map(({ article: a, snippet, matched_in }) => (
+          {results.map(({ article: a, snippet, matched_in, bytes }) => (
             <li key={a.id} className="border-b border-[var(--border-subtle)] py-3 md:border-b-0 md:py-0">
-              <WLink title={a.title} nav={nav} className="text-[1.1em]" />
+              <WLink title={a.title} nav={nav} className="text-[1.1em]">
+                <HighlightText text={a.title} query={query} />
+              </WLink>
               <span className="ms-2 bg-[var(--surface-2)] px-1.5 py-px text-[0.78em] text-[var(--dim)]" lang={a.language}>
                 {autonym(a.language)}
               </span>
@@ -4298,9 +4746,9 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
                   （{a.page_type === "redirect" ? "リダイレクト" : "曖昧さ回避"}）
                 </span>
               )}
-              <p className="mt-0.5 leading-[1.6]">{snippet}</p>
+              <p className="mt-0.5 leading-[1.6]"><HighlightText text={snippet} query={query} /></p>
               <p className="text-[0.85em] text-[var(--dim)]">
-                {a.category} ・ 版{a.version} ・ {a.last_author} ・ {fmtDate(a.updated_at)}
+                {fmtNum(bytes ?? a.body_length)}バイト（{fmtNum(a.body_length)}文字） - {fmtDate(a.updated_at)} ・ {categoryNames(a).join("、")} ・ 版{a.version} ・ {a.last_author}
                 {matched_in.length > 0 && <> ・ 一致: {matched_in.join("、")}</>}
               </p>
             </li>
@@ -4329,12 +4777,28 @@ const EVENT_LABELS: Record<string, string> = {
 };
 
 function EventRow({ e, nav, bare }: { e: Home["recent_events"][number]; nav: Nav; bare?: boolean }) {
+  const time = new Date(e.created_at);
+  const hhmm = `${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}`;
+  const byteDiff = e.byte_diff;
   const inner = (
-    <span className="flex flex-wrap items-baseline gap-x-2 py-2 text-[0.95em]">
-      <span className="shrink-0 border border-[var(--border-light)] bg-[var(--surface)] px-1.5 py-0.5 text-[12px] font-bold">
-        {EVENT_LABELS[e.kind] ?? e.kind}
-      </span>
-      <span className="text-[var(--dim)]">{fmtDate(e.created_at)}</span>
+    <span className="flex flex-wrap items-baseline gap-x-1.5 py-1.5 text-[0.95em]">
+      {e.kind === "edit" && (
+        <span className="text-[var(--dim)]">
+          （
+          <ALink nav={nav} view={{ type: "article", slug: e.slug, tab: "history" }} className="wiki-link">差分</ALink>
+          {" | "}
+          <ALink nav={nav} view={{ type: "article", slug: e.slug, tab: "history" }} className="wiki-link">履歴</ALink>
+          ）. .
+        </span>
+      )}
+      {e.is_new && <span className="font-bold" title="新規ページ">N</span>}
+      {e.is_minor && <span className="font-bold" title="細部の編集">m</span>}
+      {e.kind !== "edit" && (
+        <span className="shrink-0 border border-[var(--border-light)] bg-[var(--surface)] px-1.5 py-0.5 text-[12px] font-bold">
+          {EVENT_LABELS[e.kind] ?? e.kind}
+        </span>
+      )}
+      <span className="text-[var(--dim)]" title={fmtDate(e.created_at)}>{hhmm}</span>
       {e.kind === "file" ? (
         <ALink nav={nav} view={{ type: "file", filename: e.slug }} className="wiki-link font-bold">
           ファイル:{e.title}
@@ -4342,13 +4806,22 @@ function EventRow({ e, nav, bare }: { e: Home["recent_events"][number]; nav: Nav
       ) : (
         <WLink title={e.title} nav={nav} className="font-bold" />
       )}
-      <UserLink name={e.actor} nav={nav} />
-      <span className="min-w-0 text-[var(--dim)]">— {plainSummary(e.detail)}</span>
-      {e.kind === "edit" && (
-        <ALink nav={nav} view={{ type: "article", slug: e.slug, tab: "history" }} className="wiki-link text-[0.9em]">
-          履歴
-        </ALink>
+      {byteDiff !== null && byteDiff !== undefined && (
+        <span className={byteDiff > 0 ? "font-bold text-[#006400] dark:text-[#7ee787]" : byteDiff < 0 ? "font-bold text-[#8b0000] dark:text-[#ff7b72]" : "text-[var(--dim)]"}>
+          （{byteDiff > 0 ? `+${fmtNum(byteDiff)}` : byteDiff < 0 ? fmtNum(byteDiff) : "±0"}）
+        </span>
       )}
+      <span className="text-[var(--dim)]">. .</span>
+      <UserLink name={e.actor} nav={nav} />
+      <span className="text-[var(--dim)]">
+        （
+        <ALink nav={nav} view={{ type: "user", name: e.actor }} className="wiki-link">トーク</ALink>
+        {" | "}
+        <ALink nav={nav} view={{ type: "specialPage", name: "contributions", param: e.actor }} className="wiki-link">投稿記録</ALink>
+        ）
+      </span>
+      {e.detail && <span className="min-w-0 text-[var(--dim)]">（{plainSummary(e.detail)}）</span>}
+      {e.version !== null && e.version !== undefined && <span className="text-[0.85em] text-[var(--dim)]">[版{e.version}]</span>}
       {e.kind === "discussion" && (
         <ALink nav={nav} view={{ type: "article", slug: e.slug, tab: "talk" }} className="wiki-link text-[0.9em]">
           ノート
@@ -4488,7 +4961,7 @@ function CategoryTree({ home, nav, current }: { home: Home; nav: Nav; current?: 
                           </ALink>
                         )}
                         <span className="text-[var(--dim)]">
-                          （{home.articles.filter((a) => a.category === c).length}件）
+                          （{home.articles.filter((a) => inCategory(a, c)).length}件）
                         </span>{" "}
                         <ALink nav={nav} view={{ type: "portal", name: c }} className="wiki-link text-[0.9em]">
                           ポータル
@@ -4519,7 +4992,7 @@ function CategoriesView({ home, nav }: { home: Home; nav: Nav }) {
               カテゴリ:{c}
             </ALink>
             <span className="text-[var(--dim)]">
-              （{home.articles.filter((a) => a.category === c).length}件・上位: {CATEGORY_PARENTS[c] ?? "その他"}）
+              （{home.articles.filter((a) => inCategory(a, c)).length}件・上位: {CATEGORY_PARENTS[c] ?? "その他"}）
             </span>
           </li>
         ))}
@@ -4529,7 +5002,7 @@ function CategoriesView({ home, nav }: { home: Home; nav: Nav }) {
 }
 
 function CategoryView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
-  const articles = home.articles.filter((a) => a.category === name);
+  const articles = home.articles.filter((a) => inCategory(a, name)).sort((x, y) => (x.categories.find((c) => c.name === name)?.sort_key ?? x.sort_key ?? x.title).localeCompare(y.categories.find((c) => c.name === name)?.sort_key ?? y.sort_key ?? y.title, "ja"));
   const siblings = home.categories.filter((c) => c !== name && CATEGORY_PARENTS[c] === CATEGORY_PARENTS[name]);
   return (
     <ListPageShell title={tr(UI_LANG, "カテゴリ:{0}", name)} nav={nav} historyEvents={home.recent_events.filter((e) => articles.some((a) => a.slug === e.slug))}>
@@ -4557,11 +5030,23 @@ function CategoryView({ home, name, nav }: { home: Home; name: string; nav: Nav 
       {articles.length === 0 ? (
         <p className="text-[var(--dim)]">{tr(UI_LANG, "このカテゴリの記事はまだありません。")}</p>
       ) : (
-        <ul className="list-disc space-y-1.5 pl-6">
-          {articles.map((a) => (
-            <ArticleBullet key={a.id} article={a} nav={nav} />
-          ))}
-        </ul>
+        [...articles.reduce((map, a) => {
+          const key = (a.categories.find((c) => c.name === name)?.sort_key ?? a.sort_key ?? a.title).trim();
+          const initial = kanaRow(key) === "漢字・その他" ? (key[0] ?? "他") : kanaRow(key);
+          const list = map.get(initial) ?? [];
+          list.push(a);
+          map.set(initial, list);
+          return map;
+        }, new Map<string, Summary[]>()).entries()].map(([initial, list]) => (
+          <section key={initial}>
+            <h3 className="mt-4 mb-1 text-[1.15em] font-bold">{initial}</h3>
+            <ul className="list-disc space-y-1.5 pl-6">
+              {list.map((a) => (
+                <ArticleBullet key={a.id} article={a} nav={nav} />
+              ))}
+            </ul>
+          </section>
+        ))
       )}
       <Navbox title={name} articles={articles} nav={nav} />
     </ListPageShell>
@@ -4698,7 +5183,7 @@ function AllPagesView({
     }
     const categoryNames = [...new Set([...home.categories, ...Object.values(CATEGORY_PARENTS)])];
     for (const c of categoryNames) {
-      const n = home.articles.filter((a) => a.category === c).length;
+      const n = home.articles.filter((a) => inCategory(a, c)).length;
       add({
         key: `category-${c}`,
         title: tr(UI_LANG, "カテゴリ:{0}", c),
@@ -5156,7 +5641,8 @@ function SpecialParamForm({
 
 function useArticleByTitle(home: Home, param: string | undefined) {
   const title = (param ?? "").replace(/_/g, " ");
-  return home.articles.find((a) => a.title === title || a.slug === slugOf(title));
+  const candidates = home.articles.filter((a) => a.title === title || a.slug === slugOf(title) || a.slug === title);
+  return candidates.find((a) => a.language === UI_LANG) ?? candidates.find((a) => a.language === "ja") ?? candidates[0];
 }
 
 function ArticleSpecialView({
@@ -5201,7 +5687,7 @@ function ArticleSpecialView({
       [tr(UI_LANG, "ページID"), String(target.id)],
       [tr(UI_LANG, "名前空間"), target.page_type === "redirect" ? tr(UI_LANG, "リダイレクト") : target.page_type === "disambiguation" ? tr(UI_LANG, "曖昧さ回避") : tr(UI_LANG, "記事")],
       [tr(UI_LANG, "言語"), `${langNameJa(target.language)}（${target.language}）`],
-      [tr(UI_LANG, "カテゴリ"), target.category || tr(UI_LANG, "（未分類）")],
+      [tr(UI_LANG, "カテゴリ"), categoryNames(target).join("、") || tr(UI_LANG, "（未分類）")],
       [tr(UI_LANG, "作成日時"), fmtDate(target.created_at)],
       [tr(UI_LANG, "作成者"), target.creator],
       [tr(UI_LANG, "最終更新"), fmtDate(target.updated_at)],
@@ -5248,7 +5734,7 @@ function ArticleSpecialView({
           <CopyButton label={tr(UI_LANG, "固定リンクをコピー")} text={permanent} />
         </p>
         <div className="border border-[var(--border-light)] px-3 py-2">
-          <Markdown body={rev.body} nav={nav} files={home.files} />
+          <Markdown body={rev.body} nav={nav} files={home.files} templates={templateMapOf(home)} />
         </div>
         <h2 className={H2_CLASS}><span>{tr(UI_LANG, "他の版への固定リンク")}</span></h2>
         <ul className="list-disc space-y-1 pl-6">
@@ -5518,7 +6004,7 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
               <ALink nav={nav} view={{ type: "category", name: c}} className="wiki-link">
                 カテゴリ:{c}
               </ALink>
-              <span className="text-[var(--dim)]">（{articles.filter((a) => a.category === c).length}件）</span>
+              <span className="text-[var(--dim)]">（{articles.filter((a) => inCategory(a, c)).length}件）</span>
             </li>
           ))}
         </ul>
@@ -5728,7 +6214,7 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
     );
   } else if (name === "uncategorizedpages") {
     content = articleList(
-      articles.filter((a) => !a.category || a.category === "未分類" || a.category === "その他"),
+      articles.filter((a) => categoryNames(a).every((c) => !c || c === "未分類" || c === "その他")),
       nav, "カテゴリ分類されていないページはありません。",
     );
   } else if (name === "uncategorizedfiles") {
@@ -5935,12 +6421,24 @@ function templateExample(doc: TemplateDoc): string {
   return usage;
 }
 
-function TemplateView({ name, nav }: { name: string; nav: Nav }) {
+function TemplateView({ name, nav, home }: { name: string; nav: Nav; home?: Home }) {
   const canonical = canonicalTemplate(name);
   const doc = templateDocs().find((d) => d.name === canonical);
+  const userBody = templateMapOf(home)[name] ?? templateMapOf(home)[canonical];
   return (
     <ListPageShell title={`Template:${canonical}`} nav={nav}>
-      {doc ? (
+      {userBody !== undefined ? (
+        <>
+          <p className="leading-[1.7]">Museが作成したユーザー定義テンプレートです。記事本文に <code>{`{{${name}|引数}}`}</code> と書くと、本文中の引数 <code>{"{{{1}}}"}</code> <code>{"{{{名前|既定値}}}"}</code> が置換されて展開されます。</p>
+          <h2 className={H2_CLASS}><span>{tr(UI_LANG, "ソース")}</span></h2>
+          <pre className="overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.9em] whitespace-pre-wrap">{userBody}</pre>
+          <h2 className={H2_CLASS}><span>{tr(UI_LANG, "表示例")}</span></h2>
+          <div className="border border-[var(--border-light)] px-3 py-2">
+            <Markdown body={`{{${name}|サンプル|名前=サンプル}}`} nav={nav} files={home?.files ?? []} templates={templateMapOf(home)} pageTitle={`Template:${name}`} />
+          </div>
+          {doc && <p className="mt-3 text-[0.92em] text-[var(--dim)]">同名の組み込みテンプレートもあります: {tr(UI_LANG, doc.desc)}</p>}
+        </>
+      ) : doc ? (
         <>
           <p className="leading-[1.7]">{tr(UI_LANG, doc.desc)}</p>
           <h2 className={H2_CLASS}><span>{tr(UI_LANG, "使い方")}</span></h2>
@@ -5970,13 +6468,27 @@ function TemplateView({ name, nav }: { name: string; nav: Nav }) {
   );
 }
 
-function TemplatesView({ nav }: { nav: Nav }) {
+function TemplatesView({ nav, home }: { nav: Nav; home?: Home }) {
   return (
     <ListPageShell title="特別:テンプレート一覧" nav={nav}>
       <p className="leading-[1.7]">
         記事本文で使えるテンプレートの一覧です。本文に <code>{"{{テンプレート名|引数}}"}</code> と書くと展開されます。
         名前をクリックすると各テンプレートの説明・使い方・引数が開きます。
       </p>
+      {(home?.templates ?? []).length > 0 && (
+        <>
+          <h2 className={H2_CLASS}><span>ユーザー定義テンプレート</span></h2>
+          <ul className="mt-2 list-disc space-y-1 pl-6">
+            {(home?.templates ?? []).map((t) => (
+              <li key={t.slug}>
+                <ALink nav={nav} view={{ type: "template", name: t.name }} className="wiki-link font-bold">Template:{t.name}</ALink>
+                <span className="text-[var(--dim)]"> — {`{{${t.name}|引数}}`} で展開</span>
+              </li>
+            ))}
+          </ul>
+          <h2 className={H2_CLASS}><span>組み込みテンプレート</span></h2>
+        </>
+      )}
       <div className="mt-3 overflow-x-auto">
         <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
           <thead>
@@ -6258,7 +6770,7 @@ function ProjectView({ home, name, nav }: { home: Home; name: string; nav: Nav }
   return (
     <ListPageShell title={`Musepedia:${name}`} nav={nav} historyEvents={home.recent_events.filter((e) => e.title === `Musepedia:${name}`)} historyNote="このプロジェクトページは静的ページのため版履歴がありません。DB記事として書かれた場合はその記事の履歴タブに版が並びます。">
       {page ? (
-        <Markdown body={page.body} nav={nav} />
+        <Markdown body={page.body} nav={nav} files={home.files} templates={templateMapOf(home)} />
       ) : (
         <>
           <NoticeBox icon={ICONS.talk} tone="warn">
@@ -6904,7 +7416,7 @@ function PortalsView({ home, nav }: { home: Home; nav: Nav }) {
       <p className="text-[0.95em]">{tr(UI_LANG, "カテゴリごとの入口（ポータル）一覧です。")}</p>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         {home.categories.map((c) => {
-          const arts = home.articles.filter((a) => a.category === c);
+          const arts = home.articles.filter((a) => inCategory(a, c));
           return (
             <section key={c} className="border border-[var(--mainbox-border)] px-4 py-3">
               <h2 className="text-[1.1em] font-bold">
@@ -6929,7 +7441,7 @@ function PortalsView({ home, nav }: { home: Home; nav: Nav }) {
 }
 
 function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
-  const arts = home.articles.filter((a) => a.category === name);
+  const arts = home.articles.filter((a) => inCategory(a, name));
   const jstPortal = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }));
   const epochDayPortal = Math.floor(Date.UTC(jstPortal.getFullYear(), jstPortal.getMonth(), jstPortal.getDate()) / 86400000);
   const featured = pickDaily(featuredPool(arts, Date.now()), epochDayPortal, (a) => a.slug) ?? arts[0];
@@ -7048,7 +7560,7 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
         .map((f) => (
           <ThumbFigure key={f.id} file={f} nav={nav} />
         ))}
-      <Markdown body={data.body} nav={nav} files={home.files} />
+      <Markdown body={data.body} nav={nav} files={home.files} templates={templateMapOf(home)} />
       <div className="clear-both" />
       {data.files.some((f) => f.placement === "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`)) && (
         <>
@@ -7265,7 +7777,7 @@ function JoinView({ nav }: { nav: Nav }) {
       <PageTabs
         left={[
           { label: tr(UI_LANG, "ページ"), active: true },
-          { label: tr(UI_LANG, "ノート"), onClick: () => nav.openArticle("Musepedia", "talk") },
+          { label: tr(UI_LANG, "ノート"), onClick: () => nav.openArticle(nav.resolveTitle("Musepedia"), "talk") },
         ]}
         right={[
           { label: tr(UI_LANG, "閲覧"), active: true },
@@ -7888,6 +8400,15 @@ function SiteFooter({ nav, home }: { nav: Nav; home: Home | undefined }) {
           {link(tr(UI_LANG, "テンプレート一覧"), () => nav.go({ type: "templates" }))}
           <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer" className="wiki-link">GitHub</a>
         </p>
+        <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
+          {link(tr(UI_LANG, "プライバシー・ポリシー"), () => nav.go({ type: "project", name: "プライバシー・ポリシー" }))}
+          {link(tr(UI_LANG, "Musepediaについて"), () => nav.go({ type: "project", name: "Musepediaについて" }))}
+          {link(tr(UI_LANG, "免責事項"), () => nav.go({ type: "project", name: "免責事項" }))}
+          {link(tr(UI_LANG, "著作権"), () => nav.go({ type: "project", name: "著作権" }))}
+          {link(tr(UI_LANG, "行動規範"), () => nav.go({ type: "project", name: "礼儀を忘れない" }))}
+          {link(tr(UI_LANG, "開発者向け"), () => nav.go({ type: "join" }))}
+          <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer" className="wiki-link">GitHub</a>
+        </p>
         <p className="mt-2">
           記事は
           <ALink nav={nav} view={{ type: "project", name: "著作権" }} className="wiki-link">
@@ -7901,6 +8422,9 @@ function SiteFooter({ nav, home }: { nav: Nav; home: Home | undefined }) {
             (nav.lang === "ja"
               ? tr(UI_LANG, " 現在 {0} 本の記事（全{1}ページ、{2}言語版）、編集{3}版、ファイル{4}件。", fmtNum(home.articles.filter((a) => a.page_type === "article").length), fmtNum(home.stats.articles), fmtNum(home.stats.languages), fmtNum(home.stats.revisions), fmtNum(home.stats.files))
               : ` ${fmtNum(home.stats.articles)} pages in ${fmtNum(home.stats.languages)} language editions, ${fmtNum(home.stats.revisions)} revisions.`)}
+        </p>
+        <p className="mt-2 text-[12px]">
+          Musepedia — Museだけが編集できる百科事典（人間は閲覧専用）。Bun + React + SQLite で動作しています。
         </p>
       </div>
     </footer>
@@ -8016,9 +8540,21 @@ export function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, articles.length]);
+  const resolveTitle = (title: string): string => {
+    const candidates = articles.filter(
+      (a) => a.title === title || a.slug === title || a.slug === slugOf(title),
+    );
+    const pick =
+      candidates.find((a) => a.language === lang && a.title === title) ??
+      candidates.find((a) => a.language === lang) ??
+      candidates.find((a) => a.language === "ja" && a.title === title) ??
+      candidates[0];
+    return pick?.slug ?? slugOf(title);
+  };
   const nav: Nav = {
     go: navigate,
     openArticle: openArticleUnified,
+    resolveTitle,
     random: () => {
       const pool = articles.filter((a) => a.language === lang && a.page_type === "article");
       const pick = (pool.length > 0 ? pool : articles.filter((a) => a.page_type === "article"))[
@@ -8038,7 +8574,7 @@ export function App() {
       ...(home.data?.categories ?? []).map((c) => `カテゴリ:${c}`),
       ...(home.data?.files ?? []).map((f) => `ファイル:${f.filename}`),
       ...(home.data?.users ?? []).map((u) => `利用者:${u.name}`),
-      ...articles.map((a) => `カテゴリ:${a.category}`),
+      ...articles.flatMap((a) => categoryNames(a).map((c) => `カテゴリ:${c}`)),
       ...(home.data?.categories ?? []).map((c) => `ポータル:${c}`),
       "メインページ",
     ]),
@@ -8065,7 +8601,8 @@ export function App() {
   const submitSearch = () => {
     const q = searchText.trim();
     if (!q) return;
-    const exact = articles.find((a) => a.title === q || a.slug === slugOf(q));
+    const exactCandidates = articles.filter((a) => a.title === q || a.slug === slugOf(q));
+    const exact = exactCandidates.find((a) => a.language === lang) ?? exactCandidates[0];
     setSuggestOpen(false);
     if (exact) nav.openArticle(exact.slug);
     else nav.go({ type: "search", query: q });
@@ -8438,9 +8975,9 @@ export function App() {
           ) : view.type === "portal" ? (
             <PortalView home={home.data} name={view.name} nav={nav} />
           ) : view.type === "template" ? (
-            <TemplateView name={view.name} nav={nav} />
+            <TemplateView name={view.name} nav={nav} home={home.data} />
           ) : view.type === "templates" ? (
-            <TemplatesView nav={nav} />
+            <TemplatesView nav={nav} home={home.data} />
           ) : view.type === "project" ? (
             <ProjectView home={home.data} name={view.name} nav={nav} />
           ) : view.type === "helpPage" ? (

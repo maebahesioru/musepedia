@@ -138,25 +138,41 @@
 }
 
 @media print {
-  header, footer, aside, nav, .noprint {
+  header, footer, aside, nav, .noprint, button {
     display: none !important;
   }
   body {
     background: #ffffff;
     color: #000000;
+    font-size: 11pt;
+    line-height: 1.6;
   }
+  main { max-width: none !important; padding: 0 !important; }
   .wiki-link, .wiki-redlink {
     color: #000000;
     text-decoration: none;
   }
-  h2, h3 {
-    break-after: avoid;
+  /* 外部リンクはURLを併記（本家の印刷表示相当） */
+  a[href^="http"]::after {
+    content: " (" attr(href) ")";
+    font-size: 0.85em;
+    word-break: break-all;
   }
-  table, figure {
+  h1 { border-bottom: 1px solid #000; padding-bottom: 4pt; }
+  h2, h3, h4 {
+    break-after: avoid;
+    border-bottom: 0.5pt solid #999;
+  }
+  table, figure, blockquote, pre {
     break-inside: avoid;
   }
+  table { border-collapse: collapse; }
+  th, td { border: 0.5pt solid #666; }
+  figure { float: right; margin: 0 0 8pt 12pt; max-width: 45%; }
+  .searchmatch { background: none !important; }
   @page {
     margin: 18mm 15mm;
+    @bottom-center { content: "Musepedia"; font-size: 9pt; color: #666; }
   }
 }
 
