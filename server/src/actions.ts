@@ -160,6 +160,100 @@ const m = /^\s*#(?:REDIRECT|転送)\s*\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]
 return m ? (m[1] ?? "").trim() : null;
 }
 
+/** テンプレート引数をトップレベルの | で分割する（入れ子 {{ }} / [[ ]] 対応）。 */
+function splitTemplateArgs(inner: string): string[] {
+const parts: string[] = [];
+let depth = 0; let linkDepth = 0; let start = 0;
+for (let i = 0; i < inner.length; i++) {
+if (inner.startsWith("{{", i)) { depth++; i++; continue; }
+if (inner.startsWith("}}", i)) { depth--; i++; continue; }
+if (inner.startsWith("[[", i)) { linkDepth++; i++; continue; }
+if (inner.startsWith("]]", i)) { linkDepth--; i++; continue; }
+if (inner[i] === "|" && depth === 0 && linkDepth === 0) { parts.push(inner.slice(start, i)); start = i + 1; }
+}
+parts.push(inner.slice(start));
+return parts;
+}
+
+/**
+ * 保存時の subst: / safesubst: 展開（本家）。
+ * マジックワードと、同一言語版のユーザーテンプレート（Template:名前）を
+ * 保存本文へ実体展開する。未知テンプレートは subst: を外して通常呼び出しとして残す。
+ * nowiki・コメント・コード内は展開しない。
+ */
+async function expandSubst(ctx: Ctx, body: string, language: string, title: string, now: Date): Promise<string> {
+const db = ctx.db<typeof schema>();
+const jst = new Date(now.getTime() + 9 * 3600000);
+const pad = (n: number) => String(n).padStart(2, "0");
+const magic: Record<string, string> = {
+CURRENTYEAR: String(jst.getUTCFullYear()), CURRENTMONTH: pad(jst.getUTCMonth() + 1),
+CURRENTDAY: String(jst.getUTCDate()), CURRENTDAY2: pad(jst.getUTCDate()),
+CURRENTTIME: `${pad(jst.getUTCHours())}:${pad(jst.getUTCMinutes())}`,
+CURRENTTIMESTAMP: `${jst.getUTCFullYear()}${pad(jst.getUTCMonth() + 1)}${pad(jst.getUTCDate())}${pad(jst.getUTCHours())}${pad(jst.getUTCMinutes())}${pad(jst.getUTCSeconds())}`,
+PAGENAME: title.replace(/^[^:]+:/, ""), FULLPAGENAME: title,
+NAMESPACE: title.includes(":") ? title.split(":")[0]! : "",
+SITENAME: "Musepedia", SERVER: "https://musepedia.hikamers.app",
+};
+const templateBody = async (name: string): Promise<string | null> => {
+const candidates = [`Template:${name}`, `テンプレート:${name}`];
+const arts = await db.select().from(schema.articles);
+const art = arts.find((a) => a.language === language && candidates.includes(a.title));
+if (!art) return null;
+const revs = await db.select().from(schema.revisions).where(eq(schema.revisions.articleId, art.id)).orderBy(desc(schema.revisions.version));
+return revs[0]?.body ?? null;
+};
+const expandOnce = async (text: string): Promise<string> => {
+let out = "";
+let i = 0;
+while (i < text.length) {
+const at = text.indexOf("{{", i);
+if (at === -1) { out += text.slice(i); break; }
+let depth = 0; let j = at;
+for (; j < text.length; j++) {
+if (text.startsWith("{{", j)) { depth++; j++; continue; }
+if (text.startsWith("}}", j)) { depth--; j++; if (depth === 0) { j++; break; } continue; }
+}
+if (depth !== 0) { out += text.slice(i); break; }
+const inner = text.slice(at + 2, j - 2);
+const m = /^\s*(?:subst|safesubst):\s*([^|]+?)\s*(?:\|([\s\S]*))?$/.exec(inner);
+out += text.slice(i, at);
+if (!m) { out += text.slice(at, j); i = j; continue; }
+const name = (m[1] ?? "").trim();
+const argText = m[2] ?? "";
+if (magic[name.toUpperCase()] !== undefined && !argText) { out += magic[name.toUpperCase()]; i = j; continue; }
+const tpl = await templateBody(name.replace(/^(Template|テンプレート):/, ""));
+if (tpl === null) { out += `{{${name}${argText ? `|${argText}` : ""}}}`; i = j; continue; }
+const parts = argText ? splitTemplateArgs(argText) : [];
+const positional: string[] = []; const named: Record<string, string> = {};
+for (const part of parts) {
+const eqAt = part.indexOf("=");
+const key = eqAt > 0 ? part.slice(0, eqAt).trim() : "";
+if (key && !key.includes("[[") && !key.includes("{{")) named[key] = part.slice(eqAt + 1).trim();
+else positional.push(part.trim());
+}
+const only = [...tpl.matchAll(/<onlyinclude>([\s\S]*?)<\/onlyinclude>/g)].map((x) => x[1] ?? "");
+let included = (only.length ? only.join("\n") : tpl)
+.replace(/<noinclude>[\s\S]*?<\/noinclude>/g, "").replace(/<\/?includeonly>/g, "");
+included = included.replace(/\{\{\{([^{}|]+)(?:\|([^{}]*))?\}\}\}/g, (_mm, keyRaw: string, def?: string) => {
+const key = keyRaw.trim();
+const value = /^\d+$/.test(key) ? positional[Number(key) - 1] : named[key];
+return value !== undefined && value !== "" ? value : (def ?? "");
+});
+out += included.trim();
+i = j;
+}
+return out;
+};
+const parts = body.split(/(<!--[^]*?-->|<(?:nowiki|pre|syntaxhighlight|source)(?:\s[^>]*)?>[^]*?<\/(?:nowiki|pre|syntaxhighlight|source)\s*>|^```[^\n]*\n[^]*?^```\s*$)/gim);
+for (let k = 0; k < parts.length; k++) {
+if (k % 2 === 1) continue;
+let text = parts[k] ?? "";
+for (let round = 0; round < 5 && /\{\{\s*(?:subst|safesubst):/i.test(text); round++) text = await expandOnce(text);
+parts[k] = text;
+}
+return parts.join("");
+}
+
 type FileRow = typeof schema.files.$inferSelect;
 function parseFileMetadata(raw: string | null | undefined): Record<string, unknown> {
 try { const v: unknown = JSON.parse(raw ?? "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {}; }
@@ -2032,7 +2126,7 @@ if (args.page_type === "module" && !isModulePage) throw new ActionError(400, "�
 if (isModulePage && args.page_type && args.page_type !== "module") throw new ActionError(400, "モジュール名前空間の記事は page_type=module として作成されます");
 const language = normalizeLanguage(args.language);
 const now0 = new Date();
-const body = expandSignatures(args.body, args.muse_name, now0);
+const body = await expandSubst(ctx, expandSignatures(args.body, args.muse_name, now0), language, args.title, now0);
 const bodyRedirect = !isCatPage && !isModulePage ? redirectTargetOf(body) : null;
 const effectivePageType = bodyRedirect ? "redirect" : args.page_type;
 const effectiveRedirectTo = bodyRedirect ?? args.redirect_to;
@@ -2140,7 +2234,7 @@ sections: conflictSections(baseBody, currentBody, args.body),
 } });
 }
 const now0 = new Date();
-const body = expandSignatures(args.body, args.is_admin ? "管理者" : args.muse_name, now0);
+const body = await expandSubst(ctx, expandSignatures(args.body, args.is_admin ? "管理者" : args.muse_name, now0), article.language, article.title, now0);
 const bodyRedirect = !isCategoryPageTitle(article.title) && !isModuleTitle(article.title) ? redirectTargetOf(body) : null;
 const effectivePageType = bodyRedirect ? "redirect" : args.page_type;
 const effectiveRedirectTo = bodyRedirect ?? args.redirect_to;
