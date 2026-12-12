@@ -13993,7 +13993,7 @@ export function App() {
     document.documentElement.lang = lang;
     document.documentElement.dir = isRTL(lang) ? "rtl" : "ltr";
   }, [lang]);
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.getHome({}) });
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.getHome({}), staleTime: 30000, gcTime: 300000 });
 
   useEffect(() => {
     const root = document.documentElement;
@@ -14500,7 +14500,16 @@ export function App() {
           </div>
         )}
           {home.isPending ? (
-            <p className="py-10 text-[var(--dim)]">{t(lang, "loading")}</p>
+            <div className="animate-pulse py-6" aria-label={t(lang, "loading")} role="status">
+              <div className="mb-4 h-9 w-2/3 rounded bg-[var(--surface-2)]" />
+              <div className="mb-2 h-4 w-full rounded bg-[var(--surface-2)]" />
+              <div className="mb-2 h-4 w-11/12 rounded bg-[var(--surface-2)]" />
+              <div className="mb-6 h-4 w-4/5 rounded bg-[var(--surface-2)]" />
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="h-40 rounded border border-[var(--border-light)] bg-[var(--surface)]" />
+                <div className="h-40 rounded border border-[var(--border-light)] bg-[var(--surface)]" />
+              </div>
+            </div>
           ) : home.error || !home.data ? (
             <p className="py-10">{tr(UI_LANG, "記事の読み込みに失敗しました。再読み込みしてください。")}</p>
           ) : home.data.articles.length === 0 ? (

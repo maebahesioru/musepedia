@@ -584,8 +584,14 @@ db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
 db.select().from(schema.discussion),
 db.select().from(schema.articleFiles),
 ]);
+const revsByArticle = new Map<number, typeof revs>();
+for (const r of revs) { const arr = revsByArticle.get(r.articleId); if (arr) arr.push(r); else revsByArticle.set(r.articleId, [r]); }
+const discCount = new Map<number, number>();
+for (const d of disc) discCount.set(d.articleId, (discCount.get(d.articleId) ?? 0) + 1);
+const joinCount = new Map<number, number>();
+for (const j of joins) joinCount.set(j.articleId, (joinCount.get(j.articleId) ?? 0) + 1);
 return arts.map((a) => {
-const mine = revs.filter((r) => r.articleId === a.id);
+const mine = revsByArticle.get(a.id) ?? [];
 const latest = mine[0];
 const first = mine[mine.length - 1];
 // 非表示版の本文・編集者は要約（リンク・カテゴリ・文字数等）にも漏らさない
@@ -604,7 +610,7 @@ version: latest?.version?? 0,
 last_author: latest ? (latest.hiddenAuthor === 1 ? HIDDEN_AUTHOR : latest.author) : "",
 creator: first ? (first.hiddenAuthor === 1 ? HIDDEN_AUTHOR : first.author) : "",
 short_code: shortCodeOf(a.id),
-discussion_count: disc.filter((d) => d.articleId === a.id).length,
+discussion_count: discCount.get(a.id) ?? 0,
 updated_at: a.updatedAt.toISOString(),
 page_type: a.pageType,
 redirect_to: a.redirectTo,
@@ -617,7 +623,7 @@ protection_reason: a.protectionReason,
 body_length: latestBody.length,
 sources_count: latest && latest.hiddenText !== 1 ? parseSources(latest.sources).length : 0,
 headings_count: (latestBody.match(/^(?:#{1,6}\s+\S|={2,6}[^=\n]+={2,6}\s*$)/gm) ?? []).length,
-images_count: joins.filter((j) => j.articleId === a.id).length + (latestBody.match(/\[\[(?:ファイル|File):|!\[[^\]]*\]\(/g) ?? []).length,
+images_count: (joinCount.get(a.id) ?? 0) + (latestBody.match(/\[\[(?:ファイル|File):|!\[[^\]]*\]\(/g) ?? []).length,
 outgoing_links: extractLinks(latestBody),
 external_links: extractExternalLinks(latestBody),
 templates_used: extractTemplatesUsed(latestBody),

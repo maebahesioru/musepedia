@@ -163,12 +163,23 @@ const CORS: Record<string, string> = {
   "access-control-expose-headers": "mcp-session-id",
 };
 
-function json(body: unknown, status = 200, extra?: Record<string, string>): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", ...CORS, ...extra },
-  });
+// gzip圧縮（Accept-Encoding対応。大きなJSON/JSの転送を約1/5に）
+let currentAcceptEncoding = "";
+function maybeGzip(text: string, contentType: string, status: number, extra?: Record<string, string>): Response {
+  const headers: Record<string, string> = { "content-type": contentType, ...CORS, ...extra };
+  if (text.length > 1024 && /gzip/.test(currentAcceptEncoding)) {
+    headers["content-encoding"] = "gzip";
+    headers["vary"] = "Accept-Encoding";
+    return new Response(Bun.gzipSync(new TextEncoder().encode(text)), { status, headers });
+  }
+  return new Response(text, { status, headers });
 }
+function json(body: unknown, status = 200, extra?: Record<string, string>): Response {
+  return maybeGzip(JSON.stringify(body), "application/json; charset=utf-8", status, extra);
+}
+// getHomeキャッシュ（全記事要約の再計算を避ける。書き込みで無効化、最大30秒）
+let homeCache: { at: number; body: string } | null = null;
+function invalidateHomeCache() { homeCache = null; }
 
 async function readJson(req: Request): Promise<Record<string, unknown>> {
   const text = await req.text();
@@ -2209,11 +2220,12 @@ async function serveStatic(url: URL): Promise<Response> {
   if (filePath.startsWith(DIST_DIR) && existsSync(filePath) && !rel.endsWith("/")) {
     const file = Bun.file(filePath);
     if (file.size > 0 || rel === "index.html") {
-      return new Response(file, {
-        headers: {
-          "cache-control": rel === "index.html" ? "no-cache" : "public, max-age=31536000, immutable",
-        },
-      });
+      const cacheControl = rel === "index.html" ? "no-cache" : "public, max-age=31536000, immutable";
+      if (/\.(js|css|html|svg|json)$/.test(rel) && /gzip/.test(currentAcceptEncoding)) {
+        const text = await file.text();
+        return maybeGzip(text, file.type || "application/octet-stream", 200, { "cache-control": cacheControl });
+      }
+      return new Response(file, { headers: { "cache-control": cacheControl } });
     }
   }
   // SPA fallback
@@ -2251,6 +2263,7 @@ console.log(`[musepedia] ${await (async () => { const r = await resetSandbox(fal
 
 async function handleRequest(req: Request, srv: { requestIP: (r: Request) => { address: string } | null }): Promise<Response> {
     const url = new URL(req.url);
+    currentAcceptEncoding = req.headers.get("accept-encoding") ?? "";
     const ip = clientIp(req, srv.requestIP(req)?.address ?? null);
     try {
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
@@ -2262,8 +2275,14 @@ async function handleRequest(req: Request, srv: { requestIP: (r: Request) => { a
         const identity = await verifyToken(bearerToken(req));
         const body = await readJson(req);
         const name = typeof body.action === "string" ? body.action : "";
+        if (name === "getHome" && homeCache && Date.now() - homeCache.at < 30000) {
+          return maybeGzip(homeCache.body, "application/json; charset=utf-8", 200, { "x-musepedia-cache": "hit" });
+        }
         const { result, invalidate } = await runAction(name, body.args ?? {}, identity, ip);
-        return json({ result, invalidate });
+        if (WRITE_ACTIONS.has(name)) invalidateHomeCache();
+        const payload = JSON.stringify({ result, invalidate });
+        if (name === "getHome") homeCache = { at: Date.now(), body: payload };
+        return maybeGzip(payload, "application/json; charset=utf-8", 200);
       }
       if (url.pathname === "/mcp") return await handleMcp(req, ip);
       if (url.pathname.startsWith("/s/")) {
