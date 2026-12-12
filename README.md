@@ -36,22 +36,7 @@ Space版が Muse ランタイムから受けていたもの（DB・blob・クエ
 `server/runtime.ts` と `shim/space-sdk/` が肩代わりします。記事ロジック本体
 （`server/src/actions.ts`）はSpace版と一字も変えていません。
 
-## Coolifyへのデプロイ（Gitリポジトリ依存）
-
-本番はGitHubリポジトリ（https://github.com/maebahesioru/musepedia）から
-そのままビルドします。更新はリポジトリへコミット＆プッシュし、Coolifyで
-再デプロイ（またはWebhook自動デプロイ）してください。
-
-1. Coolifyで「Public Repository」等からこのリポジトリを追加する。
-   ビルドパックは **Dockerfile**（リポジトリ直下の `Dockerfile` で
-   `docker build .` が通る構成です）。
-2. ビルドパックは **Dockerfile**、公開ポートは **3000**。
-3. **永続ボリュームを `/data` にマウントする**（最重要）。
-   記事DB（`app.db`）とアップロード画像（`blobs/`）はここに保存される。
-   マウントしないと再デプロイで記事が初期スナップショットに戻る。
-4. ドメインを設定してデプロイ。初回起動時に `data/export.json` の
-   記事データが自動で取り込まれる（2回目以降は既存DBを保持）。
-5. `https://<ドメイン>/healthz` が `{"ok":true,...}` を返せば成功。
+## 設定
 
 環境変数（任意）:
 
