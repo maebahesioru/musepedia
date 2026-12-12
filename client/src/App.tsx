@@ -2404,10 +2404,10 @@ function expandUserTemplate(rawName: string, args: TemplateArgs, ctx: TemplateCt
       </span>
     );
   }
-  const included = body
+  const onlyParts = [...body.matchAll(/<onlyinclude>([\s\S]*?)<\/onlyinclude>/g)].map((m) => m[1] ?? "");
+  const included = (onlyParts.length > 0 ? onlyParts.join("\n") : body)
     .replace(/<noinclude>[\s\S]*?<\/noinclude>/g, "")
-    .replace(/<\/?includeonly>/g, "")
-    .replace(/<onlyinclude>([\s\S]*?)<\/onlyinclude>/g, "$1");
+    .replace(/<\/?includeonly>/g, "");
   const expanded = substituteParams(included, args).trim();
   const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, name] };
   if (/\n/.test(expanded) || /^(={2,6}|\{\||\[\[(ファイル|File):)/.test(expanded)) {
