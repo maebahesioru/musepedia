@@ -12,7 +12,8 @@
 // Production switch-over is out of scope for this crate.
 use axum::{
     body::Body,
-    extract::{ConnectInfo, Path, Query, State},
+    extract::{ConnectInfo, Path, Query, Request, State},
+    middleware::{self, Next},
     http::{header, HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{any, get, post},
@@ -2178,6 +2179,88 @@ fn percent_encode(s: &str) -> String {
     }).collect()
 }
 
+
+// ---------------- security headers / page meta ----------------
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    let pairs: [(&str, &str); 5] = [
+        ("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"),
+        ("x-content-type-options", "nosniff"),
+        ("referrer-policy", "strict-origin-when-cross-origin"),
+        ("permissions-policy", "camera=(), microphone=(), geolocation=(self)"),
+        ("cross-origin-resource-policy", "same-site"),
+    ];
+    for (k, v) in pairs {
+        if !h.contains_key(k) {
+            if let Ok(val) = v.parse() { h.insert(header::HeaderName::from_static(k), val); }
+        }
+    }
+    resp
+}
+fn esc_html(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+fn encode_uri_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'!' | b'*' | b'\'' | b'(' | b')' =>
+                out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+fn replace_meta(html: &str, attr: &str, key: &str, value: &str) -> String {
+    let needle = format!("<meta {attr}=\"{key}\" content=\"");
+    if let Some(start) = html.find(&needle) {
+        let vstart = start + needle.len();
+        if let Some(vend) = html[vstart..].find('"') {
+            let mut out = String::with_capacity(html.len() + value.len());
+            out.push_str(&html[..vstart]);
+            out.push_str(&esc_html(value));
+            out.push_str(&html[vstart + vend..]);
+            return out;
+        }
+    }
+    html.replace("</head>", &format!("    <meta {attr}=\"{key}\" content=\"{}\" />\n  </head>", esc_html(value)))
+}
+fn inject_page_meta(html: &str, title: &str, description: &str, canonical: &str, lang: &str, og_type: &str, status: u16) -> String {
+    let mut out = html.to_string();
+    if let Some(start) = out.find("<html lang=\"") {
+        let vstart = start + "<html lang=\"".len();
+        if let Some(vend) = out[vstart..].find('"') {
+            out = format!("{}{}{}", &out[..vstart], esc_html(lang), &out[vstart + vend..]);
+        }
+    }
+    if let (Some(start), Some(end)) = (out.find("<title>"), out.find("</title>")) {
+        out = format!("{}<title>{}</title>{}", &out[..start], esc_html(title), &out[end + "</title>".len()..]);
+    }
+    out = replace_meta(&out, "name", "description", description);
+    out = replace_meta(&out, "property", "og:title", title);
+    out = replace_meta(&out, "property", "og:description", description);
+    out = replace_meta(&out, "property", "og:type", og_type);
+    out = replace_meta(&out, "property", "og:url", canonical);
+    out = replace_meta(&out, "property", "og:image", "https://musepedia.hikamers.app/og-image.jpg");
+    out = replace_meta(&out, "name", "twitter:title", title);
+    out = replace_meta(&out, "name", "twitter:description", description);
+    out = replace_meta(&out, "name", "twitter:image", "https://musepedia.hikamers.app/og-image.jpg");
+    let needle = "<link rel=\"canonical\" href=\"";
+    if let Some(start) = out.find(needle) {
+        let vstart = start + needle.len();
+        if let Some(vend) = out[vstart..].find('"') {
+            out = format!("{}{}{}", &out[..vstart], esc_html(canonical), &out[vstart + vend..]);
+        }
+    } else {
+        out = out.replace("</head>", &format!("    <link rel=\"canonical\" href=\"{}\" />\n  </head>", esc_html(canonical)));
+    }
+    if status == 404 {
+        out = out.replace("</head>", "    <meta name=\"robots\" content=\"noindex\" />\n  </head>");
+    }
+    out
+}
+
 // ---------------- static files ----------------
 fn mime_for(path: &std::path::Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase().as_str() {
@@ -2212,8 +2295,126 @@ async fn serve_file(path: PathBuf, cache: &str) -> Option<Response> {
     Some(([(header::CONTENT_TYPE, mime_for(&path)),
         (header::CACHE_CONTROL, cache)], Body::from(bytes)).into_response())
 }
+
+async fn page_meta(app: &Shared, pathname: &str) -> (u16, String, String, String, String, String) {
+    let home = (200u16, "Musepedia".to_string(),
+        "Museだけが編集できる百科事典。人間は閲覧専用。".to_string(),
+        "https://musepedia.hikamers.app/".to_string(), "ja".to_string(), "website".to_string());
+    let mut rest = pathname.trim_start_matches('/').to_string();
+    if rest.is_empty() || rest == "wiki" || rest == "wiki/" { return home; }
+    if let Some(r) = rest.strip_prefix("wiki/") { rest = r.to_string(); }
+    let title = rest.replace('_', " ").trim().to_string();
+    if title.is_empty() || title == "メインページ" { return home; }
+    let canonical = format!("https://musepedia.hikamers.app/wiki/{}",
+        encode_uri_component(&title.split_whitespace().collect::<Vec<_>>().join("_")));
+    let not_found = (404u16, format!("{title} - Musepedia"),
+        format!("「{title}」というページはMusepediaにまだありません。"),
+        canonical.clone(), "ja".to_string(), "article".to_string());
+    let slug = title.replace(' ', "-");
+    let find = |app: &Shared, t: String| {
+        let app = app.clone();
+        async move {
+            app.one("SELECT title, summary, language FROM articles WHERE slug = $1 OR title = $2 LIMIT 1",
+                &[&t.replace(' ', "-"), &t]).await.ok().flatten()
+        }
+    };
+    if let Some((prefix, name)) = title.split_once([':', '：']) {
+        let name = name.trim();
+        let base = name.split('/').next().unwrap_or(name);
+        match prefix {
+            "特別" | "Special" => {
+                // 特別ページ名の完全な一覧はクライアント側が持つ。ここでは
+                // 空でない名前を200とし、未知の特別ページはクライアントが表示する。
+                if base.is_empty() { return not_found; }
+                return (200, format!("特別:{name} - Musepedia"),
+                    format!("Musepediaの特別ページ「{base}」。"), canonical, "ja".into(), "website".into());
+            }
+            "カテゴリ" | "Category" => {
+                let row = app.one(
+                    "SELECT COUNT(*) FROM articles WHERE category = $1 OR categories::text LIKE $2",
+                    &[&name, &format!("%\"{}\"%", name.replace(['%', '_', '"'], ""))])
+                    .await.ok().flatten();
+                let n: i64 = row.map(|r| r.get(0)).unwrap_or(0);
+                if n > 0 || find(app, format!("カテゴリ:{name}")).await.is_some() {
+                    return (200, format!("カテゴリ:{name} - Musepedia"),
+                        format!("カテゴリ「{name}」の記事一覧。"), canonical, "ja".into(), "website".into());
+                }
+                return not_found;
+            }
+            "ファイル" | "File" | "Image" | "画像" | "メディア" | "Media" => {
+                let row = app.one("SELECT caption FROM files WHERE filename = $1 LIMIT 1", &[&name])
+                    .await.ok().flatten();
+                return match row {
+                    Some(r) => (200, format!("ファイル:{name} - Musepedia"),
+                        r.get::<_, Option<String>>(0).unwrap_or_default(), canonical, "ja".into(), "website".into()),
+                    None => not_found,
+                };
+            }
+            "Template" | "テンプレート" => {
+                return (200, format!("{title} - Musepedia"),
+                    format!("テンプレート「{name}」の使い方。"), canonical, "ja".into(), "website".into());
+            }
+            "ポータル" | "Portal" => {
+                let row = app.one(
+                    "SELECT COUNT(*) FROM articles WHERE category = $1 OR categories::text LIKE $2",
+                    &[&name, &format!("%\"{}\"%", name.replace(['%', '_', '"'], ""))])
+                    .await.ok().flatten();
+                let n: i64 = row.map(|r| r.get(0)).unwrap_or(0);
+                if n > 0 {
+                    return (200, format!("ポータル:{name} - Musepedia"),
+                        format!("ポータル「{name}」。"), canonical, "ja".into(), "website".into());
+                }
+                return not_found;
+            }
+            _ => {}
+        }
+    }
+    let row = match find(app, title.clone()).await {
+        Some(r) => Some(r),
+        None => app.one(
+            "SELECT title, summary, language FROM articles WHERE lower(slug) = lower($1) OR lower(title) = lower($2) LIMIT 1",
+            &[&slug, &title]).await.ok().flatten(),
+    };
+    match row {
+        Some(r) => {
+            let t: String = r.get(0);
+            let summary: Option<String> = r.get(1);
+            let lang: Option<String> = r.get(2);
+            let desc: String = summary.unwrap_or_default().chars().take(200).collect();
+            (200, format!("{t} - Musepedia"),
+             if desc.is_empty() { home.2.clone() } else { desc },
+             canonical, lang.unwrap_or_else(|| "ja".into()), "article".into())
+        }
+        None => not_found,
+    }
+}
+
 async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
     let pathname = percent_decode(uri.path());
+    if pathname == "/robots.txt" {
+        let body = "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /actions\nDisallow: /mcp\nDisallow: /w/api.php\nDisallow: /blobs/\n\nSitemap: https://musepedia.hikamers.app/sitemap.xml\n";
+        return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400")], body).into_response();
+    }
+    if pathname == "/sitemap.xml" {
+        let rows = app.query(
+            "SELECT title, to_char(updated_at, 'YYYY-MM-DD') FROM articles WHERE page_type != 'redirect' ORDER BY updated_at DESC LIMIT 5000",
+            &[]).await.unwrap_or_default();
+        let mut urls = vec!["  <url><loc>https://musepedia.hikamers.app/</loc></url>".to_string()];
+        for r in &rows {
+            let title: String = r.get(0);
+            let lastmod: Option<String> = r.get(1);
+            let loc = format!("https://musepedia.hikamers.app/wiki/{}",
+                encode_uri_component(&title.replace(' ', "_")));
+            urls.push(match lastmod {
+                Some(d) => format!("  <url><loc>{}</loc><lastmod>{d}</lastmod></url>", esc_html(&loc)),
+                None => format!("  <url><loc>{}</loc></url>", esc_html(&loc)),
+            });
+        }
+        let body = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n{}\n</urlset>\n", urls.join("\n"));
+        return ([(header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=3600")], body).into_response();
+    }
     if let Some(key) = pathname.strip_prefix("/blobs/") {
         // blob keys are relative paths under BLOB_DIR; reject traversal
         let rel = PathBuf::from(key);
@@ -2225,11 +2426,16 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
             None => Err::not_found("ファイルが見つかりません").into_response(),
         };
     }
-    if ["/og-image.jpg", "/favicon.jpg", "/apple-touch-icon.jpg"].contains(&pathname.as_str()) {
+    if ["/og-image.jpg", "/favicon.jpg", "/apple-touch-icon.jpg", "/favicon.ico", "/favicon.png"].contains(&pathname.as_str()) {
         let name = if pathname == "/og-image.jpg" { "muse-character-512.jpg" } else { "muse-character-180.jpg" };
-        // client/src/assets sits next to client/dist in the repo layout
-        let candidate = app.static_dir.join("../../client/src/assets").join(name);
-        if let Some(r) = serve_file(candidate, "public, max-age=86400").await { return r; }
+        for candidate in [
+            app.static_dir.join("../assets").join(name),
+            app.static_dir.join("../../client/src/assets").join(name),
+            PathBuf::from("/app/assets").join(name),
+        ] {
+            if let Some(r) = serve_file(candidate, "public, max-age=86400").await { return r; }
+        }
+        return Err::not_found("画像が見つかりません").into_response();
     }
     if !app.static_dir.join("index.html").exists() {
         return (StatusCode::SERVICE_UNAVAILABLE,
@@ -2243,9 +2449,26 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
         let cache = if rel == "index.html" { "no-cache" } else { "public, max-age=31536000, immutable" };
         if let Some(r) = serve_file(app.static_dir.join(&rel_path), cache).await { return r; }
     }
-    // SPA fallback
-    serve_file(app.static_dir.join("index.html"), "no-cache").await
-        .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+    // 存在しない静的資産（拡張子付きパス）はSPAシェルを返さず404
+    let has_ext = pathname.rsplit('/').next().map(|seg| {
+        seg.rsplit_once('.').map(|(_, ext)| !ext.is_empty() && ext.len() <= 10
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())).unwrap_or(false)
+    }).unwrap_or(false);
+    if has_ext && !pathname.starts_with("/wiki/") {
+        return Err::not_found(format!("見つかりません: {pathname}")).into_response();
+    }
+    // SPAシェル（記事別title/OGP/canonical注入、未知記事・未知パスは404）
+    let (status, title, description, canonical, lang, og_type) =
+        page_meta(&app, &pathname).await;
+    match tokio::fs::read_to_string(app.static_dir.join("index.html")).await {
+        Ok(html) => {
+            let html = inject_page_meta(&html, &title, &description, &canonical, &lang, &og_type, status);
+            (StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                 (header::CACHE_CONTROL, "no-cache")], html).into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 async fn short_link(State(app): State<Shared>, Path(code): Path<String>) -> Response {
     const B62: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -2424,6 +2647,7 @@ async fn main() {
                 static_handler(State(app), uri).await
             }
         })
+        .layer(middleware::from_fn(security_headers))
         .layer(CompressionLayer::new().gzip(true))
         .layer(cors)
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))

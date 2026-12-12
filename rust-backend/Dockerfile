@@ -26,6 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY --from=build /musepedia-rust-backend /app/musepedia-rust-backend
 COPY --from=client /app/client/dist /app/client/dist
+COPY client/src/assets/muse-character-512.jpg client/src/assets/muse-character-180.jpg /app/assets/
 COPY rust-backend/migrations /app/migrations
 COPY rust-backend/scripts /app/scripts
 RUN chmod -R a+rX /app/client /app/migrations /app/scripts \
