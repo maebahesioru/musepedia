@@ -12,6 +12,7 @@ import { copyFile, mkdir, readdir, readFile, stat, unlink, writeFile } from "nod
 import { dirname, extname, join, resolve, sep } from "node:path";
 import type { BlobClient, BlobMetadata, BlobPutData, Ctx } from "@hatch/space-sdk";
 import * as schema from "./src/schema";
+import { organizeEmbeds, type EmbedSpec } from "./src/fileEmbed";
 
 export const APP_ROOT = resolve(import.meta.dir, "..");
 export const DATA_DIR = resolve(process.env.DATA_DIR ?? join(APP_ROOT, ".data"));
@@ -720,9 +721,11 @@ export async function ensureProjectPages(): Promise<string> {
 
 /**
  * 添付ファイル（article_files）を本文中の [[ファイル:名前|thumb|キャプション]]
- * 記法へ移行する（冪等）。ソース表示に画像の形跡が残るようにするため。
- * 既に本文で参照されているファイルは触らない。クライアント側は本文参照済み
- * ファイルの添付表示を抑止するので二重表示にならない。
+ * 記法へ移行し、配置を整理する（冪等）。ソース表示に画像の形跡が残るように
+ * するため。配置は本文末尾ではなく冒頭（リード文の直後）か関連する節の先頭。
+ * 同一ファイルの重複埋め込みは1つにまとめ、末尾にまとまった埋め込みも
+ * 適切な位置へ移す。整理結果が変わる記事だけ新版として記録する。
+ * クライアント側は本文参照済みファイルの添付表示を抑止するので二重表示にならない。
  */
 export async function embedAttachedFiles(): Promise<string> {
   const c = getClient();
@@ -733,17 +736,25 @@ export async function embedAttachedFiles(): Promise<string> {
      FROM article_files af JOIN files f ON f.id = af.file_id
      ORDER BY af.article_id, af.sort_order, af.id`,
   );
-  const byArticle = new Map<number, { filename: string; caption: string }[]>();
+  const byArticle = new Map<number, EmbedSpec[]>();
   for (const row of joins.rows) {
     const list = byArticle.get(Number(row.article_id)) ?? [];
-    list.push({
-      filename: String(row.filename),
-      caption: String(row.placement_caption ?? row.caption ?? ""),
-    });
+    const filename = String(row.filename);
+    // infobox + gallery のような同一ファイルの複数添付は1件にまとめる
+    if (!list.some((f) => f.filename === filename)) {
+      list.push({
+        filename,
+        caption: String(row.placement_caption ?? row.caption ?? ""),
+      });
+    }
     byArticle.set(Number(row.article_id), list);
   }
+  // 添付の無い記事でも、本文中の重複・末尾まとめ埋め込みは整理する
+  const articles = await c.execute("SELECT id, title FROM articles ORDER BY id");
   const notes: string[] = [];
-  for (const [articleId, files] of byArticle) {
+  for (const row of articles.rows) {
+    const articleId = Number(row.id);
+    const files = byArticle.get(articleId) ?? [];
     const latest = await c.execute({
       sql: "SELECT version, body, sources FROM revisions WHERE article_id = ? ORDER BY version DESC LIMIT 1",
       args: [articleId],
@@ -751,21 +762,17 @@ export async function embedAttachedFiles(): Promise<string> {
     const rev = latest.rows[0];
     if (!rev) continue;
     const body = String(rev.body);
-    const missing = files.filter(
-      (f) => !body.includes(`[[ファイル:${f.filename}`) && !body.includes(`[[File:${f.filename}`),
-    );
-    if (missing.length === 0) continue;
-    const embeds = missing
-      .map((f) => `[[ファイル:${f.filename}|thumb|${f.caption.replace(/[|\]\n]/g, " ").trim()}]]`)
-      .join("\n");
+    if (files.length === 0 && !/\[\[(?:ファイル|File|画像|Image):/.test(body)) continue;
+    const organized = organizeEmbeds(body, files, String(row.title));
+    if (organized === body) continue;
     await c.execute({
-      sql: "INSERT INTO revisions (article_id, version, body, sources, author, edit_summary, created_at) VALUES (?, ?, ?, ?, 'Musepedia編集部', '添付画像を本文記法へ移行', ?)",
-      args: [articleId, Number(rev.version) + 1, `${body.replace(/\s+$/, "")}\n\n${embeds}\n`, String(rev.sources ?? "[]"), now],
+      sql: "INSERT INTO revisions (article_id, version, body, sources, author, edit_summary, created_at) VALUES (?, ?, ?, ?, 'Musepedia編集部', '添付画像の配置を冒頭・関連節へ整理（重複除去）', ?)",
+      args: [articleId, Number(rev.version) + 1, organized, String(rev.sources ?? "[]"), now],
     });
     await c.execute({ sql: "UPDATE articles SET updated_at = ? WHERE id = ?", args: [now, articleId] });
-    notes.push(`${articleId}:${missing.length}`);
+    notes.push(`${articleId}`);
   }
-  return `embed attached files: ${notes.join(", ") || "already embedded"}`;
+  return `embed attached files: ${notes.join(", ") || "already organized"}`;
 }
 
 /* ---------- blob storage on the filesystem ---------- */

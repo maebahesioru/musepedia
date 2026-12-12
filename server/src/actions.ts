@@ -1,6 +1,7 @@
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
 import { asc, desc, eq } from "drizzle-orm";
 import * as schema from "./schema";
+import { dedupeEmbeds, insertEmbeds } from "./fileEmbed";
 
 const sourceSchema = z.object({
 label: z.string().trim().min(1).max(200),
@@ -179,18 +180,22 @@ created_at: a.createdAt.toISOString(),
 });
 }
 
-/** 添付ファイルを本文中の [[ファイル:名前|thumb|キャプション]] 記法として埋め込む（冪等）。 */
+/**
+ * 添付ファイルを本文中の [[ファイル:名前|thumb|キャプション]] 記法として埋め込む（冪等）。
+ * 配置は本文末尾ではなく冒頭（リード文の直後）か関連する節の先頭。
+ * 既に埋め込み済みなら重複させず、既存の重複があれば整理だけ行う。
+ */
 async function embedFileInBody(ctx: Ctx, article: ArticleRow, filename: string, caption: string, author: string) {
 const db = ctx.db<typeof schema>();
 const revs = await db.select().from(schema.revisions).where(eq(schema.revisions.articleId, article.id)).orderBy(desc(schema.revisions.version));
 const latest = revs[0];
 if (!latest) return;
-if (latest.body.includes(`[[ファイル:${filename}`) || latest.body.includes(`[[File:${filename}`)) return;
-const embed = `[[ファイル:${filename}|thumb|${caption.replace(/[|\]\n]/g, " ").trim()}]]`;
+const body = insertEmbeds(dedupeEmbeds(latest.body), [{ filename, caption }], article.title);
+if (body === latest.body) return;
 const now = new Date();
 await db.insert(schema.revisions).values({
 articleId: article.id, version: latest.version + 1,
-body: `${latest.body.replace(/\s+$/, "")}\n\n${embed}\n`,
+body,
 sources: latest.sources, author, editSummary: `ファイル「${filename}」を本文に埋め込み`, createdAt: now,
 });
 await db.update(schema.articles).set({ updatedAt: now }).where(eq(schema.articles.id, article.id));
