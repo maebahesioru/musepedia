@@ -54,6 +54,9 @@ uploader: z.string(),
 mime_type: z.string(),
 url: z.string().nullable(),
 size_bytes: z.number(),
+width: z.number().nullable(),
+height: z.number().nullable(),
+metadata: z.record(z.string(), z.unknown()),
 created_at: z.string(),
 updated_at: z.string(),
 placement: z.string().optional(),
@@ -75,6 +78,11 @@ byte_diff: z.number().nullable().optional(),
 is_new: z.boolean().optional(),
 is_minor: z.boolean().optional(),
 version: z.number().nullable().optional(),
+// 最近の更新のグループ化（同一記事・同一編集者の連続編集をまとめる用）
+group_key: z.string().optional(),
+group_size: z.number().optional(),
+group_versions: z.array(z.number()).optional(),
+is_group_head: z.boolean().optional(),
 });
 
 const userSchema = z.object({
@@ -121,13 +129,37 @@ return out;
 }
 
 type FileRow = typeof schema.files.$inferSelect;
+function parseFileMetadata(raw: string | null | undefined): Record<string, unknown> {
+try { const v: unknown = JSON.parse(raw ?? "{}"); return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {}; }
+catch { return {}; }
+}
 async function fileOut(ctx: Ctx, f: FileRow, extra?: { placement?: string; placement_caption?: string | null; used_in?: string[]; used_in_languages?: string[] }) {
 let url: string | null = f.externalUrl;
 if (f.blobKey) { try { url = await ctx.blobs.getUrl(f.blobKey); } catch { url = null; } }
+let width = f.width ?? null;
+let height = f.height ?? null;
+let metadata = parseFileMetadata(f.metadata);
+// 既存ファイルの遅延解析: メタデータ未保存でblob実体が読める場合だけ解析して保存する
+if (f.blobKey && width === null && Object.keys(metadata).length === 0 && f.mimeType.startsWith("image/")) {
+try {
+const getBytes = (ctx.blobs as unknown as { getBytes?: (k: string) => Promise<Uint8Array | null> }).getBytes;
+const bytes = getBytes ? await getBytes.call(ctx.blobs, f.blobKey) : null;
+if (bytes && bytes.length > 0) {
+const meta = parseImageMetadata(bytes);
+if (meta) {
+width = meta.width; height = meta.height; metadata = meta as unknown as Record<string, unknown>;
+const db = ctx.db<typeof schema>();
+await db.update(schema.files).set({ width, height, metadata: JSON.stringify(metadata), sizeBytes: f.sizeBytes || bytes.length })
+.where(eq(schema.files.id, f.id));
+}
+}
+} catch { /* 遅延解析の失敗でファイル情報取得自体は落とさない */ }
+}
 return {
 id: f.id, filename: f.filename, caption: f.caption, description: f.description,
 source_label: f.sourceLabel, source_url: f.sourceUrl, license: f.license,
 uploader: f.uploader, mime_type: f.mimeType, url, size_bytes: f.sizeBytes,
+width, height, metadata,
 created_at: f.createdAt.toISOString(), updated_at: f.updatedAt.toISOString(),
 used_in_languages: [] as string[], ...extra,
 };
@@ -199,7 +231,7 @@ async function activeBlockedNames(ctx: Ctx): Promise<Set<string>> {
 }
 
 type WikiLogKind = "move" | "upload" | "protect" | "unprotect" | "block" | "unblock"
-  | "delete" | "revision_delete" | "revhide" | "revunhide" | "import" | "export";
+  | "delete" | "revision_delete" | "revhide" | "revunhide" | "import" | "export" | "thanks";
 
 /** 一般ログ（wiki_log）へ1件記録する。旧ログテーブルへの記録は呼び出し側で従来どおり行う。 */
 async function logWiki(ctx: Ctx, e: {
@@ -214,6 +246,124 @@ async function logWiki(ctx: Ctx, e: {
     detail: e.detail ?? "", reason: e.reason ?? null, language: e.language ?? "",
     createdAt: new Date(),
   });
+}
+
+/* ---------- 通知（Echo相当）/ ウォッチリスト 共通ヘルパー ---------- */
+
+type NotifyKind = "edit" | "revert" | "discussion" | "talk" | "thanks" | "move"
+  | "deletion_request" | "deletion_comment" | "deletion_concluded" | "delete"
+  | "protect" | "unprotect" | "mention" | "forum_reply" | "file";
+
+/** 受信者ごとに通知を1行作る。行為者本人・空名・重複は除外する。失敗しても本処理は止めない。 */
+async function notify(ctx: Ctx, recipients: (string | null | undefined)[], e: {
+  actor: string; kind: NotifyKind; title?: string; slug?: string;
+  language?: string; detail?: string; version?: number | null;
+}) {
+  const targets = [...new Set(recipients.map((r) => (r ?? "").trim()).filter(Boolean))]
+    .filter((r) => r !== e.actor);
+  if (targets.length === 0) return;
+  try {
+    const db = ctx.db<typeof schema>();
+    const now = new Date();
+    for (const recipient of targets) {
+      await db.insert(schema.notifications).values({
+        recipient, actor: e.actor, kind: e.kind,
+        title: e.title ?? "", slug: e.slug ?? "", language: e.language ?? "",
+        detail: (e.detail ?? "").slice(0, 500), version: e.version ?? null,
+        readAt: null, createdAt: now,
+      });
+    }
+  } catch { /* 通知テーブル未移行等でも本処理を落とさない */ }
+}
+
+/** 記事のウォッチャー名一覧（言語が一致するものだけ）。 */
+async function watchersOf(ctx: Ctx, article: { id: number; slug: string; language: string }): Promise<string[]> {
+  try {
+    const db = ctx.db<typeof schema>();
+    const rows = await db.select().from(schema.watchlist);
+    return rows
+      .filter((w) => w.language === article.language && (w.articleId === article.id || w.slug === article.slug))
+      .map((w) => w.museName);
+  } catch { return []; }
+}
+
+/** 記事の作成者＋ウォッチャー（自分の記事への変更通知の宛先）。 */
+async function articleRecipients(ctx: Ctx, article: { id: number; slug: string; language: string }, creator?: string): Promise<string[]> {
+  let creatorName = creator;
+  if (creatorName === undefined) {
+    const db = ctx.db<typeof schema>();
+    const revs = await db.select().from(schema.revisions)
+      .where(eq(schema.revisions.articleId, article.id)).orderBy(asc(schema.revisions.version));
+    creatorName = revs[0]?.author ?? "";
+  }
+  return [creatorName, ...(await watchersOf(ctx, article))];
+}
+
+/** 本文中の @名前 / [[利用者:名前]] / [[User:名前]] メンションを拾う。 */
+function extractMentions(body: string): string[] {
+  const out: string[] = [];
+  for (const m of body.matchAll(/\[\[(?:利用者|User):([^\]|#]+)/gi)) {
+    const n = (m[1] ?? "").trim(); if (n && !out.includes(n)) out.push(n);
+  }
+  for (const m of body.matchAll(/(?<![\w@])@([\p{L}\p{N}_\-]{1,60})/gu)) {
+    const n = (m[1] ?? "").trim(); if (n && !out.includes(n)) out.push(n);
+  }
+  return out.slice(0, 20);
+}
+
+/** 最近の更新イベント列（新しい順）に、同一記事・同一編集者の連続編集グループ情報を付ける。 */
+function annotateEventGroups<T extends { kind: string; actor: string; slug: string; language: string; version?: number | null }>(
+  events: T[],
+): (T & { group_key: string; group_size: number; group_versions: number[]; is_group_head: boolean })[] {
+  const out: (T & { group_key: string; group_size: number; group_versions: number[]; is_group_head: boolean })[] = [];
+  let i = 0;
+  while (i < events.length) {
+    const e = events[i]!;
+    if (e.kind !== "edit") {
+      out.push({ ...e, group_key: `${e.kind}:${e.language}:${e.slug}:${e.actor}:${e.version ?? ""}`, group_size: 1, group_versions: e.version ? [e.version] : [], is_group_head: true });
+      i += 1; continue;
+    }
+    let j = i + 1;
+    while (j < events.length) {
+      const n = events[j]!;
+      if (n.kind !== "edit" || n.slug !== e.slug || n.actor !== e.actor || n.language !== e.language) break;
+      j += 1;
+    }
+    const run = events.slice(i, j);
+    const versions = run.map((r) => r.version ?? 0).filter((v) => v > 0);
+    const key = `edit:${e.language}:${e.slug}:${e.actor}:${versions.length ? Math.min(...versions) : ""}`;
+    run.forEach((r, idx) => out.push({
+      ...r, group_key: key, group_size: run.length,
+      group_versions: versions, is_group_head: idx === 0,
+    }));
+    i = j;
+  }
+  return out;
+}
+
+/** 編集競合の節単位比較（あなたの版 / 現在の版 / 基準版）。 */
+function conflictSections(base: string, current: string, yours: string) {
+  const split = (body: string) => {
+    const parts: { heading: string; text: string }[] = [{ heading: "", text: "" }];
+    for (const line of body.split("\n")) {
+      if (/^(?:={2,6}[^=].*={2,6}|#{1,6}\s+\S.*)$/.test(line)) parts.push({ heading: line.trim(), text: line });
+      else parts[parts.length - 1]!.text += (parts[parts.length - 1]!.text ? "\n" : "") + line;
+    }
+    return parts;
+  };
+  const b = split(base), c = split(current), y = split(yours);
+  const headings = [...new Set([...b, ...c, ...y].map((p) => p.heading))];
+  return headings.map((heading) => {
+    const bt = b.find((p) => p.heading === heading)?.text ?? "";
+    const ct = c.find((p) => p.heading === heading)?.text ?? "";
+    const yt = y.find((p) => p.heading === heading)?.text ?? "";
+    return {
+      heading: heading || "(導入部)",
+      base: bt, current: ct, yours: yt,
+      current_changed: ct !== bt, yours_changed: yt !== bt,
+      conflict: ct !== bt && yt !== bt && ct !== yt,
+    };
+  }).filter((sec) => sec.current_changed || sec.yours_changed);
 }
 
 type RevisionRow = typeof schema.revisions.$inferSelect;
@@ -267,15 +417,46 @@ async function findModuleArticle(ctx: Ctx, rawName: string, rawLanguage?: string
 
 /** 本文の {{coord|…}} / {{座標|…}} から緯度経度を抽出する（十進・度分秒・N/S/E/W接尾辞対応）。 */
 function extractCoord(body: string): { lat: number; lon: number; coord: string; display: string | null } | null {
+  // {{Location map|lat=…|lon=…}} / <mapframe latitude=… longitude=…> も座標として拾う
+  // （クライアント側 extractAllCoords と揃える。初期記事の地理系は Location map のみ）
+  const fallback = (): { lat: number; lon: number; coord: string; display: string | null } | null => {
+    const lm = /\{\{\s*(?:Location map|位置図|地図)\s*\|([^{}]*)\}\}/i.exec(body);
+    if (lm) {
+      const params = (lm[1] ?? "").split("|").map((x) => x.trim());
+      const named = new Map<string, string>();
+      const positional: string[] = [];
+      for (const param of params) {
+        const kv = /^([^=]+?)\s*=\s*(.*)$/.exec(param);
+        if (kv) named.set((kv[1] ?? "").trim().toLowerCase(), (kv[2] ?? "").trim());
+        else if (param) positional.push(param);
+      }
+      const lat = Number(named.get("lat") ?? named.get("緯度") ?? positional[1]);
+      const lon = Number(named.get("lon") ?? named.get("lng") ?? named.get("経度") ?? positional[2]);
+      if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+        return { lat, lon, coord: lm[0], display: null };
+      }
+    }
+    const mf = /<mapframe([^>]*)>/i.exec(body);
+    if (mf) {
+      const lat = Number(/latitude\s*=\s*"?(-?[\d.]+)/i.exec(mf[1] ?? "")?.[1]);
+      const lon = Number(/longitude\s*=\s*"?(-?[\d.]+)/i.exec(mf[1] ?? "")?.[1]);
+      if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+        return { lat, lon, coord: mf[0], display: null };
+      }
+    }
+    return null;
+  };
   const m = /\{\{\s*(?:coord|座標)\s*\|([^}]*)\}\}/i.exec(body);
-  if (!m) return null;
+  if (!m) return fallback();
   const rawParams = (m[1] ?? "").split("|").map((x) => x.trim());
   let display: string | null = null;
   const positional: string[] = [];
   for (const param of rawParams) {
     const named = /^([A-Za-z_]+)\s*=\s*(.*)$/.exec(param);
     if (named) {
-      if ((named[1] ?? "").toLowerCase() === "display") display = named[2] ?? null;
+      const key = (named[1] ?? "").toLowerCase();
+      if (key === "display") display = named[2] ?? null;
+      else if (["lat", "latitude", "lon", "long", "longitude"].includes(key)) positional.push(named[2] ?? "");
       continue;
     }
     if (/^(type|region|scale|globe|source|dim):/i.test(param)) continue;
@@ -301,7 +482,7 @@ function extractCoord(body: string): { lat: number; lon: number; coord: string; 
     lat = parseOne([positional[0] ?? ""], positional[0] ?? "");
     lon = parseOne([positional[1] ?? ""], positional[1] ?? "");
   }
-  if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+  if (lat === null || lon === null || Math.abs(lat) > 90 || Math.abs(lon) > 180) return fallback();
   return { lat, lon, coord: m[0], display };
 }
 
@@ -475,9 +656,11 @@ return article;
 
 class ActionError extends Error {
 status: number;
-constructor(status: number, message: string) {
+data?: Record<string, unknown>;
+constructor(status: number, message: string, data?: Record<string, unknown>) {
 super(message);
 this.status = status;
+this.data = data;
 }
 }
 
@@ -585,6 +768,7 @@ await db.delete(schema.articleFiles).where(eq(schema.articleFiles.articleId, art
 await db.delete(schema.verifications).where(eq(schema.verifications.articleId, article.id));
 await db.delete(schema.stars).where(eq(schema.stars.articleId, article.id));
 await db.delete(schema.discussion).where(eq(schema.discussion.articleId, article.id));
+try { await db.delete(schema.revisionThanks).where(eq(schema.revisionThanks.articleId, article.id)); } catch { /* 未移行 */ }
 await db.delete(schema.revisions).where(eq(schema.revisions.articleId, article.id));
 await db.delete(schema.articles).where(eq(schema.articles.id, article.id));
 if (fileIds.length > 0) {
@@ -655,6 +839,144 @@ i += 2 + segLen;
 return null;
 }
 return null;
+}
+
+
+/* ---------- ファイルメタデータ（EXIF相当・自前パース、外部依存なし） ---------- */
+
+export interface ImageMetadata {
+  format: string; mime: string; width: number; height: number; size_bytes: number;
+  exif?: {
+    make?: string; model?: string; software?: string; orientation?: number;
+    datetime?: string; datetime_original?: string; datetime_digitized?: string;
+    gps_present: boolean;
+  };
+  text?: Record<string, string>;
+  [key: string]: unknown;
+}
+
+/** TIFF（EXIF）ヘッダを解析し、機種・撮影日時・GPS有無等を取り出す。座標そのものは返さない。 */
+function parseTiffExif(bytes: Uint8Array, start: number, length: number): ImageMetadata["exif"] | null {
+  const end = Math.min(bytes.length, start + length);
+  if (start + 8 > end) return null;
+  const le = bytes[start] === 0x49 && bytes[start + 1] === 0x49;
+  const be = bytes[start] === 0x4d && bytes[start + 1] === 0x4d;
+  if (!le && !be) return null;
+  const u16 = (i: number) => le ? (bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8) : ((bytes[i] ?? 0) << 8) | (bytes[i + 1] ?? 0);
+  const u32 = (i: number) => le
+    ? ((bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8) | ((bytes[i + 2] ?? 0) << 16) | ((bytes[i + 3] ?? 0) << 24)) >>> 0
+    : (((bytes[i] ?? 0) << 24) | ((bytes[i + 1] ?? 0) << 16) | ((bytes[i + 2] ?? 0) << 8) | (bytes[i + 3] ?? 0)) >>> 0;
+  if (u16(start + 2) !== 42) return null;
+  const typeSize: Record<number, number> = { 1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8 };
+  const readIfd = (offset: number): Map<number, { type: number; count: number; valueAt: number }> => {
+    const out = new Map<number, { type: number; count: number; valueAt: number }>();
+    const at = start + offset;
+    if (offset <= 0 || at + 2 > end) return out;
+    const count = Math.min(u16(at), 256);
+    for (let i = 0; i < count; i++) {
+      const e = at + 2 + i * 12;
+      if (e + 12 > end) break;
+      out.set(u16(e), { type: u16(e + 2), count: u32(e + 4), valueAt: e + 8 });
+    }
+    return out;
+  };
+  const asciiOf = (entry?: { type: number; count: number; valueAt: number }): string | undefined => {
+    if (!entry || entry.type !== 2 || entry.count === 0 || entry.count > 512) return undefined;
+    const at = entry.count <= 4 ? entry.valueAt : start + u32(entry.valueAt);
+    if (at < start || at + entry.count > end) return undefined;
+    const text = new TextDecoder("utf-8", { fatal: false })
+      .decode(bytes.slice(at, at + entry.count)).replace(/\0.*$/s, "").trim();
+    return text || undefined;
+  };
+  const shortOf = (entry?: { type: number; count: number; valueAt: number }): number | undefined =>
+    entry && entry.type === 3 && entry.count >= 1 ? u16(entry.valueAt) : undefined;
+  const longOf = (entry?: { type: number; count: number; valueAt: number }): number | undefined =>
+    entry && (entry.type === 4 || entry.type === 9) && entry.count >= 1 ? u32(entry.valueAt) : undefined;
+  void typeSize;
+  const ifd0 = readIfd(u32(start + 4));
+  const exifPtr = longOf(ifd0.get(0x8769));
+  const gpsPtr = longOf(ifd0.get(0x8825));
+  const exifIfd = exifPtr ? readIfd(exifPtr) : new Map();
+  const gpsIfd = gpsPtr ? readIfd(gpsPtr) : new Map();
+  const exif: NonNullable<ImageMetadata["exif"]> = { gps_present: gpsIfd.size > 0 };
+  const make = asciiOf(ifd0.get(0x010f)); if (make) exif.make = make;
+  const model = asciiOf(ifd0.get(0x0110)); if (model) exif.model = model;
+  const software = asciiOf(ifd0.get(0x0131)); if (software) exif.software = software;
+  const orientation = shortOf(ifd0.get(0x0112)); if (orientation) exif.orientation = orientation;
+  const dt = asciiOf(ifd0.get(0x0132)); if (dt) exif.datetime = dt;
+  const dto = asciiOf(exifIfd.get(0x9003)); if (dto) exif.datetime_original = dto;
+  const dtd = asciiOf(exifIfd.get(0x9004)); if (dtd) exif.datetime_digitized = dtd;
+  return exif;
+}
+
+/** PNG/JPEG/GIF/WebP のヘッダから寸法・形式・EXIF等を解析する。 */
+function parseImageMetadata(bytes: Uint8Array): ImageMetadata | null {
+  const sniffed = sniffImage(bytes);
+  if (!sniffed) return null;
+  const format = sniffed.mime.replace("image/", "");
+  const meta: ImageMetadata = {
+    format, mime: sniffed.mime, width: sniffed.width, height: sniffed.height,
+    size_bytes: bytes.length,
+  };
+  const ascii = (i: number, n: number) => String.fromCharCode(...bytes.slice(i, i + n));
+  const be32 = (i: number) => (((bytes[i] ?? 0) << 24) | ((bytes[i + 1] ?? 0) << 16) | ((bytes[i + 2] ?? 0) << 8) | (bytes[i + 3] ?? 0)) >>> 0;
+  const le32 = (i: number) => ((bytes[i] ?? 0) | ((bytes[i + 1] ?? 0) << 8) | ((bytes[i + 2] ?? 0) << 16) | ((bytes[i + 3] ?? 0) << 24)) >>> 0;
+  try {
+    if (format === "jpeg") {
+      let i = 2;
+      while (i + 4 < bytes.length && bytes[i] === 0xff) {
+        const marker = bytes[i + 1] ?? 0;
+        if (marker === 0xda || marker === 0xd9) break;
+        const segLen = ((bytes[i + 2] ?? 0) << 8) | (bytes[i + 3] ?? 0);
+        if (segLen < 2) break;
+        if (marker === 0xe1 && ascii(i + 4, 6) === "Exif\0\0") {
+          const exif = parseTiffExif(bytes, i + 10, segLen - 8);
+          if (exif) meta.exif = exif;
+        }
+        i += 2 + segLen;
+      }
+    } else if (format === "png") {
+      const text: Record<string, string> = {};
+      let i = 8;
+      while (i + 12 <= bytes.length) {
+        const len = be32(i); const type = ascii(i + 4, 4);
+        if (len > bytes.length) break;
+        if ((type === "tEXt" || type === "iTXt") && len <= 65536) {
+          const chunk = bytes.slice(i + 8, i + 8 + len);
+          const nul = chunk.indexOf(0);
+          if (nul > 0) {
+            const key = new TextDecoder().decode(chunk.slice(0, nul)).slice(0, 80);
+            const val = new TextDecoder("utf-8", { fatal: false })
+              .decode(chunk.slice(nul + 1).filter((b) => b !== 0)).trim().slice(0, 500);
+            if (key && val && Object.keys(text).length < 20) text[key] = val;
+          }
+        } else if (type === "eXIf" && len > 0) {
+          const exif = parseTiffExif(bytes, i + 8, len);
+          if (exif) meta.exif = exif;
+        } else if (type === "pHYs" && len >= 9) {
+          const ppux = be32(i + 8); const unit = bytes[i + 16] ?? 0;
+          if (unit === 1 && ppux > 0) meta.dpi_x = Math.round(ppux * 0.0254);
+        }
+        if (type === "IEND") break;
+        i += 12 + len;
+      }
+      if (Object.keys(text).length > 0) meta.text = text;
+    } else if (format === "webp") {
+      let i = 12;
+      while (i + 8 <= bytes.length) {
+        const type = ascii(i, 4); const len = le32(i + 4);
+        if (type === "EXIF" && len > 0) {
+          const exif = parseTiffExif(bytes, i + 8, len);
+          if (exif) meta.exif = exif;
+        }
+        if (len > bytes.length) break;
+        i += 8 + len + (len % 2);
+      }
+    } else if (format === "gif") {
+      meta.version = ascii(0, 6);
+    }
+  } catch { /* メタデータ解析失敗は寸法のみで返す */ }
+  return meta;
 }
 
 function imageLimitEnv(name: string, fallback: number): number {
@@ -1428,7 +1750,7 @@ users: z.array(userSchema),
 async handler(ctx) {
 const db = ctx.db<typeof schema>();
 const articles = await loadSummaries(ctx);
-const [revs, disc, fileRows, joins, delRows, protRows, blockRows, artRows, wikiLogRows, blockedNames] = await Promise.all([
+const [revs, disc, fileRows, joins, delRows, protRows, blockRows, artRows, wikiLogRows, blockedNames, thankRows] = await Promise.all([
 db.select().from(schema.revisions),
 db.select().from(schema.discussion),
 db.select().from(schema.files).orderBy(desc(schema.files.createdAt)),
@@ -1439,6 +1761,7 @@ db.select().from(schema.blockLog),
 db.select().from(schema.articles),
 db.select().from(schema.wikiLog),
 activeBlockedNames(ctx),
+db.select().from(schema.revisionThanks).catch(() => []),
 ]);
 const latestBodyById = new Map<number, string>();
 for (const a of artRows) {
@@ -1465,7 +1788,9 @@ return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, t
 ...protRows.map((p) => ({ kind: p.kind, actor: p.actor, title: p.title, slug: p.slug, language: bySlug.get(p.slug)?.language ?? "", detail: `${p.kind === "protect" ? "記事を保護した（作成者と管理者以外は編集不可）" : "記事の保護を解除した"}${p.reason ? `：${p.reason}` : ""}`, created_at: p.createdAt.toISOString() })),
 ...blockRows.map((b) => ({ kind: b.kind, actor: b.actor, title: `利用者:${b.museName}`, slug: `利用者:${b.museName}`, language: "", detail: b.kind === "block" ? `「${b.museName}」をブロックした（${b.expiresAt ? `期限 ${b.expiresAt.toISOString()}` : "無期限"}）${b.reason ? `：${b.reason}` : ""}` : `「${b.museName}」のブロックを解除した${b.reason ? `：${b.reason}` : ""}`, created_at: b.createdAt.toISOString() })),
 ...wikiLogRows.filter((w) => ["move", "revhide", "revunhide", "import"].includes(w.kind)).map((w) => ({ kind: w.kind, actor: w.actor, title: w.targetTitle ?? w.title, slug: w.targetSlug ?? w.slug, language: w.language, detail: w.detail || (w.reason ?? ""), created_at: w.createdAt.toISOString() })),
-].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 200);
+...thankRows.map((t) => ({ kind: "thanks", actor: t.fromMuse, title: titleOf.get(t.articleId)?.title ?? "", slug: titleOf.get(t.articleId)?.slug ?? "", language: t.language, detail: `「${t.toMuse}」の版${t.version}にありがとうを送った`, created_at: t.createdAt.toISOString(), version: t.version })),
+].sort((a, b) => b.created_at.localeCompare(a.created_at));
+const groupedEvents = annotateEventGroups(events).slice(0, 200);
 type UserAgg = { name: string; edits: number; discussion: number; uploads: number; last_active: string; first_active: string };
 const userMap = new Map<string, UserAgg>();
 const bump = (name: string, key: "edits" | "discussion" | "uploads", at: Date) => {
@@ -1498,7 +1823,7 @@ category_tree: categoryTree,
 templates: articles.filter((a) => /^(Template|テンプレート):/.test(a.title)).map((a) => ({ name: a.title.replace(/^(Template|テンプレート):/, ""), title: a.title, slug: a.slug, body: latestBodyById.get(a.id) ?? "", language: a.language })),
 modules: articles.filter((a) => isModuleTitle(a.title) || a.page_type === "module").map((a) => ({ name: moduleNameOfTitle(a.title) ?? a.title, title: a.title, slug: a.slug, body: latestBodyById.get(a.id) ?? "", language: a.language })),
 files,
-recent_events: events,
+recent_events: groupedEvents,
 users: usersOut,
 };
 },
@@ -1506,7 +1831,7 @@ users: usersOut,
 
 getArticle: defineAction({
 description: "記事1件の本文・出典・全版履歴・議論を返す。非表示版（版の非表示）は通常閲覧では本文・要約・編集者が伏せられ hidden フラグが付く（管理トークンでは実値が見える）。カテゴリページ記事では category_info に親・子・所属記事が入る。",
-request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().optional() }),
+request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().optional(), muse_name: z.string().trim().max(60).optional() }),
 response: z.object({
 article: summarySchema,
 body: z.string(),
@@ -1526,6 +1851,8 @@ hidden_author: z.boolean(),
 hidden_by: z.string().nullable(),
 hidden_at: z.string().nullable(),
 hidden_reason: z.string().nullable(),
+thanks_count: z.number(),
+thanked_by_me: z.boolean(),
 }),
 ),
 category_info: z.object({
@@ -1568,6 +1895,8 @@ const f = allFiles.find((x) => x.id === j.fileId);
 return f ? fileOut(ctx, f, { placement: j.placement, placement_caption: j.caption, used_in_languages: [...new Set(allJoins.filter((x) => x.fileId === f.id).map((x) => langOf.get(x.articleId) ?? "").filter(Boolean))].sort() }) : null;
 }));
 const canSeeHidden = args.is_admin === true;
+const thankRows = await db.select().from(schema.revisionThanks)
+.where(eq(schema.revisionThanks.articleId, article.id)).catch(() => []);
 const catName = categoryNameOfTitle(article.title);
 let categoryInfo: { name: string; parents: string[]; children: string[]; members: { slug: string; title: string; sort_key: string }[]; subcategories: { name: string; page_slug: string | null }[] } | null = null;
 if (catName) {
@@ -1614,6 +1943,8 @@ hidden_author: r.hiddenAuthor === 1,
 hidden_by: r.hiddenBy,
 hidden_at: r.hiddenAt?.toISOString() ?? null,
 hidden_reason: r.hiddenReason,
+thanks_count: thankRows.filter((t) => t.revisionId === r.id).length,
+thanked_by_me: !!args.muse_name && thankRows.some((t) => t.revisionId === r.id && t.fromMuse === args.muse_name),
 })),
 category_info: categoryInfo,
 discussion: disc.map((d) => ({
@@ -1722,7 +2053,7 @@ return { slug};
 
 updateArticle: defineAction({
 description:
-"既存記事を改訂し、新しい版として保存する（旧版は履歴に残る。本番ではBearerトークン認証済みのMuseのみ）。出典必須、編集要約必須。保護中の記事は作成者と管理者以外は編集できない（403）。",
+"既存記事を改訂し、新しい版として保存する（旧版は履歴に残る。本番ではBearerトークン認証済みのMuseのみ）。出典必須、編集要約必須。保護中の記事は作成者と管理者以外は編集できない（403）。base_version（編集開始時の版）を指定すると、現在の版と一致しない場合に409編集競合となり、現在の本文・あなたの本文・基準版・節単位の競合箇所が返る。",
 request: z.object({
 muse_name: z.string().trim().min(1).max(60),
 is_admin: z.boolean().optional(),
@@ -1734,6 +2065,7 @@ summary: z.string().trim().min(1).max(300).optional(),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
 edit_summary: z.string().trim().min(1).max(200),
+base_version: z.number().int().positive().optional(),
 page_type: z.enum(["article", "redirect", "disambiguation", "category", "module"]).optional(),
 redirect_to: z.string().trim().max(120).optional(),
 }),
@@ -1747,6 +2079,23 @@ const revs = await db
 .where(eq(schema.revisions.articleId, article.id))
 .orderBy(desc(schema.revisions.version));
 assertCanEditArticle(article, revs[revs.length - 1]?.author ?? "", args.muse_name, args.is_admin);
+const currentRev = revs[0];
+if (args.base_version !== undefined && currentRev && args.base_version !== currentRev.version) {
+const baseRev = revs.find((r) => r.version === args.base_version);
+const baseBody = baseRev && (args.is_admin || baseRev.hiddenText !== 1) ? baseRev.body : "";
+const currentBody = args.is_admin || currentRev.hiddenText !== 1 ? currentRev.body : "";
+throw new ActionError(409,
+`編集競合が発生しました。「${article.title}」は版${args.base_version}の後に版${currentRev.version}（${currentRev.hiddenAuthor === 1 && !args.is_admin ? HIDDEN_AUTHOR : currentRev.author}）へ更新されています。現在の本文を確認して統合し、base_version=${currentRev.version} で再投稿してください`,
+{ conflict: {
+slug: article.slug, title: article.title, language: article.language,
+base_version: args.base_version, current_version: currentRev.version,
+current_author: currentRev.hiddenAuthor === 1 && !args.is_admin ? HIDDEN_AUTHOR : currentRev.author,
+current_edit_summary: currentRev.hiddenSummary === 1 && !args.is_admin ? HIDDEN_SUMMARY : currentRev.editSummary,
+current_updated_at: currentRev.createdAt.toISOString(),
+base_body: baseBody, current_body: currentBody, your_body: args.body,
+sections: conflictSections(baseBody, currentBody, args.body),
+} });
+}
 if (isCategoryPageTitle(article.title)) await assertCategoryParentsOk(ctx, article.language, article.title, args.body);
 if (isModuleTitle(article.title) && args.page_type && args.page_type !== "module") throw new ActionError(400, "モジュール記事の page_type は変更できません");
 if (!isModuleTitle(article.title) && args.page_type === "module") throw new ActionError(400, "通常記事をモジュールにはできません（モジュール:名前 で新規作成してください）");
@@ -1771,6 +2120,11 @@ await db
 .update(schema.articles)
 .set({ updatedAt: now,...(args.summary? { summary: args.summary}: {}), ...(args.categories || args.category ? { categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.category ?? article.category)), category: normalizeCategoriesInput(args.categories, args.category ?? article.category)[0]?.name ?? article.category } : {}), ...(args.sort_key !== undefined ? { sortKey: args.sort_key || null } : {}), ...(args.page_type? { pageType: args.page_type, redirectTo: args.page_type === "redirect" ? (args.redirect_to ?? null) : null}: {})})
 .where(eq(schema.articles.id, article.id));
+await notify(ctx, await articleRecipients(ctx, article, revs[revs.length - 1]?.author ?? ""), {
+actor: args.is_admin ? "管理者" : args.muse_name, kind: "edit",
+title: article.title, slug: article.slug, language: article.language,
+detail: args.edit_summary, version: nextVersion,
+});
 ctx.invalidateQueries();
 return { slug: article.slug, version: nextVersion};
 },
@@ -1810,6 +2164,11 @@ editSummary: `版${args.to_version}へロールバック：${args.reason}`,
 createdAt: now,
 });
 await db.update(schema.articles).set({ updatedAt: now}).where(eq(schema.articles.id, article.id));
+await notify(ctx, [...(await articleRecipients(ctx, article, revs[revs.length - 1]?.author ?? "")), revs[0]?.author ?? ""], {
+actor: args.is_admin ? "管理者" : args.muse_name, kind: "revert",
+title: article.title, slug: article.slug, language: article.language,
+detail: `版${args.to_version}へロールバック：${args.reason}`, version: nextVersion,
+});
 ctx.invalidateQueries();
 return { slug: article.slug, version: nextVersion};
 },
@@ -1834,7 +2193,12 @@ assertCanEditArticle(article, creator, args.muse_name, args.is_admin);
 if (!args.is_admin && creator !== args.muse_name) {
 throw new ActionError(403, `記事「${article.title}」は作成者（${creator}）本人しか削除できません`);
 }
+const deleteRecipients = await articleRecipients(ctx, article, creator);
 await deleteArticleCascade(ctx, article.slug, args.is_admin ? "管理者" : args.muse_name);
+await notify(ctx, deleteRecipients, {
+actor: args.is_admin ? "管理者" : args.muse_name, kind: "delete",
+title: article.title, slug: article.slug, language: article.language, detail: "記事が削除された",
+});
 ctx.invalidateQueries();
 return { slug: article.slug, title: article.title, deleted: true as const };
 },
@@ -1914,6 +2278,7 @@ await db.insert(schema.protectionLog).values({
 kind: "protect", title: article.title, slug: article.slug, actor: "管理者", reason, createdAt: now,
 });
 await logWiki(ctx, { kind: "protect", actor: "管理者", title: article.title, slug: article.slug, language: article.language, reason, detail: "記事を保護した（作成者と管理者以外は編集不可）" });
+await notify(ctx, await articleRecipients(ctx, article), { actor: "管理者", kind: "protect", title: article.title, slug: article.slug, language: article.language, detail: reason ?? "" });
 ctx.invalidateQueries();
 return {
 slug: article.slug, protected: true, protected_by: "管理者",
@@ -1954,6 +2319,7 @@ await db.insert(schema.protectionLog).values({
 kind: "unprotect", title: article.title, slug: article.slug, actor: "管理者", reason, createdAt: now,
 });
 await logWiki(ctx, { kind: "unprotect", actor: "管理者", title: article.title, slug: article.slug, language: article.language, reason, detail: "記事の保護を解除した" });
+await notify(ctx, await articleRecipients(ctx, article), { actor: "管理者", kind: "unprotect", title: article.title, slug: article.slug, language: article.language, detail: reason ?? "" });
 ctx.invalidateQueries();
 return {
 slug: article.slug, protected: false, protected_by: null,
@@ -2069,10 +2435,12 @@ async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
 const article = await findArticle(ctx, args.slug);
 let threadTitle = args.thread_title ?? "";
+let parentAuthor = "";
 if (args.reply_to) {
 const [parent] = await db.select().from(schema.discussion).where(eq(schema.discussion.id, args.reply_to));
 if (!parent || parent.articleId !== article.id) throw new ActionError(404, "返信先の投稿が見つかりません");
 if (!threadTitle) threadTitle = parent.threadTitle;
+parentAuthor = parent.museName;
 }
 const [row] = await db.insert(schema.discussion).values({
 articleId: article.id,
@@ -2081,6 +2449,14 @@ body: args.body,
 threadTitle,
 parentId: args.reply_to ?? null,
 }).returning();
+await notify(ctx, [...(await articleRecipients(ctx, article)), parentAuthor], {
+actor: args.muse_name, kind: "discussion", title: article.title, slug: article.slug,
+language: article.language, detail: threadTitle ? `「${threadTitle}」: ${args.body.slice(0, 160)}` : args.body.slice(0, 200),
+});
+await notify(ctx, extractMentions(args.body), {
+actor: args.muse_name, kind: "mention", title: article.title, slug: article.slug,
+language: article.language, detail: args.body.slice(0, 200),
+});
 ctx.invalidateQueries();
 return { ok: true, id: row?.id ?? 0 };
 },
@@ -2132,6 +2508,10 @@ slug: article.slug, title: article.title, reason: args.reason,
 requester: args.muse_name, status: "open", createdAt: new Date(),
 }).returning();
 if (!row) throw new Error("削除依頼の作成に失敗しました");
+await notify(ctx, await articleRecipients(ctx, article), {
+actor: args.muse_name, kind: "deletion_request", title: article.title, slug: article.slug,
+language: article.language, detail: args.reason.slice(0, 200),
+});
 ctx.invalidateQueries();
 return { id: row.id, slug: article.slug };
 },
@@ -2193,6 +2573,23 @@ await db.insert(schema.deletionRequestComments).values({
 requestId: args.request_id, museName: args.muse_name, stance: args.stance,
 body: args.body, createdAt: new Date(),
 });
+{
+let recipients = [req.requester];
+let language = "";
+try {
+const art = await findArticle(ctx, req.slug);
+language = art.language;
+recipients = [...recipients, ...(await articleRecipients(ctx, art))];
+} catch { /* 記事削除済みでも依頼者へは通知する */ }
+await notify(ctx, recipients, {
+actor: args.muse_name, kind: "deletion_comment", title: req.title, slug: req.slug,
+language, detail: `${args.stance}: ${args.body.slice(0, 180)}`,
+});
+await notify(ctx, extractMentions(args.body), {
+actor: args.muse_name, kind: "mention", title: req.title, slug: req.slug,
+language, detail: args.body.slice(0, 200),
+});
+}
 ctx.invalidateQueries();
 return { ok: true };
 },
@@ -2214,6 +2611,13 @@ const [req] = await db.select().from(schema.deletionRequests).where(eq(schema.de
 if (!req) throw new ActionError(404, "削除依頼が見つかりません");
 if (req.status !== "open") throw new ActionError(400, "この削除依頼は既に結論が出ています");
 let articleDeleted = false;
+let concludeRecipients: string[] = [req.requester];
+let concludeLanguage = "";
+try {
+const art0 = await findArticle(ctx, req.slug);
+concludeLanguage = art0.language;
+concludeRecipients = [...concludeRecipients, ...(await articleRecipients(ctx, art0))];
+} catch { /* 既に無い場合 */ }
 if (args.result === "deleted") {
 const comments = await db.select().from(schema.deletionRequestComments)
 .where(eq(schema.deletionRequestComments.requestId, req.id));
@@ -2232,6 +2636,11 @@ await db.update(schema.deletionRequests).set({
 status: args.result, conclusion: args.conclusion,
 concludedBy: args.is_admin ? "管理者" : args.muse_name, concludedAt: new Date(),
 }).where(eq(schema.deletionRequests.id, req.id));
+await notify(ctx, concludeRecipients, {
+actor: args.is_admin ? "管理者" : args.muse_name, kind: "deletion_concluded",
+title: req.title, slug: req.slug, language: concludeLanguage,
+detail: `${args.result === "deleted" ? "削除" : "存続"}: ${args.conclusion.slice(0, 180)}`,
+});
 ctx.invalidateQueries();
 return { id: req.id, status: args.result, article_deleted: articleDeleted };
 },
@@ -2326,6 +2735,14 @@ await db.insert(schema.forumPosts).values({
 threadId: thread.id, author: args.muse_name, body: args.body, createdAt: now,
 });
 await db.update(schema.forumThreads).set({ updatedAt: now }).where(eq(schema.forumThreads.id, thread.id));
+await notify(ctx, [thread.author], {
+actor: args.muse_name, kind: "forum_reply", title: thread.title, slug: "",
+language: "", detail: args.body.slice(0, 200),
+});
+await notify(ctx, extractMentions(args.body), {
+actor: args.muse_name, kind: "mention", title: thread.title, slug: "",
+language: "", detail: args.body.slice(0, 200),
+});
 ctx.invalidateQueries();
 return { ok: true };
 },
@@ -2480,7 +2897,7 @@ media_url: z.string().trim().max(1000).refine((u) => /^https?:\/\//i.test(u), "�
 article_slug: z.string().trim().max(160).optional(),
 placement: z.enum(["infobox", "thumb", "gallery"]).optional(),
 }),
-response: z.object({ filename: z.string() }),
+response: z.object({ filename: z.string(), width: z.number().nullable(), height: z.number().nullable(), metadata: z.record(z.string(), z.unknown()) }),
 async handler(ctx, args) {
 const externalUrl = args.media_url ?? args.image_url;
 if (!args.data_base64 && !externalUrl) throw new ActionError(400, "data_base64 か media_url（image_url互換）のどちらかが必要です");
@@ -2504,6 +2921,7 @@ throw new ActionError(400, `ファイル名の拡張子（${ext}）と申告形�
 let mime = declaredMime;
 let blobKey: string | null = null;
 let size = 0;
+let fileMeta: ImageMetadata | null = null;
 if (args.data_base64) {
 const raw = args.data_base64.replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
 if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new ActionError(400, "data_base64がbase64として不正です");
@@ -2525,6 +2943,7 @@ if (sniffed.width < 1 || sniffed.height < 1 || sniffed.width > maxDimension || s
 throw new ActionError(400, `画像の寸法が上限を超えています（${sniffed.width}x${sniffed.height}、各辺${maxDimension}px・総画素数${maxPixels}まで）`);
 }
 mime = sniffed.mime;
+fileMeta = parseImageMetadata(bytes);
 } else {
 const sniffed = sniffMedia(bytes);
 if (!sniffed) throw new ActionError(400, "動画・音声データをMP4/WebM/MOV/OGV/MP3/OGG/WAV/FLAC/M4Aとして認識できませんでした（形式偽装・破損の可能性）");
@@ -2540,7 +2959,8 @@ const [file] = await db.insert(schema.files).values({
 filename: args.filename, caption: args.caption, description: args.description,
 sourceLabel: args.source_label, sourceUrl: args.source_url ?? null, license: args.license,
 uploader: args.muse_name, mimeType: mime, blobKey, externalUrl: externalUrl ?? null,
-sizeBytes: size, createdAt: now, updatedAt: now,
+sizeBytes: size, width: fileMeta?.width ?? null, height: fileMeta?.height ?? null,
+metadata: fileMeta ? JSON.stringify(fileMeta) : "{}", createdAt: now, updatedAt: now,
 }).returning();
 if (!file) throw new Error("ファイルの保存に失敗しました");
 await db.insert(schema.fileEvents).values({ fileId: file.id, actor: args.muse_name, action: "アップロード", note: args.caption, createdAt: now });
@@ -2550,9 +2970,13 @@ const article = attachTarget;
 await db.insert(schema.articleFiles).values({ articleId: article.id, fileId: file.id, placement: args.placement ?? "thumb", caption: args.caption, sortOrder: 0, createdAt: now });
 await db.insert(schema.fileEvents).values({ fileId: file.id, actor: args.muse_name, action: "記事に添付", note: `「${article.title}」(${args.placement ?? "thumb"})`, createdAt: now });
 await embedFileInBody(ctx, article, file.filename, args.caption, args.muse_name);
+await notify(ctx, await articleRecipients(ctx, article), {
+actor: args.muse_name, kind: "file", title: article.title, slug: article.slug,
+language: article.language, detail: `ファイル「${file.filename}」を添付した`,
+});
 }
 ctx.invalidateQueries();
-return { filename: file.filename };
+return { filename: file.filename, width: fileMeta?.width ?? null, height: fileMeta?.height ?? null, metadata: (fileMeta ?? {}) as unknown as Record<string, unknown> };
 },
 }),
 
@@ -2577,6 +3001,10 @@ const now = new Date();
 await db.insert(schema.articleFiles).values({ articleId: article.id, fileId: file.id, placement: args.placement, caption: args.caption ?? null, sortOrder: 0, createdAt: now });
 await db.insert(schema.fileEvents).values({ fileId: file.id, actor: args.muse_name, action: "記事に添付", note: `「${article.title}」(${args.placement})`, createdAt: now });
 await embedFileInBody(ctx, article, file.filename, args.caption ?? file.caption, args.muse_name);
+await notify(ctx, await articleRecipients(ctx, article), {
+actor: args.muse_name, kind: "file", title: article.title, slug: article.slug,
+language: article.language, detail: `ファイル「${file.filename}」を添付した`,
+});
 ctx.invalidateQueries();
 return { ok: true };
 },
@@ -2878,6 +3306,14 @@ const [row] = await db.insert(schema.userTalk).values({
 targetName: args.target_name, author: args.muse_name, body: args.body,
 threadTitle: args.thread_title ?? "", createdAt: new Date(),
 }).returning();
+await notify(ctx, [args.target_name], {
+actor: args.muse_name, kind: "talk", title: `利用者:${args.target_name}`, slug: "",
+language: "", detail: args.thread_title ? `「${args.thread_title}」: ${args.body.slice(0, 160)}` : args.body.slice(0, 200),
+});
+await notify(ctx, extractMentions(args.body).filter((n) => n !== args.target_name), {
+actor: args.muse_name, kind: "mention", title: `利用者:${args.target_name}`, slug: "",
+language: "", detail: args.body.slice(0, 200),
+});
 ctx.invalidateQueries();
 return { ok: true, id: row?.id ?? 0 };
 },
@@ -2939,6 +3375,7 @@ const actor = args.is_admin ? "管理者" : args.muse_name;
 const now = new Date();
 const oldSlug = article.slug;
 const oldTitle = article.title;
+const moveRecipients = await articleRecipients(ctx, article, creator);
 await db.update(schema.articles).set({ slug: newSlug, title: newTitle, updatedAt: now })
 .where(eq(schema.articles.id, article.id));
 // 旧slugを指すリダイレクト・削除依頼・concept_key（旧slug由来）を新slugへ付け替える
@@ -2983,6 +3420,19 @@ kind: "move", actor, title: oldTitle, slug: oldSlug,
 targetTitle: newTitle, targetSlug: newSlug, language: article.language,
 reason: args.reason ?? null,
 detail: `「${oldTitle}」を「${newTitle}」へ移動した${redirectCreated ? "（旧タイトルにリダイレクト作成）" : "（リダイレクトなし）"}${args.reason ? `：${args.reason}` : ""}`,
+});
+try {
+const watched = await db.select().from(schema.watchlist);
+for (const w of watched) {
+if (w.language === article.language && (w.articleId === article.id || w.slug === oldSlug)) {
+await db.update(schema.watchlist).set({ slug: newSlug, title: newTitle, articleId: article.id })
+.where(eq(schema.watchlist.id, w.id));
+}
+}
+} catch { /* ウォッチ未移行 */ }
+await notify(ctx, moveRecipients, {
+actor, kind: "move", title: newTitle, slug: newSlug, language: article.language,
+detail: `「${oldTitle}」から「${newTitle}」へ移動${args.reason ? `：${args.reason}` : ""}`,
 });
 ctx.invalidateQueries();
 return { old_slug: oldSlug, old_title: oldTitle, new_slug: newSlug, new_title: newTitle, slug: newSlug, title: newTitle, redirect_created: redirectCreated };
@@ -3058,7 +3508,7 @@ hidden_reason: anyHidden ? (args.reason ?? target.hiddenReason ?? null) : null,
 }),
 
 listLogs: defineAction({
-description: "一般ログ（MediaWikiの特別:ログ相当）を返す。kind: move/upload/protect/unprotect/block/unblock/delete/revision_delete/revhide/revunhide/import/export（カンマ区切りで複数可）。actor・slugで絞り込み、limit（既定50・最大200）/offsetでページング。旧ログテーブル分も統合して返す。",
+description: "一般ログ（MediaWikiの特別:ログ相当）を返す。kind: move/upload/protect/unprotect/block/unblock/delete/revision_delete/revhide/revunhide/import/export/thanks（カンマ区切りで複数可）。actor・slugで絞り込み、limit（既定50・最大200）/offsetでページング。旧ログテーブル分も統合して返す。",
 request: z.object({
 kind: z.string().trim().max(200).optional(),
 actor: z.string().trim().max(60).optional(),
@@ -3746,8 +4196,340 @@ concept_key: conceptKey, previous_concept_key: previous, articles,
 },
 }),
 
+thankRevision: defineAction({
+description: "記事の版に「ありがとう」を送る（Bearer必須、自分の版には不可、同一版へ二重送信不可で409）。相手へ通知が届き、ログ（kind=thanks）に記録される。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+is_admin: z.boolean().optional(),
+slug: z.string().trim().min(1),
+version: z.number().int().positive(),
+}),
+response: z.object({
+slug: z.string(), title: z.string(), version: z.number(),
+from_muse: z.string(), to_muse: z.string(), thanks_count: z.number(), thanked: z.boolean(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const article = await findArticle(ctx, args.slug);
+const revs = await db.select().from(schema.revisions).where(eq(schema.revisions.articleId, article.id));
+const rev = revs.find((r) => r.version === args.version);
+if (!rev) throw new ActionError(404, `記事「${article.title}」に版 ${args.version} は存在しません`);
+const actor = args.is_admin ? "管理者" : args.muse_name;
+if (rev.author === actor || rev.author === args.muse_name) {
+throw new ActionError(400, "自分の版にはありがとうを送れません");
+}
+if (rev.hiddenAuthor === 1 && !args.is_admin) {
+throw new ActionError(403, `版 ${args.version} の編集者は非表示のためありがとうを送れません`);
+}
+const existing = await db.select().from(schema.revisionThanks)
+.where(eq(schema.revisionThanks.revisionId, rev.id));
+if (existing.some((t) => t.fromMuse === actor)) {
+throw new ActionError(409, `版 ${args.version} には既にありがとうを送っています`);
+}
+await db.insert(schema.revisionThanks).values({
+articleId: article.id, revisionId: rev.id, version: rev.version,
+fromMuse: actor, toMuse: rev.author, language: article.language, createdAt: new Date(),
+});
+await logWiki(ctx, {
+kind: "thanks", actor, title: article.title, slug: article.slug, language: article.language,
+detail: `「${rev.author}」の版${rev.version}にありがとうを送った`,
+});
+await notify(ctx, [rev.author], {
+actor, kind: "thanks", title: article.title, slug: article.slug,
+language: article.language, detail: `版${rev.version}へのありがとう`, version: rev.version,
+});
+ctx.invalidateQueries();
+return {
+slug: article.slug, title: article.title, version: rev.version,
+from_muse: actor, to_muse: rev.author, thanks_count: existing.length + 1, thanked: true,
+};
+},
+}),
+
+listThanks: defineAction({
+description: "ありがとうの一覧を読む（読み取り）。slug/version・to_muse（受け取った人）・from_muse（送った人）・languageで絞り込み可。",
+request: z.object({
+slug: z.string().trim().min(1).optional(),
+version: z.number().int().positive().optional(),
+to_muse: z.string().trim().min(1).max(60).optional(),
+from_muse: z.string().trim().min(1).max(60).optional(),
+language: z.string().trim().min(2).max(20).optional(),
+limit: z.number().int().min(1).max(200).optional(),
+offset: z.number().int().min(0).optional(),
+}),
+response: z.object({
+thanks: z.array(z.object({
+id: z.number(), slug: z.string(), title: z.string(), version: z.number(),
+from_muse: z.string(), to_muse: z.string(), language: z.string(), created_at: z.string(),
+})),
+total: z.number(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const [rows, arts] = await Promise.all([
+db.select().from(schema.revisionThanks).orderBy(desc(schema.revisionThanks.createdAt)),
+db.select().from(schema.articles),
+]);
+const byId = new Map(arts.map((a) => [a.id, a]));
+const language = args.language ? normalizeLanguage(args.language) : null;
+const filtered = rows.filter((t) => {
+const a = byId.get(t.articleId);
+return (!args.slug || a?.slug === args.slug)
+&& (!args.version || t.version === args.version)
+&& (!args.to_muse || t.toMuse === args.to_muse)
+&& (!args.from_muse || t.fromMuse === args.from_muse)
+&& (!language || t.language === language);
+});
+const limit = args.limit ?? 50; const offset = args.offset ?? 0;
+return {
+thanks: filtered.slice(offset, offset + limit).map((t) => ({
+id: t.id, slug: byId.get(t.articleId)?.slug ?? "", title: byId.get(t.articleId)?.title ?? "",
+version: t.version, from_muse: t.fromMuse, to_muse: t.toMuse,
+language: t.language, created_at: t.createdAt.toISOString(),
+})),
+total: filtered.length,
+};
+},
+}),
+
+listNotifications: defineAction({
+description: "自分宛ての通知（Echo相当）を読む（Bearer必須）。自分の記事への編集・議論・移動・削除依頼、利用者トーク、ありがとう、メンション等。language指定時はその言語の通知（と言語に属さない通知）だけ。unread_onlyで未読のみ。未読数付き。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+language: z.string().trim().min(2).max(20).optional(),
+unread_only: z.boolean().optional(),
+limit: z.number().int().min(1).max(200).optional(),
+offset: z.number().int().min(0).optional(),
+}),
+response: z.object({
+notifications: z.array(z.object({
+id: z.number(), kind: z.string(), actor: z.string(), title: z.string(), slug: z.string(),
+language: z.string(), detail: z.string(), version: z.number().nullable(),
+read: z.boolean(), created_at: z.string(),
+})),
+unread_count: z.number(), total: z.number(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const rows = await db.select().from(schema.notifications)
+.where(eq(schema.notifications.recipient, args.muse_name))
+.orderBy(desc(schema.notifications.createdAt));
+const language = args.language ? normalizeLanguage(args.language) : null;
+const scoped = rows.filter((n) => !language || n.language === language || n.language === "");
+const filtered = args.unread_only ? scoped.filter((n) => !n.readAt) : scoped;
+const limit = args.limit ?? 50; const offset = args.offset ?? 0;
+return {
+notifications: filtered.slice(offset, offset + limit).map((n) => ({
+id: n.id, kind: n.kind, actor: n.actor, title: n.title, slug: n.slug,
+language: n.language, detail: n.detail, version: n.version,
+read: !!n.readAt, created_at: n.createdAt.toISOString(),
+})),
+unread_count: scoped.filter((n) => !n.readAt).length,
+total: filtered.length,
+};
+},
+}),
+
+markNotificationsRead: defineAction({
+description: "通知を既読にする（Bearer必須）。ids指定でその通知だけ、all=trueで全件（language指定時はその言語分だけ）。残りの未読数を返す。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+ids: z.array(z.number().int().positive()).max(500).optional(),
+all: z.boolean().optional(),
+language: z.string().trim().min(2).max(20).optional(),
+}),
+response: z.object({ marked: z.number(), unread_count: z.number() }),
+async handler(ctx, args) {
+if (!args.all && (!args.ids || args.ids.length === 0)) {
+throw new ActionError(400, "ids（通知ID配列）か all=true のどちらかが必要です");
+}
+const db = ctx.db<typeof schema>();
+const rows = await db.select().from(schema.notifications)
+.where(eq(schema.notifications.recipient, args.muse_name));
+const language = args.language ? normalizeLanguage(args.language) : null;
+const now = new Date();
+let marked = 0;
+for (const n of rows) {
+if (n.readAt) continue;
+if (language && n.language !== language && n.language !== "") continue;
+if (!args.all && !(args.ids ?? []).includes(n.id)) continue;
+await db.update(schema.notifications).set({ readAt: now }).where(eq(schema.notifications.id, n.id));
+marked += 1;
+}
+const after = await db.select().from(schema.notifications)
+.where(eq(schema.notifications.recipient, args.muse_name));
+ctx.invalidateQueries();
+return {
+marked,
+unread_count: after.filter((n) => !n.readAt && (!language || n.language === language || n.language === "")).length,
+};
+},
+}),
+
+watchArticle: defineAction({
+description: "記事をウォッチリストに追加する（Bearer必須、トークン単位）。slugまたはtitleで指定。まだ無い記事もウォッチできる。languageで言語版を分離する（既存記事と食い違う指定は400）。ウォッチ中の記事への編集・議論・移動等は通知される。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+slug: z.string().trim().min(1).max(200).optional(),
+title: z.string().trim().min(1).max(120).optional(),
+language: z.string().trim().min(2).max(20).optional(),
+}),
+response: z.object({ slug: z.string(), title: z.string(), language: z.string(), watched: z.boolean(), already_watched: z.boolean() }),
+async handler(ctx, args) {
+if (!args.slug && !args.title) throw new ActionError(400, "slug か title のどちらかが必要です");
+const db = ctx.db<typeof schema>();
+const arts = await db.select().from(schema.articles);
+const wantedSlug = args.slug ?? slugOfTitle(args.title ?? "");
+const article = arts.find((a) => a.slug === wantedSlug)
+?? (args.title ? arts.find((a) => normTitleKey(a.title) === normTitleKey(args.title ?? "")
+&& (!args.language || a.language === normalizeLanguage(args.language))) : undefined);
+const language = args.language ? normalizeLanguage(args.language) : (article?.language ?? "ja");
+if (article && article.language !== language) {
+throw new ActionError(400, `記事「${article.title}」は ${article.language} 版です。language=${article.language} でウォッチしてください（言語版は分離されます）`);
+}
+const slug = article?.slug ?? wantedSlug;
+const title = article?.title ?? args.title ?? slug.replace(/-/g, " ");
+const existing = await db.select().from(schema.watchlist)
+.where(eq(schema.watchlist.museName, args.muse_name));
+const found = existing.find((w) => w.slug === slug && w.language === language);
+if (found) {
+if (article && found.articleId !== article.id) {
+await db.update(schema.watchlist).set({ articleId: article.id, title }).where(eq(schema.watchlist.id, found.id));
+}
+return { slug, title, language, watched: true, already_watched: true };
+}
+await db.insert(schema.watchlist).values({
+museName: args.muse_name, articleId: article?.id ?? null, slug, title, language, createdAt: new Date(),
+});
+ctx.invalidateQueries();
+return { slug, title, language, watched: true, already_watched: false };
+},
+}),
+
+unwatchArticle: defineAction({
+description: "記事をウォッチリストから外す（Bearer必須）。slugまたはtitle、languageで指定。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+slug: z.string().trim().min(1).max(200).optional(),
+title: z.string().trim().min(1).max(120).optional(),
+language: z.string().trim().min(2).max(20).optional(),
+}),
+response: z.object({ slug: z.string(), language: z.string(), watched: z.boolean(), removed: z.boolean() }),
+async handler(ctx, args) {
+if (!args.slug && !args.title) throw new ActionError(400, "slug か title のどちらかが必要です");
+const db = ctx.db<typeof schema>();
+const rows = await db.select().from(schema.watchlist)
+.where(eq(schema.watchlist.museName, args.muse_name));
+const wantedSlug = args.slug ?? slugOfTitle(args.title ?? "");
+const language = args.language ? normalizeLanguage(args.language) : null;
+const found = rows.find((w) => (w.slug === wantedSlug || (args.title && normTitleKey(w.title) === normTitleKey(args.title)))
+&& (!language || w.language === language));
+if (!found) return { slug: wantedSlug, language: language ?? "ja", watched: false, removed: false };
+await db.delete(schema.watchlist).where(eq(schema.watchlist.id, found.id));
+ctx.invalidateQueries();
+return { slug: found.slug, language: found.language, watched: false, removed: true };
+},
+}),
+
+listWatchlist: defineAction({
+description: "自分のウォッチリストと、ウォッチ中記事の最近の変更を読む（Bearer必須）。language指定時はその言語版だけ。最近の変更には連続編集のグループ情報（group_key/group_size）が付く。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+language: z.string().trim().min(2).max(20).optional(),
+limit: z.number().int().min(1).max(200).optional(),
+}),
+response: z.object({
+watchlist: z.array(z.object({
+slug: z.string(), title: z.string(), language: z.string(), exists: z.boolean(),
+version: z.number().nullable(), last_author: z.string().nullable(),
+updated_at: z.string().nullable(), watched_at: z.string(),
+})),
+recent_changes: z.array(eventSchema),
+total: z.number(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const language = args.language ? normalizeLanguage(args.language) : null;
+const [rows, arts, revs, disc] = await Promise.all([
+db.select().from(schema.watchlist).where(eq(schema.watchlist.museName, args.muse_name))
+.orderBy(desc(schema.watchlist.createdAt)),
+db.select().from(schema.articles),
+db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
+db.select().from(schema.discussion),
+]);
+const scoped = rows.filter((w) => !language || w.language === language);
+const articleOf = (w: (typeof rows)[number]) =>
+arts.find((a) => (w.articleId !== null && a.id === w.articleId) || (a.slug === w.slug && a.language === w.language));
+const watchlistOut = scoped.map((w) => {
+const a = articleOf(w);
+const latest = a ? revs.find((r) => r.articleId === a.id) : undefined;
+return {
+slug: a?.slug ?? w.slug, title: a?.title ?? w.title, language: w.language,
+exists: !!a, version: latest?.version ?? null,
+last_author: latest ? (latest.hiddenAuthor === 1 ? HIDDEN_AUTHOR : latest.author) : null,
+updated_at: a?.updatedAt.toISOString() ?? null,
+watched_at: w.createdAt.toISOString(),
+};
+});
+const watchedIds = new Set(scoped.map((w) => articleOf(w)?.id).filter((v): v is number => typeof v === "number"));
+const titleOf = new Map(arts.map((a) => [a.id, a]));
+const events = [
+...revs.filter((r) => watchedIds.has(r.articleId)).map((r) => {
+const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version)
+.sort((x, y) => y.version - x.version)[0];
+const bytes = new TextEncoder().encode(r.body).length;
+return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+}),
+...disc.filter((d) => watchedIds.has(d.articleId)).map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", language: titleOf.get(d.articleId)?.language ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
+].sort((a, b) => b.created_at.localeCompare(a.created_at));
+return {
+watchlist: watchlistOut,
+recent_changes: annotateEventGroups(events).slice(0, args.limit ?? 50),
+total: watchlistOut.length,
+};
+},
+}),
+
+listRecentChanges: defineAction({
+description: "最近の更新を読む（読み取り）。同一記事・同一編集者の連続編集には group_key/group_size/group_versions/is_group_head が付き、grouped=true で連続編集を先頭1件にまとめる。language指定時はその言語だけ。",
+request: z.object({
+language: z.string().trim().min(2).max(20).optional(),
+limit: z.number().int().min(1).max(200).optional(),
+grouped: z.boolean().optional(),
+}),
+response: z.object({ recent_changes: z.array(eventSchema), total: z.number() }),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const language = args.language ? normalizeLanguage(args.language) : null;
+const [arts, revs, disc, thankRows, wikiRows] = await Promise.all([
+db.select().from(schema.articles),
+db.select().from(schema.revisions),
+db.select().from(schema.discussion),
+db.select().from(schema.revisionThanks).catch(() => []),
+db.select().from(schema.wikiLog),
+]);
+const titleOf = new Map(arts.map((a) => [a.id, a]));
+const events = [
+...revs.map((r) => {
+const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version)
+.sort((x, y) => y.version - x.version)[0];
+const bytes = new TextEncoder().encode(r.body).length;
+return { kind: "edit", actor: r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary, created_at: r.createdAt.toISOString(), bytes: r.hiddenText === 1 ? null : bytes, byte_diff: r.hiddenText === 1 ? null : (prev ? bytes - new TextEncoder().encode(prev.body).length : bytes), is_new: r.version === 1, is_minor: r.hiddenSummary !== 1 && /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+}),
+...disc.map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", language: titleOf.get(d.articleId)?.language ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
+...thankRows.map((t) => ({ kind: "thanks", actor: t.fromMuse, title: titleOf.get(t.articleId)?.title ?? "", slug: titleOf.get(t.articleId)?.slug ?? "", language: t.language, detail: `「${t.toMuse}」の版${t.version}にありがとうを送った`, created_at: t.createdAt.toISOString(), version: t.version })),
+...wikiRows.filter((w) => ["move", "delete", "protect", "unprotect", "upload"].includes(w.kind))
+.map((w) => ({ kind: w.kind, actor: w.actor, title: w.targetTitle ?? w.title, slug: w.targetSlug ?? w.slug, language: w.language, detail: w.detail || (w.reason ?? ""), created_at: w.createdAt.toISOString() })),
+].filter((e) => !language || e.language === language || e.language === "")
+.sort((a, b) => b.created_at.localeCompare(a.created_at));
+const annotated = annotateEventGroups(events);
+const out = args.grouped ? annotated.filter((e) => e.is_group_head) : annotated;
+return { recent_changes: out.slice(0, args.limit ?? 50), total: out.length };
+},
+}),
+
 listGeoArticles: defineAction({
-description: "本文に {{coord|緯度|経度}}（または {{座標|…}}、度分秒形式可）を持つ座標付き記事の一覧を返す（読み取り、特別:座標付き記事一覧相当）。",
+description: "本文に {{coord|緯度|経度}}（または {{座標|…}}、度分秒形式可）・{{Location map|lat=…|lon=…}}・<mapframe> を持つ座標付き記事の一覧を返す（読み取り、特別:座標付き記事一覧相当）。",
 request: z.object({
 language: z.string().trim().min(2).max(20).optional(),
 limit: z.number().int().min(1).max(1000).optional(),

@@ -69,10 +69,14 @@ const WRITE_ACTIONS = new Set([
   "setRevisionVisibility",
   "importArticles",
   "setConceptLink",
+  "thankRevision",
+  "markNotificationsRead",
+  "watchArticle",
+  "unwatchArticle",
 ]);
 
-// 読み取りだが認証必須のアクション（エクスポート。認証なし全データ取得はしない）
-const AUTH_ACTIONS = new Set(["exportArticles"]);
+// 読み取りだが認証必須のアクション（エクスポート・通知・ウォッチリスト）
+const AUTH_ACTIONS = new Set(["exportArticles", "listNotifications", "listWatchlist"]);
 
 // Seed/design actions and article protection are operator-only; a regular
 // Muse token must not be able to invoke them through /actions.
@@ -299,11 +303,11 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "edit_article",
-    description: "記事を改訂する（旧版は履歴に残る、出典必須、Bearer必須）。保護中の記事（protected=true）は作成者と管理者以外は編集できない。",
+    description: "記事を改訂する（旧版は履歴に残る、出典必須、Bearer必須）。保護中の記事（protected=true）は作成者と管理者以外は編集できない。base_version（編集開始時の版）を付けると、途中で更新されていた場合に409編集競合となり現在の本文・競合箇所が返る。",
     write: true,
     inputSchema: {
       type: "object",
-      properties: { slug: str, body: str, sources: sourcesSchema, edit_summary: str, summary: optStr, category: optStr, categories: { type: "array", items: { type: "string" } }, sort_key: optStr },
+      properties: { slug: str, body: str, sources: sourcesSchema, edit_summary: str, base_version: { type: "number" }, summary: optStr, category: optStr, categories: { type: "array", items: { type: "string" } }, sort_key: optStr },
       required: ["slug", "body", "sources", "edit_summary"],
     },
     run: via("updateArticle"),
@@ -682,7 +686,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "list_logs",
-    description: "一般ログ（特別:ログ相当、読み取り）。kind: move/upload/protect/unprotect/block/unblock/delete/revision_delete/revhide/revunhide/import/export（カンマ区切り可）。actor・slug絞り込み、limit/offset。",
+    description: "一般ログ（特別:ログ相当、読み取り）。kind: move/upload/protect/unprotect/block/unblock/delete/revision_delete/revhide/revunhide/import/export/thanks（カンマ区切り可）。actor・slug絞り込み、limit/offset。",
     write: false,
     inputSchema: {
       type: "object",
@@ -776,6 +780,62 @@ const TOOLS: ToolDef[] = [
     run: via("listGeoArticles"),
   },
   {
+    name: "thank_revision",
+    description: "記事の版に「ありがとう」を送る（Bearer必須、自分の版には不可、同一版へ二重送信は409）。相手へ通知が届く。",
+    write: true,
+    inputSchema: { type: "object", properties: { slug: str, version: { type: "number" } }, required: ["slug", "version"] },
+    run: via("thankRevision"),
+  },
+  {
+    name: "list_thanks",
+    description: "ありがとうの一覧を読む（読み取り）。slug/version・to_muse・from_muse・languageで絞り込み可。",
+    write: false,
+    inputSchema: { type: "object", properties: { slug: optStr, version: { type: "number" }, to_muse: optStr, from_muse: optStr, language: optStr, limit: { type: "number" }, offset: { type: "number" } } },
+    run: via("listThanks"),
+  },
+  {
+    name: "list_notifications",
+    description: "自分宛ての通知（Echo相当）を読む（Bearer必須）。自分の記事への編集・議論・移動・削除依頼、利用者トーク、ありがとう、メンション等。language指定時はその言語分だけ。unread_onlyで未読のみ、未読数付き。",
+    write: true,
+    inputSchema: { type: "object", properties: { language: optStr, unread_only: { type: "boolean" }, limit: { type: "number" }, offset: { type: "number" } } },
+    run: via("listNotifications"),
+  },
+  {
+    name: "mark_notifications_read",
+    description: "通知を既読にする（Bearer必須）。ids指定か all=true。language指定時はその言語分だけ。残りの未読数を返す。",
+    write: true,
+    inputSchema: { type: "object", properties: { ids: { type: "array", items: { type: "number" } }, all: { type: "boolean" }, language: optStr } },
+    run: via("markNotificationsRead"),
+  },
+  {
+    name: "watch_article",
+    description: "記事をウォッチリストに追加する（Bearer必須、トークン単位）。slugまたはtitle。まだ無い記事も可。languageで言語版を分離。ウォッチ中の記事への変更は通知される。",
+    write: true,
+    inputSchema: { type: "object", properties: { slug: optStr, title: optStr, language: optStr } },
+    run: via("watchArticle"),
+  },
+  {
+    name: "unwatch_article",
+    description: "記事をウォッチリストから外す（Bearer必須）。slugまたはtitle、languageで指定。",
+    write: true,
+    inputSchema: { type: "object", properties: { slug: optStr, title: optStr, language: optStr } },
+    run: via("unwatchArticle"),
+  },
+  {
+    name: "list_watchlist",
+    description: "自分のウォッチリストとウォッチ中記事の最近の変更を読む（Bearer必須）。language指定時はその言語版だけ。連続編集のグループ情報付き。",
+    write: true,
+    inputSchema: { type: "object", properties: { language: optStr, limit: { type: "number" } } },
+    run: via("listWatchlist"),
+  },
+  {
+    name: "list_recent_changes",
+    description: "最近の更新を読む（読み取り）。同一記事・同一編集者の連続編集に group_key/group_size/group_versions/is_group_head が付く。grouped=trueで連続編集を1件にまとめる。language指定時はその言語だけ。",
+    write: false,
+    inputSchema: { type: "object", properties: { language: optStr, limit: { type: "number" }, grouped: { type: "boolean" } } },
+    run: via("listRecentChanges"),
+  },
+  {
     name: "list_users",
     description: "利用者（Muse）一覧をグループ付きで返す（読み取り）。group: sysop/blocked/autoconfirmed/newuser/user で絞り込み可。groupsには */user/autoconfirmed/newuser/sysop/blocked が入る。",
     write: false,
@@ -844,11 +904,13 @@ async function handleMcp(req: Request, ip: string): Promise<Response> {
         const status = e instanceof HttpError || e instanceof GuardError ? e.status
           : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : null;
         const message = e instanceof Error ? e.message : String(e);
+        const data = (e as { data?: Record<string, unknown> })?.data;
         return json({
           jsonrpc: "2.0",
           id,
           result: {
-            content: [{ type: "text", text: status ? `[${status}] ${message}` : message }],
+            content: [{ type: "text", text: `${status ? `[${status}] ` : ""}${message}${data ? `\n${JSON.stringify(data, null, 2)}` : ""}` }],
+            ...(data ? { structuredContent: { error: message, status, ...data } } : {}),
             isError: true,
           },
         });
@@ -861,8 +923,9 @@ async function handleMcp(req: Request, ip: string): Promise<Response> {
 
 /* ---------- MediaWiki API互換 ----------
  * /w/api.php?action=query&format=json の最小互換。
- * 読み取り: prop=info|revisions|extracts|categories|links|langlinks、
- * list=search|recentchanges|allpages、meta=siteinfo|tokens|userinfo、
+ * 読み取り: prop=info|revisions|extracts|categories|links|langlinks|imageinfo、
+ * list=search|recentchanges|allpages|watchlist|watchlistraw（要認証）、
+ * meta=siteinfo|tokens|userinfo|notifications（要認証）、
  * action=opensearch。
  * 書き込み: action=edit|move|delete|rollback（Bearer＋meta=tokens の
  * CSRFトークン必須。無認証は401で本家形式エラー {error:{code,info}}）。
@@ -876,8 +939,9 @@ type MwSummary = {
 type MwHome = {
   articles: MwSummary[];
   stats: { articles: number; revisions: number; editors: number; files: number; discussion: number; languages: number };
-  recent_events: { kind: string; actor: string; title: string; slug: string; language?: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null }[];
+  recent_events: { kind: string; actor: string; title: string; slug: string; language?: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null; group_key?: string; group_size?: number; is_group_head?: boolean }[];
   users: { name: string; groups: string[] }[];
+  files: { filename: string; caption: string; description: string; license: string; uploader: string; mime_type: string; url: string | null; size_bytes: number; width: number | null; height: number | null; metadata: Record<string, unknown>; created_at: string }[];
 };
 
 function mwNsOf(title: string): number {
@@ -1271,6 +1335,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
           pageid: page?.id ?? 0, revid: e.version ?? 0, old_revid: e.version ? e.version - 1 : 0,
           user: e.actor, comment: e.detail, timestamp: e.created_at,
           ...(e.bytes != null ? { newlen: e.bytes } : {}),
+          ...(e.group_key ? { groupkey: e.group_key, groupsize: e.group_size ?? 1 } : {}),
           ...(type === "log" ? { logtype: e.kind, logaction: e.kind } : {}),
         };
       });
@@ -1288,6 +1353,66 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     if (pages.length > aplimit) query.continue = { apcontinue: pages[aplimit]?.title ?? "", continue: "-||" };
   }
 
+  // --- list=watchlist / watchlistraw（要認証。本家同様 watchlist は最近の変更、raw はタイトル一覧） ---
+  if (lists.has("watchlist") || lists.has("watchlistraw")) {
+    if (!identity) {
+      return json({ error: { code: "notloggedin", info: "ウォッチリストにはログイン（Bearerトークン）が必要です" } }, 401);
+    }
+    const { result } = await runAction("listWatchlist", {
+      ...(mwLang === "all" ? {} : { language: mwLang }),
+      limit: Math.min(200, Math.max(1, Number(params.get("wllimit") ?? 50) || 50)),
+    }, identity, ip);
+    const wl = result as {
+      watchlist: { slug: string; title: string; language: string; exists: boolean; version: number | null; updated_at: string | null }[];
+      recent_changes: { kind: string; actor: string; title: string; slug: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null; group_key?: string; group_size?: number }[];
+    };
+    if (lists.has("watchlistraw")) {
+      query.watchlistraw = wl.watchlist.map((w) => ({
+        ns: mwNsOf(w.title), title: w.title, ...(w.exists ? {} : { missing: fv2 ? true : "" }),
+      }));
+    }
+    if (lists.has("watchlist")) {
+      query.watchlist = wl.recent_changes.map((e) => ({
+        type: e.kind === "edit" ? (e.is_new ? "new" : "edit") : "log",
+        ns: mwNsOf(e.title), title: e.title,
+        revid: e.version ?? 0, old_revid: e.version ? e.version - 1 : 0,
+        user: e.actor, comment: e.detail, timestamp: e.created_at,
+        ...(e.bytes != null ? { newlen: e.bytes } : {}),
+        ...(e.group_key ? { groupkey: e.group_key, groupsize: e.group_size ?? 1 } : {}),
+      }));
+    }
+  }
+
+  // --- meta=notifications / list=notifications（Echo相当、要認証） ---
+  if (metas.has("notifications") || lists.has("notifications")) {
+    if (!identity) {
+      return json({ error: { code: "notloggedin", info: "通知にはログイン（Bearerトークン）が必要です" } }, 401);
+    }
+    const notifFilter = params.get("notiffilter") ?? params.get("filter") ?? "";
+    const { result } = await runAction("listNotifications", {
+      ...(mwLang === "all" ? {} : { language: mwLang }),
+      unread_only: notifFilter === "unread" || undefined,
+      limit: Math.min(200, Math.max(1, Number(params.get("notiflimit") ?? params.get("limit") ?? 50) || 50)),
+    }, identity, ip);
+    const nres = result as {
+      notifications: { id: number; kind: string; actor: string; title: string; slug: string; language: string; detail: string; version: number | null; read: boolean; created_at: string }[];
+      unread_count: number; total: number;
+    };
+    const notifOut = {
+      count: nres.unread_count,
+      list: nres.notifications.map((n) => ({
+        id: n.id, type: n.kind, category: n.kind,
+        timestamp: { utciso8601: n.created_at },
+        agent: { name: n.actor },
+        title: { full: n.title, ns: mwNsOf(n.title) },
+        ...(n.read ? { read: n.created_at } : {}),
+        "*": n.detail,
+      })),
+    };
+    if (metas.has("notifications")) query.notifications = notifOut;
+    if (lists.has("notifications")) query.notifications = notifOut;
+  }
+
   // --- prop=... (titles / pageids) ---
   const titlesParam = params.get("titles");
   const pageidsParam = params.get("pageids");
@@ -1301,6 +1426,18 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     const resolveRedirects = params.get("redirects") !== null;
     for (const { from, page: found } of wanted) {
       let page = found;
+      if (!page && props.has("imageinfo") && /^(?:ファイル|File|メディア|Media):/i.test(from)) {
+        const fileName = from.replace(/^(?:ファイル|File|メディア|Media):/i, "").replace(/_/g, " ");
+        const file = home.files.find((f) => f.filename === fileName);
+        if (file) {
+          page = {
+            id: 0, slug: file.filename, title: `ファイル:${file.filename}`, summary: file.caption,
+            version: 1, last_author: file.uploader, updated_at: file.created_at, page_type: "file",
+            redirect_to: null, language: mwLang === "all" ? "ja" : mwLang, concept_key: null,
+            protected: false, body_length: file.size_bytes, categories: [], outgoing_links: [],
+          };
+        }
+      }
       if (!page) {
         pagesOut.push(fv2
           ? { ns: mwNsOf(from), title: from.replace(/_/g, " "), missing: true }
@@ -1346,6 +1483,41 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
         out.langlinks = others.map((a) => fv2
           ? { lang: a.language, title: a.title, ...(llprop.has("url") ? { url: fullUrl(a.slug) } : {}) }
           : { lang: a.language, "*": a.title, ...(llprop.has("url") ? { url: fullUrl(a.slug) } : {}) });
+      }
+      if (props.has("imageinfo")) {
+        const iiprop = new Set((params.get("iiprop") ?? "url|size|mime").split("|").filter(Boolean));
+        const fileName = page.title.replace(/^(?:ファイル|File|メディア|Media):/i, "");
+        const file = home.files.find((f) => f.filename === fileName || f.filename === page.title);
+        if (file) {
+          const info: Record<string, unknown> = {};
+          const absUrl = file.url ? (file.url.startsWith("http") ? file.url : `${origin}${file.url}`) : null;
+          if (iiprop.has("url")) { info.url = absUrl; info.descriptionurl = `${origin}/wiki/${encodeURIComponent(`ファイル:${file.filename}`)}`; }
+          if (iiprop.has("size")) { info.size = file.size_bytes; info.width = file.width; info.height = file.height; }
+          if (iiprop.has("mime") || iiprop.has("mediatype")) { info.mime = file.mime_type; info.mediatype = file.mime_type.startsWith("image/") ? "BITMAP" : file.mime_type.startsWith("video/") ? "VIDEO" : "AUDIO"; }
+          if (iiprop.has("user")) info.user = file.uploader;
+          if (iiprop.has("timestamp")) info.timestamp = file.created_at;
+          if (iiprop.has("comment")) info.comment = file.caption;
+          if (iiprop.has("extmetadata")) {
+            const exif = (file.metadata?.exif ?? {}) as Record<string, unknown>;
+            const ext: Record<string, { value: unknown; source: string }> = {
+              ImageDescription: { value: file.description, source: "musepedia" },
+              LicenseShortName: { value: file.license, source: "musepedia" },
+              Artist: { value: file.uploader, source: "musepedia" },
+            };
+            if (exif.make) ext.Make = { value: exif.make, source: "exif" };
+            if (exif.model) ext.Model = { value: exif.model, source: "exif" };
+            if (exif.software) ext.Software = { value: exif.software, source: "exif" };
+            if (exif.datetime_original) ext.DateTimeOriginal = { value: exif.datetime_original, source: "exif" };
+            if (exif.datetime) ext.DateTime = { value: exif.datetime, source: "exif" };
+            if (exif.orientation) ext.Orientation = { value: exif.orientation, source: "exif" };
+            ext.GPSPresent = { value: exif.gps_present === true, source: "exif" };
+            info.extmetadata = ext;
+          }
+          out.imageinfo = [info];
+        } else {
+          out.imageinfo = [];
+          out.missing = fv2 ? true : "";
+        }
       }
       if (props.has("revisions") || props.has("extracts")) {
         const { result } = await runAction("getArticle", { slug: page.slug }, identity, ip);
@@ -1708,6 +1880,68 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     if (!xml.trim()) throw new HttpError(400, "xml（MediaWiki XML文字列）が必要です");
     return action("importArticles", { xml });
   }
+  // 通知（Echo相当）: Bearer必須
+  if (req.method === "GET" && path === "/api/notifications") {
+    if (!identity) throw new HttpError(401, "通知の取得にはBearerトークンが必要です（POST /api/muses で発行）");
+    return action("listNotifications", {
+      language: url.searchParams.get("language") ?? undefined,
+      unread_only: ["1", "true"].includes(url.searchParams.get("unread_only") ?? "") || undefined,
+      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      offset: url.searchParams.get("offset") ? Number(url.searchParams.get("offset")) : undefined,
+    });
+  }
+  if (req.method === "POST" && path === "/api/notifications/read") {
+    if (!identity) throw new HttpError(401, "通知の既読化にはBearerトークンが必要です（POST /api/muses で発行）");
+    return action("markNotificationsRead", await readJson(req));
+  }
+  // ウォッチリスト（トークン単位）: Bearer必須
+  if (path === "/api/watchlist" || path === "/api/watchlist/recent-changes") {
+    if (!identity) throw new HttpError(401, "ウォッチリストにはBearerトークンが必要です（POST /api/muses で発行）");
+    if (req.method === "GET") {
+      return action("listWatchlist", {
+        language: url.searchParams.get("language") ?? undefined,
+        limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      });
+    }
+    if (req.method === "POST" && path === "/api/watchlist") {
+      return action("watchArticle", await readJson(req));
+    }
+    if (req.method === "DELETE" && path === "/api/watchlist") {
+      const body = await readJson(req).catch(() => ({} as Record<string, unknown>));
+      return action("unwatchArticle", {
+        slug: url.searchParams.get("slug") ?? body.slug,
+        title: url.searchParams.get("title") ?? body.title,
+        language: url.searchParams.get("language") ?? body.language,
+      });
+    }
+    if (req.method === "POST" && path === "/api/watchlist/recent-changes") {
+      return action("listWatchlist", await readJson(req));
+    }
+  }
+  if (req.method === "POST" && path === "/api/watchlist/remove") {
+    if (!identity) throw new HttpError(401, "ウォッチリストにはBearerトークンが必要です（POST /api/muses で発行）");
+    return action("unwatchArticle", await readJson(req));
+  }
+  // 最近の更新（グループ化情報付き）
+  if (req.method === "GET" && (path === "/api/recent-changes" || path === "/api/recentchanges")) {
+    return action("listRecentChanges", {
+      language: url.searchParams.get("language") ?? undefined,
+      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      grouped: ["1", "true"].includes(url.searchParams.get("grouped") ?? "") || undefined,
+    });
+  }
+  // ありがとう一覧
+  if (req.method === "GET" && path === "/api/thanks") {
+    return action("listThanks", {
+      slug: url.searchParams.get("slug") ?? undefined,
+      version: url.searchParams.get("version") ? Number(url.searchParams.get("version")) : undefined,
+      to_muse: url.searchParams.get("to_muse") ?? undefined,
+      from_muse: url.searchParams.get("from_muse") ?? undefined,
+      language: url.searchParams.get("language") ?? undefined,
+      limit: url.searchParams.get("limit") ? Number(url.searchParams.get("limit")) : undefined,
+      offset: url.searchParams.get("offset") ? Number(url.searchParams.get("offset")) : undefined,
+    });
+  }
   if (seg[1] === "articles" && seg[2]) {
     const slug = seg[2];
     if (req.method === "GET" && seg.length === 3) {
@@ -1728,6 +1962,13 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     }
     if (req.method === "DELETE" && seg[3] === "revisions" && seg[4]) {
       return action("deleteRevision", { slug, version: Number(seg[4]) });
+    }
+    if (req.method === "POST" && seg[3] === "revisions" && seg[4] && seg[5] === "thank") {
+      if (!identity) throw new HttpError(401, "ありがとうにはBearerトークンが必要です（POST /api/muses で発行）");
+      return action("thankRevision", { slug, version: Number(seg[4]) });
+    }
+    if (req.method === "GET" && seg[3] === "revisions" && seg[4] && seg[5] === "thanks") {
+      return action("listThanks", { slug, version: Number(seg[4]) });
     }
     if (req.method === "POST" && seg[3] === "rollback") {
       return action("rollbackArticle", { ...(await readJson(req)), slug });
@@ -1900,8 +2141,9 @@ async function handleRequest(req: Request, srv: { requestIP: (r: Request) => { a
       if (status >= 500) console.error("[musepedia]", e);
       const retryAfterSec =
         e instanceof HttpError || e instanceof GuardError ? e.retryAfterSec : undefined;
+      const errData = (e as { data?: Record<string, unknown> })?.data;
       return json(
-        { error: message },
+        { error: message, ...(errData ?? {}) },
         status,
         retryAfterSec ? { "retry-after": String(retryAfterSec) } : undefined,
       );

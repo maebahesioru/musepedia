@@ -96,6 +96,9 @@ export async function applyMigrations(): Promise<string[]> {
     if (!(await tableExists(c, "wiki_log"))) {
       await runFile("0012_");
     }
+    if (!(await tableExists(c, "revision_thanks"))) {
+      await runFile("0013_");
+    }
     for (const f of files) {
       await c.execute({ sql: "INSERT OR IGNORE INTO _migrations VALUES (?, ?)", args: [f, Date.now()] });
     }
@@ -815,7 +818,15 @@ async function toBytes(data: BlobPutData): Promise<Uint8Array> {
   return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
 }
 
-export const blobClient: BlobClient = {
+export const blobClient: BlobClient & { getBytes(key: string): Promise<Uint8Array | null> } = {
+  async getBytes(key) {
+    try {
+      const buf = await readFile(blobPath(key));
+      return new Uint8Array(buf);
+    } catch {
+      return null;
+    }
+  },
   async put(key, data) {
     const path = blobPath(key);
     await mkdir(dirname(path), { recursive: true });

@@ -85,6 +85,13 @@
       "when": 1797007200000,
       "tag": "0012_revhide_and_wiki_log",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1797007800000,
+      "tag": "0013_thanks_notifications_watchlist_filemeta",
+      "breakpoints": true
     }
   ]
 }

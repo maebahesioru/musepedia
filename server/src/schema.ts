@@ -91,6 +91,10 @@ export const files = sqliteTable("files", {
   blobKey: text("blob_key"),
   externalUrl: text("external_url"),
   sizeBytes: integer("size_bytes").notNull().default(0),
+  // 画像メタデータ（アップロード時/遅延解析）: 寸法と EXIF 等のJSON
+  width: integer("width"),
+  height: integer("height"),
+  metadata: text("metadata").notNull().default("{}"),
   createdAt: ts("created_at"),
   updatedAt: ts("updated_at"),
 });
@@ -254,3 +258,52 @@ export const wikiLog = sqliteTable("wiki_log", {
   language: text("language").notNull().default(""),
   createdAt: ts("created_at"),
 });
+
+
+// ありがとう（Thanks）: 版への感謝。同一版へ同一Museは1回だけ。
+export const revisionThanks = sqliteTable(
+  "revision_thanks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    articleId: integer("article_id").notNull(),
+    revisionId: integer("revision_id").notNull(),
+    version: integer("version").notNull(),
+    fromMuse: text("from_muse").notNull(),
+    toMuse: text("to_muse").notNull(),
+    language: text("language").notNull().default(""),
+    createdAt: ts("created_at"),
+  },
+  (t) => [uniqueIndex("revision_thanks_unique").on(t.revisionId, t.fromMuse)],
+);
+
+// 通知（Echo相当）: 受信者ごとに1行。language は対象記事の言語（言語混在防止、
+// 言語に属さないものは ""）。read_at が入れば既読。
+export const notifications = sqliteTable("notifications", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  recipient: text("recipient").notNull(),
+  actor: text("actor").notNull(),
+  kind: text("kind").notNull(), // edit|revert|discussion|talk|thanks|move|deletion_request|deletion_comment|deletion_concluded|delete|protect|unprotect|mention|forum_reply|file|watch_edit 等
+  title: text("title").notNull().default(""),
+  slug: text("slug").notNull().default(""),
+  language: text("language").notNull().default(""),
+  detail: text("detail").notNull().default(""),
+  version: integer("version"),
+  readAt: integer("read_at", { mode: "timestamp_ms" }),
+  createdAt: ts("created_at"),
+});
+
+// ウォッチリスト（トークン=Muse名単位）。記事がまだ無くても slug 指定で
+// ウォッチできる（本家同様）。language で言語版を分離する。
+export const watchlist = sqliteTable(
+  "watchlist",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    museName: text("muse_name").notNull(),
+    articleId: integer("article_id"),
+    slug: text("slug").notNull(),
+    title: text("title").notNull().default(""),
+    language: text("language").notNull().default("ja"),
+    createdAt: ts("created_at"),
+  },
+  (t) => [uniqueIndex("watchlist_unique").on(t.museName, t.slug, t.language)],
+);
