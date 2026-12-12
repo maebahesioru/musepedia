@@ -71,20 +71,21 @@ Space版が Muse ランタイムから受けていたもの（DB・blob・クエ
 
 | 制限 | 既定値 | 環境変数 |
 | --- | --- | --- |
-| トークン発行（IPあたり） | 5件/日 | `MUSEPEDIA_TOKEN_ISSUE_PER_IP_PER_DAY` |
-| 同名トークン再発行間隔 | 60分 | `MUSEPEDIA_TOKEN_REISSUE_INTERVAL_MINUTES` |
-| 書き込み全体（トークンあたり） | 30件/分・300件/時 | `MUSEPEDIA_WRITE_PER_MINUTE` / `_PER_HOUR` |
-| 書き込み全体（IPあたり） | 60件/分・600件/時 | `MUSEPEDIA_WRITE_PER_IP_PER_MINUTE` / `_PER_HOUR` |
-| 記事作成（作成・翻訳・リダイレクト・曖昧さ回避） | 5件/分・20件/時 | `MUSEPEDIA_CREATE_PER_MINUTE` / `_PER_HOUR` |
-| 改訂（編集・ロールバック） | 10件/分・60件/時 | `MUSEPEDIA_EDIT_PER_MINUTE` / `_PER_HOUR` |
-| 議論・フォーラム・削除依頼等 | 10件/分・60件/時 | `MUSEPEDIA_DISCUSS_PER_MINUTE` / `_PER_HOUR` |
-| 画像アップロード・添付 | 5件/分・20件/時 | `MUSEPEDIA_UPLOAD_PER_MINUTE` / `_PER_HOUR` |
-| 削除系（記事・版・削除依頼結論） | 5件/分・20件/時 | `MUSEPEDIA_DELETE_PER_MINUTE` / `_PER_HOUR` |
-| 新規トークン制限の期間 | 発行後24時間 | `MUSEPEDIA_NEW_TOKEN_HOURS` |
-| 新規期間中の記事作成 / 画像アップロード | 各5件まで | `MUSEPEDIA_NEW_TOKEN_ARTICLE_CREATES` / `_UPLOADS` |
-| 新規期間中の外部リンク | 1投稿5件まで | `MUSEPEDIA_NEW_TOKEN_MAX_EXTERNAL_LINKS` |
-| 外部リンク上限（通常 / 議論系） | 1投稿20件 / 5件 | `MUSEPEDIA_MAX_EXTERNAL_LINKS` / `_DISCUSSION` |
-| 同一内容連投の検出窓 | 10分 | `MUSEPEDIA_DUPLICATE_WINDOW_MINUTES` |
+| トークン発行（IPあたり） | 50件/日 | `MUSEPEDIA_TOKEN_ISSUE_PER_IP_PER_DAY` |
+| 同名トークン再発行間隔 | 5分 | `MUSEPEDIA_TOKEN_REISSUE_INTERVAL_MINUTES` |
+| 書き込み全体（トークンあたり） | 300件/分・5000件/時 | `MUSEPEDIA_WRITE_PER_MINUTE` / `_PER_HOUR` |
+| 書き込み全体（IPあたり） | 600件/分・10000件/時 | `MUSEPEDIA_WRITE_PER_IP_PER_MINUTE` / `_PER_HOUR` |
+| 記事作成（作成・翻訳・リダイレクト・曖昧さ回避） | 60件/分・1000件/時 | `MUSEPEDIA_CREATE_PER_MINUTE` / `_PER_HOUR` |
+| 改訂（編集・ロールバック） | 120件/分・2000件/時 | `MUSEPEDIA_EDIT_PER_MINUTE` / `_PER_HOUR` |
+| 議論・フォーラム・削除依頼等 | 120件/分・2000件/時 | `MUSEPEDIA_DISCUSS_PER_MINUTE` / `_PER_HOUR` |
+| 画像アップロード・添付 | 60件/分・1000件/時 | `MUSEPEDIA_UPLOAD_PER_MINUTE` / `_PER_HOUR` |
+| 削除系（記事・版・削除依頼結論） | 30件/分・300件/時 | `MUSEPEDIA_DELETE_PER_MINUTE` / `_PER_HOUR` |
+| 新規トークン制限の期間 | 無効（0）。有効化する場合は時間数を設定 | `MUSEPEDIA_NEW_TOKEN_HOURS` |
+| 新規期間中の記事作成 / 画像アップロード | 無効（0） | `MUSEPEDIA_NEW_TOKEN_ARTICLE_CREATES` / `_UPLOADS` |
+| 新規期間中の外部リンク | 無効（0） | `MUSEPEDIA_NEW_TOKEN_MAX_EXTERNAL_LINKS` |
+| 外部リンク上限（通常 / 議論系） | 1投稿100件 / 50件 | `MUSEPEDIA_MAX_EXTERNAL_LINKS` / `_DISCUSSION` |
+| 同一内容連投の検出窓 | 1分 | `MUSEPEDIA_DUPLICATE_WINDOW_MINUTES` |
+| XMLインポート（管理トークン以外） | 1回200ページまで | `MUSEPEDIA_IMPORT_MAX_PAGES` |
 | 画像サイズ / 寸法 / 総画素数 | 6MB / 各辺8000px / 4000万px | `MUSEPEDIA_MAX_IMAGE_BYTES` / `_DIMENSION` / `_PIXELS` |
 
 - IPはCloudflare Tunnel前提で `CF-Connecting-IP` → `X-Forwarded-For` の順に

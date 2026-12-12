@@ -3670,7 +3670,8 @@ skipped: z.array(z.object({ title: z.string(), reason: z.string() })),
 async handler(ctx, args) {
 const parsed = parseMediaWikiXml(args.xml);
 if (parsed.length > 200) throw new ActionError(400, "インポートは1回に200ページまでです");
-if (!args.is_admin && parsed.length > 20) throw new ActionError(400, "管理トークン以外のインポートは1回に20ページまでです（作成レート制限の迂回防止）");
+const importMaxPages = (() => { const n = Number(process.env.MUSEPEDIA_IMPORT_MAX_PAGES); return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 200; })();
+if (!args.is_admin && importMaxPages > 0 && parsed.length > importMaxPages) throw new ActionError(400, `管理トークン以外のインポートは1回に${importMaxPages}ページまでです`);
 const db = ctx.db<typeof schema>();
 const actor = args.is_admin ? "管理者" : args.muse_name;
 const pages: { title: string; slug: string; action: string; revisions: number }[] = [];

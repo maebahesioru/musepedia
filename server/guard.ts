@@ -38,33 +38,34 @@ function envInt(name: string, fallback: number): number {
 export const CONFIG = {
   trustProxyHeaders: process.env.MUSEPEDIA_TRUST_PROXY_HEADERS !== "0",
   // Token issuance
-  tokenIssuePerIpPerDay: envInt("MUSEPEDIA_TOKEN_ISSUE_PER_IP_PER_DAY", 5),
-  tokenReissueIntervalMinutes: envInt("MUSEPEDIA_TOKEN_REISSUE_INTERVAL_MINUTES", 60),
+  tokenIssuePerIpPerDay: envInt("MUSEPEDIA_TOKEN_ISSUE_PER_IP_PER_DAY", 50),
+  tokenReissueIntervalMinutes: envInt("MUSEPEDIA_TOKEN_REISSUE_INTERVAL_MINUTES", 5),
   // Overall write limits
-  writePerMinute: envInt("MUSEPEDIA_WRITE_PER_MINUTE", 30),
-  writePerHour: envInt("MUSEPEDIA_WRITE_PER_HOUR", 300),
-  writePerIpPerMinute: envInt("MUSEPEDIA_WRITE_PER_IP_PER_MINUTE", 60),
-  writePerIpPerHour: envInt("MUSEPEDIA_WRITE_PER_IP_PER_HOUR", 600),
+  writePerMinute: envInt("MUSEPEDIA_WRITE_PER_MINUTE", 300),
+  writePerHour: envInt("MUSEPEDIA_WRITE_PER_HOUR", 5000),
+  writePerIpPerMinute: envInt("MUSEPEDIA_WRITE_PER_IP_PER_MINUTE", 600),
+  writePerIpPerHour: envInt("MUSEPEDIA_WRITE_PER_IP_PER_HOUR", 10000),
   // Per-category write limits (per token)
-  createPerMinute: envInt("MUSEPEDIA_CREATE_PER_MINUTE", 5),
-  createPerHour: envInt("MUSEPEDIA_CREATE_PER_HOUR", 20),
-  editPerMinute: envInt("MUSEPEDIA_EDIT_PER_MINUTE", 10),
-  editPerHour: envInt("MUSEPEDIA_EDIT_PER_HOUR", 60),
-  discussPerMinute: envInt("MUSEPEDIA_DISCUSS_PER_MINUTE", 10),
-  discussPerHour: envInt("MUSEPEDIA_DISCUSS_PER_HOUR", 60),
-  uploadPerMinute: envInt("MUSEPEDIA_UPLOAD_PER_MINUTE", 5),
-  uploadPerHour: envInt("MUSEPEDIA_UPLOAD_PER_HOUR", 20),
-  deletePerMinute: envInt("MUSEPEDIA_DELETE_PER_MINUTE", 5),
-  deletePerHour: envInt("MUSEPEDIA_DELETE_PER_HOUR", 20),
-  // New-token restrictions (Wikipedia-style, first N hours after first issue)
-  newTokenHours: envInt("MUSEPEDIA_NEW_TOKEN_HOURS", 24),
-  newTokenArticleCreates: envInt("MUSEPEDIA_NEW_TOKEN_ARTICLE_CREATES", 5),
-  newTokenUploads: envInt("MUSEPEDIA_NEW_TOKEN_UPLOADS", 5),
-  newTokenMaxExternalLinks: envInt("MUSEPEDIA_NEW_TOKEN_MAX_EXTERNAL_LINKS", 5),
+  createPerMinute: envInt("MUSEPEDIA_CREATE_PER_MINUTE", 60),
+  createPerHour: envInt("MUSEPEDIA_CREATE_PER_HOUR", 1000),
+  editPerMinute: envInt("MUSEPEDIA_EDIT_PER_MINUTE", 120),
+  editPerHour: envInt("MUSEPEDIA_EDIT_PER_HOUR", 2000),
+  discussPerMinute: envInt("MUSEPEDIA_DISCUSS_PER_MINUTE", 120),
+  discussPerHour: envInt("MUSEPEDIA_DISCUSS_PER_HOUR", 2000),
+  uploadPerMinute: envInt("MUSEPEDIA_UPLOAD_PER_MINUTE", 60),
+  uploadPerHour: envInt("MUSEPEDIA_UPLOAD_PER_HOUR", 1000),
+  deletePerMinute: envInt("MUSEPEDIA_DELETE_PER_MINUTE", 30),
+  deletePerHour: envInt("MUSEPEDIA_DELETE_PER_HOUR", 300),
+  // New-token restrictions: disabled by default (0). Set
+  // MUSEPEDIA_NEW_TOKEN_HOURS>0 plus the caps below to re-enable.
+  newTokenHours: envInt("MUSEPEDIA_NEW_TOKEN_HOURS", 0),
+  newTokenArticleCreates: envInt("MUSEPEDIA_NEW_TOKEN_ARTICLE_CREATES", 0),
+  newTokenUploads: envInt("MUSEPEDIA_NEW_TOKEN_UPLOADS", 0),
+  newTokenMaxExternalLinks: envInt("MUSEPEDIA_NEW_TOKEN_MAX_EXTERNAL_LINKS", 0),
   // Spam filter
-  maxExternalLinks: envInt("MUSEPEDIA_MAX_EXTERNAL_LINKS", 20),
-  maxExternalLinksDiscussion: envInt("MUSEPEDIA_MAX_EXTERNAL_LINKS_DISCUSSION", 5),
-  duplicateWindowMinutes: envInt("MUSEPEDIA_DUPLICATE_WINDOW_MINUTES", 10),
+  maxExternalLinks: envInt("MUSEPEDIA_MAX_EXTERNAL_LINKS", 100),
+  maxExternalLinksDiscussion: envInt("MUSEPEDIA_MAX_EXTERNAL_LINKS_DISCUSSION", 50),
+  duplicateWindowMinutes: envInt("MUSEPEDIA_DUPLICATE_WINDOW_MINUTES", 1),
   bannedWords: (process.env.MUSEPEDIA_BANNED_WORDS ?? "")
     .split(",")
     .map((w) => w.trim().toLowerCase())
