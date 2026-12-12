@@ -800,7 +800,7 @@ export function blobPath(key: string): string {
   const normalized = key.replace(/\\/g, "/").replace(/^\/+/, "");
   const path = resolve(BLOB_DIR, normalized);
   if (path !== BLOB_DIR && !path.startsWith(BLOB_DIR + sep)) {
-    throw new Error("不正なファイルキーです");
+    throw Object.assign(new Error("不正なファイルキーです"), { status: 400 });
   }
   return path;
 }
