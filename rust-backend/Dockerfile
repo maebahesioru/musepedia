@@ -1,8 +1,17 @@
 # Musepedia Rust backend image.
-# Build context MUST be the repository root (client/dist is copied in):
+# Build context MUST be the repository root:
 #   docker build -f rust-backend/Dockerfile -t musepedia-rust .
 # Runtime env: DATABASE_URL (required), PORT=3000,
 #   MUSEPEDIA_ADMIN_TOKEN (optional), STATIC_DIR/BLOB_DIR preset below.
+FROM oven/bun:1.3.10 AS client
+WORKDIR /app
+COPY package.json ./
+COPY shim ./shim
+RUN bun install
+COPY client ./client
+COPY tsconfig.base.json ./
+RUN bun run build:client
+
 FROM rust:1-slim AS build
 WORKDIR /src
 COPY rust-backend/Cargo.toml rust-backend/Cargo.lock* ./
@@ -16,10 +25,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && useradd --system --home /app musepedia
 WORKDIR /app
 COPY --from=build /musepedia-rust-backend /app/musepedia-rust-backend
-COPY client/dist /app/client/dist
+COPY --from=client /app/client/dist /app/client/dist
 COPY rust-backend/migrations /app/migrations
 COPY rust-backend/scripts /app/scripts
-RUN chmod -R a+rX /app/client /app/migrations /app/scripts
+RUN chmod -R a+rX /app/client /app/migrations /app/scripts \
+    && mkdir -p /data/blobs && chown -R musepedia /data
 ENV PORT=3000 STATIC_DIR=/app/client/dist BLOB_DIR=/data/blobs
 USER musepedia
 EXPOSE 3000

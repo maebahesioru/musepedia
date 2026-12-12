@@ -11,3 +11,5 @@ client/dist/
 *.db-wal
 *.tsbuildinfo
 .DS_Store
+.admin-token
+rust-backend/target/
