@@ -3672,9 +3672,21 @@ async fn act_export_articles(app: &Shared, args: &Value, id: &Identity) -> R<Val
         "include_history": include_history,
     }))
 }
-fn xml_tag_text(xml: &str, tag: &str) -> Option<String> {
+fn find_tag_open(xml: &str, tag: &str, from: usize) -> Option<usize> {
     let open = format!("<{tag}");
-    let at = xml.find(&open)?;
+    let mut pos = from;
+    loop {
+        let rel = xml[pos..].find(&open)?;
+        let at = pos + rel;
+        let after = xml[at + open.len()..].chars().next();
+        if matches!(after, Some('>') | Some(' ') | Some('/') | Some('\t') | Some('\n')) {
+            return Some(at);
+        }
+        pos = at + open.len();
+    }
+}
+fn xml_tag_text(xml: &str, tag: &str) -> Option<String> {
+    let at = find_tag_open(xml, tag, 0)?;
     let gt = xml[at..].find('>')? + at;
     if xml[at..=gt].ends_with("/>") { return Some(String::new()); }
     let close = format!("</{tag}>");
@@ -3686,8 +3698,7 @@ fn xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let mut from = 0;
-    while let Some(rel) = xml[from..].find(&open) {
-        let at = from + rel;
+    while let Some(at) = find_tag_open(xml, tag, from) {
         let Some(gt_rel) = xml[at..].find('>') else { break };
         let gt = at + gt_rel;
         if xml[at..=gt].ends_with("/>") {
@@ -3700,7 +3711,7 @@ fn xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
         let mut i = gt + 1;
         let mut end = None;
         while i < xml.len() {
-            if xml[i..].starts_with(&open) {
+            if find_tag_open(xml, tag, i) == Some(i) {
                 if let Some(g) = xml[i..].find('>') {
                     if !xml[i..=i + g].ends_with("/>") { depth += 1; }
                     i += g + 1;

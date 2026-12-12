@@ -78,7 +78,8 @@ type R<T> = Result<T, Err>;
 
 // ---------------- app state ----------------
 struct App {
-    pool: Vec<Arc<Client>>,
+    pool: Mutex<Vec<Arc<Client>>>,
+    database_url: String,
     next: AtomicUsize,
     static_dir: PathBuf,
     blob_dir: PathBuf,
@@ -89,17 +90,56 @@ struct App {
 }
 type Shared = Arc<App>;
 impl App {
-    fn client(&self) -> Arc<Client> {
-        self.pool[self.next.fetch_add(1, Ordering::Relaxed) % self.pool.len()].clone()
+    fn client(&self) -> (usize, Arc<Client>) {
+        let pool = self.pool.lock().unwrap();
+        let idx = self.next.fetch_add(1, Ordering::Relaxed) % pool.len();
+        (idx, pool[idx].clone())
+    }
+    async fn reconnect(&self, idx: usize) -> Option<Arc<Client>> {
+        let (client, connection) =
+            tokio_postgres::connect(&self.database_url, NoTls).await.ok()?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                eprintln!("[musepedia] db connection closed: {e}");
+            }
+        });
+        let client = Arc::new(client);
+        let mut pool = self.pool.lock().unwrap();
+        if idx < pool.len() { pool[idx] = client.clone(); }
+        Some(client)
     }
     async fn query(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> R<Vec<Row>> {
-        Ok(self.client().query(sql, params).await?)
+        let (idx, client) = self.client();
+        match client.query(sql, params).await {
+            Ok(rows) => Ok(rows),
+            Err(e) if e.is_closed() => match self.reconnect(idx).await {
+                Some(fresh) => Ok(fresh.query(sql, params).await?),
+                None => Err(e.into()),
+            },
+            Err(e) => Err(e.into()),
+        }
     }
     async fn one(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> R<Option<Row>> {
-        Ok(self.client().query_opt(sql, params).await?)
+        let (idx, client) = self.client();
+        match client.query_opt(sql, params).await {
+            Ok(row) => Ok(row),
+            Err(e) if e.is_closed() => match self.reconnect(idx).await {
+                Some(fresh) => Ok(fresh.query_opt(sql, params).await?),
+                None => Err(e.into()),
+            },
+            Err(e) => Err(e.into()),
+        }
     }
     async fn exec(&self, sql: &str, params: &[&(dyn ToSql + Sync)]) -> R<u64> {
-        Ok(self.client().execute(sql, params).await?)
+        let (idx, client) = self.client();
+        match client.execute(sql, params).await {
+            Ok(n) => Ok(n),
+            Err(e) if e.is_closed() => match self.reconnect(idx).await {
+                Some(fresh) => Ok(fresh.execute(sql, params).await?),
+                None => Err(e.into()),
+            },
+            Err(e) => Err(e.into()),
+        }
     }
     /// Sliding-window limiter. limit=0 disables. Returns Err(429) when exceeded.
     fn rate(&self, key: &str, limit: usize, window: Duration, label: &str) -> R<()> {
@@ -2253,7 +2293,8 @@ async fn main() {
     let blob_dir = PathBuf::from(std::env::var("BLOB_DIR")
         .unwrap_or_else(|_| "../.data/blobs".to_string()));
     let app: Shared = Arc::new(App {
-        pool, next: AtomicUsize::new(0), static_dir, blob_dir,
+        pool: Mutex::new(pool), database_url: database_url.clone(),
+        next: AtomicUsize::new(0), static_dir, blob_dir,
         admin_token: std::env::var("MUSEPEDIA_ADMIN_TOKEN").ok().filter(|v| !v.is_empty()),
         limiter: Mutex::new(HashMap::new()),
         recent_content: Mutex::new(HashMap::new()),

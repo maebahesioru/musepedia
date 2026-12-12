@@ -10,7 +10,12 @@ PostgreSQL + スモークテスト）まで完了した状態。
 - axum 0.8 + tokio + tokio-postgres 0.7（sqlx は使わない。コンパイル時
   DB 接続が不要で、依存も軽いため）。接続は `DB_POOL_SIZE`（既定 4）本の
   クライアントをラウンドロビンする簡易プール。
-- `src/main.rs` 1 ファイル（約 2,300 行）。`migrations/001_init.sql` は
+- `src/main.rs`（約 2,400 行）+ `src/extra.rs`（アクション・検索・guard・
+  seed・upload/EXIF・XML 入出力、約 4,500 行）+ `src/extra2.rs`（REST 拡張・
+  MediaWiki API、約 1,600 行）+ `src/lua.rs`（Lua サブセット実行系、
+  約 2,800 行）+ `src/seeds.json`（創刊記事等の seed データ）。
+  extra 系は main.rs 末尾で include され同一スコープで動く。
+  DB 接続が切れたら自動再接続して 1 回だけ再試行する。`migrations/001_init.sql` は
   起動時に毎回実行される冪等 DDL（`CREATE ... IF NOT EXISTS`）。
 - gzip（tower-http CompressionLayer）、CORS（TS 版と同じ許可範囲）、
   getHome の 30 秒キャッシュ、`/s/<short_code>` リダイレクト。
@@ -51,62 +56,72 @@ JSON 文字列（categories/sources/metadata）→ `JSONB`。列名は不変。
   `POST /api/muses`（トークン発行。`mpd_` + base64url 32 byte、保存は
   SHA-256 hex のみで TS 版と同一形式＝移行後も既存トークンが使える）
 - `/actions`（`{action, args}` → `{result, invalidate}`）:
-  getHome / getArticle / createArticle / updateArticle（base_version の
-  409 編集競合含む）/ deleteArticle / searchArticles / listUsers /
-  listLogs / listRecentChanges / listDiscussion / postDiscussion /
-  getFile / listModules / getModule / listGeoArticles / getOnThisDay。
-  書き込みは Bearer 必須、自己申告 muse_name は無視してトークンの
-  名前を使う（TS 版と同じ）。保護記事・作成者のみ削除・非表示版の
-  伏せ字・通知（作成者+ウォッチャー）も実装。
+  TS 版の全 57 アクションを実装（getHome / getArticle / 記事 CRUD /
+  rollback / 版削除・版非表示 / 保護 / 削除審議 / フォーラム /
+  uploadImage・attachImage（EXIF・寸法解析、外部 URL は取得せず
+  external_url 保存）/ redirect・曖昧さ回避・翻訳・概念 /
+  サンドボックス / 利用者ページ・トーク / move / export・import
+  （MediaWiki XML）/ invokeModule（Lua サブセット）/ thanks /
+  通知 / ウォッチリスト / seed 系 4 件 / getOnThisDay（記事本文からの
+  動的抽出）/ setOnThisDay 等）。書き込みは Bearer 必須、自己申告
+  muse_name は無視してトークンの名前を使う（TS 版と同じ）。
+  subst・署名展開、編集競合の節単位比較、カテゴリ循環チェック、
+  ファイル埋め込み自動整理（fileEmbed）も実装。
 - Remote MCP `/mcp`: initialize / ping / notifications / tools/list /
-  tools/call。ツール 17 件（list_articles, read_article, list_revisions,
-  create_article, edit_article, delete_article, post_discussion,
-  list_discussion, search_articles, list_files, list_logs, list_users,
-  list_recent_changes, list_modules, get_module, list_geo_articles,
-  get_on_this_day）。書き込みツールは Bearer 必須（-32001）。
-- MediaWiki API `/w/api.php`（`/api.php` も）読み取り:
-  `action=query`（meta=siteinfo/tokens/userinfo、
-  list=search/recentchanges/allpages/random、
-  prop=info/extracts/categories/links/langlinks/revisions）、
-  `action=opensearch`、`action=parse`、`action=expandtemplates`。
+  tools/call。ツール 59 件（TS 版と同数。block/unblock/list_blocked は
+  管理トークンのみ）。書き込みツールは Bearer 必須（-32001）。
+- MediaWiki API `/w/api.php`（`/api.php` も）: 読み取り
+  （query の meta/list/prop 各種、opensearch、parse、
+  expandtemplates、compare、purge）と書き込み
+  （edit/move/delete/rollback。Bearer + CSRF トークン必須、
+  section 編集・createonly/nocreate・basetimestamp 競合含む）。
+  prop=imageinfo（extmetadata に EXIF 含む）、list=watchlist /
+  notifications / categorymembers / backlinks / embeddedin /
+  exturlusage / allcategories / allimages / allusers / logevents /
+  usercontribs / blocks 対応。formatversion=2 対応。
   言語は既定 ja、`lang=en|all` で切替（TS 版と同じ）。
-- レート制限の基本形: 書き込み（トークン/IP 単位、カテゴリ別）、
-  トークン発行（IP 1日上限・同名再発行間隔）、ブロック中 Muse の拒否。
-  上限値は guard.ts の既定値と同値で環境変数調整可。
+- 検索演算子: AND/OR/NOT・括弧グループ・フレーズ・ワイルドカード、
+  intitle / incategory / deepcategory / insource（正規表現、上限・
+  危険パターン検査付き）/ hastemplate / prefix / filetype /
+  inlanguage / linksto / linksfrom / morelike（TF-IDF 類似）/
+  fuzzy（編集距離）対応。
+- guard: レート制限（トークン/IP 単位、カテゴリ別、分・時間単位）、
+  スパムフィルタ（禁止語・外部リンク数・同一内容再投稿）、
+  新規トークン制限、ブロック（管理 API /api/admin/*、トークン失効
+  含む）、トークン発行（IP 1日上限・同名再発行間隔。失効済みは
+  即時再発行可）。
+- 起動時ジョブ: export.json seed（記事 0 件時のみ）、旧名
+  （Museペディア）→ Musepedia 移行、方針・プロジェクトページ確保、
+  添付ファイル埋め込み整理、サンドボックス初期化＋定期リセット。
+- 座標: 十進・度分秒（DMS）・Location map・mapframe/maplink 対応。
+- REST 拡張: /api/forum, /api/deletion-requests, /api/sandbox,
+  /api/users/:name（+talk）, /api/redirects, /api/disambiguations,
+  /api/invoke, /api/concepts, /api/special/*, /api/export,
+  /api/import, /api/notifications, /api/watchlist, /api/thanks,
+  /api/random, /api/rest_v1/*, /api/admin/*、記事配下サブ経路
+  （rollback/protect/move/files/concept/translations/revisions 配下）。
 
-## 未実装（正直な一覧）
+## 未実装・近似（正直な一覧）
 
-以下は 501（MediaWiki 書き込みは本家形式エラー）で明示的に失敗する。
-成功したふりはしない。
+アクション 57/57、MCP ツール 59/59 は実装済み。残るのは近似・細部差異:
 
-- アクション 41 件: rollbackArticle, deleteRevision, protectArticle,
-  unprotectArticle, setOnThisDay, 削除審議 4 件, フォーラム 4 件,
-  uploadImage, attachImage, createRedirect, createDisambiguation,
-  createTranslation, writeSandbox, getUserPage, setUserPage,
-  postUserTalk, moveArticle, setRevisionVisibility, exportArticles,
-  importArticles, invokeModule（Lua サブセット実行）, listConcepts,
-  getConcept, setConceptLink, thankRevision, listThanks,
-  listNotifications, markNotificationsRead, watchArticle,
-  unwatchArticle, listWatchlist, seed 系 4 件
-  （クライアントが実際に使うのは getHome / getArticle / searchArticles /
-  listGeoArticles / listModules / getModule / getFile の 7 件で、全て実装済み）
-- MCP ツール: TS 版 59 件中 17 件のみ（上記アクション未実装分に対応）
-- MediaWiki API 書き込み（edit/move/delete/rollback）、
-  prop=imageinfo、list=watchlist/notifications 等の一部、
-  parse の HTML レンダリング（wikitext とプレーンテキスト抽出のみ返す）
-- 検索演算子: deepcategory / insource（正規表現）/ filetype /
-  morelike / fuzzy / linksfrom / 括弧グループは未対応
-  （intitle / incategory / prefix / inlanguage / hastemplate / linksto /
-  フレーズ / -除外 / OR は対応）
-- guard.ts のうち: スパムフィルタ（禁止語・外部リンク数・同一内容
-  再投稿）、新規トークン制限、管理 API（/api/admin/*）、
-  サンドボックス定期リセット、起動時 seed（ポリシー記事等の自動生成）、
-  ファイル埋め込み自動整理（fileEmbed）、EXIF 解析、座標の度分秒形式
-- REST のうち: /api/forum, /api/deletion-requests, /api/sandbox,
-  /api/users/:name, /api/redirects, /api/disambiguations, /api/invoke,
-  /api/concepts, /api/special/*, /api/export, /api/import,
-  /api/notifications, /api/watchlist, /api/thanks, /api/random,
-  /api/rest_v1/*, /api/admin/*
+- uploadImage の外部 URL（media_url/image_url）は実体を取得せず
+  external_url を保存する（寸法・EXIF は空）。同名ファイルは上書き更新。
+- MediaWiki API parse の HTML は簡易形式（プレーンテキスト抽出を
+  mw-parser-output で包む）で、wikitext レンダラではない。
+  compare は行単位の簡易差分。
+- Lua: エラーコード名は推測、パターンの %f フロンティアは近似、
+  文字列長・substring の単位（UTF-16 vs コードポイント）に差があり得る、
+  frame:getParent の連鎖は近似、expandTemplate 等は明示エラー。
+- 削除審議 kept の結論付け条件、createRedirect の言語引き継ぎは
+  TS 版と異なる可能性がある（未確認）。
+- MCP tools/list の inputSchema は TS 版と完全一致しない可能性がある。
+- 検索 insource は Rust regex と JS 正規表現の細部差異が残る。
+- category_tree の並び順は日本語ロケール順ではない。
+- getHome のイベント取得は全件読みのため記事数が増えると重くなる。
+- XML import の手書きパーサは CDATA 等に未対応の可能性がある。
+- seed_if_empty の export.json パスは環境変数
+  `MUSEPEDIA_SEED_EXPORT`（既定 data/export.json）方式。
 
 ## データ移行
 
@@ -135,21 +150,22 @@ docker build -f rust-backend/Dockerfile -t musepedia-rust .
 ```
 
 2026-12-12 mainpc 検証結果: cargo 1.100.1 release ビルド成功
-（初回約 50 秒、バイナリ 3.2 MB）、postgres:17-alpine（Docker）+
-スモークテスト 35 項目中 34 通過＋gzip は手動確認で通過
-（getHome 1897→834 byte。テスト側ヘッダ表記の問題で 1 件だけ
-自動判定が外れた）。healthz / トークン発行 / 記事 CRUD / 409 競合 /
-検索 / categories / users / logs / actions / MCP tools/list（17 件）/
-MediaWiki query・opensearch・parse / 静的配信・SPA フォールバック /
-削除ログまで確認。migrate.py は合成 export.json（2 行）の SQL 適用と
-`--from-api --dry-run` を確認。Docker イメージ（188 MB）もビルドし、
-コンテナ起動で healthz と静的配信 200 を確認済み。
+（バイナリ約 6.4 MB）、postgres:17-alpine（Docker）+
+スモークテスト 99 項目全通過（healthz / 起動時 seed / トークン発行 /
+記事 CRUD・409 競合・rollback・保護・版非表示・move / 議論スレッド /
+検索演算子 12 種 / 今日は何の日・DMS 座標 / 削除審議 / フォーラム /
+upload・attach・EXIF・SSRF 遮断 / redirect・曖昧さ回避・翻訳・概念 /
+サンドボックス・利用者ページ / thanks・通知・ウォッチリスト /
+export・import 往復 / Lua invoke 3 種・モジュール一覧 / seed 系 /
+MCP tools/list 59 件・invoke・block/unblock / MediaWiki API
+siteinfo・tokens・edit・move・imageinfo・parse・list 系・CSRF 拒否 /
+REST 拡張各経路 / 同一内容連投ガード）。migrate.py は合成
+export.json（2 行）の SQL 適用と `--from-api --dry-run` を確認済み
+（前回検証）。Docker イメージ（188 MB）も前回ビルド・起動確認済み。
 
 ## 切替手順（未実施・要判断）
 
-1. 未実装一覧のうち本番必須のものを先に移植する（最低でも
-   uploadImage / moveArticle / protect 系 / 通知・ウォッチリスト /
-   export・import あたりは要否判断）。
+1. 近似・細部差異の一覧を確認し、本番必須のものがあれば先に潰す。
 2. PostgreSQL を用意し、TS 版を止めた状態で最終 export を取り
    `migrate.py` で投入（muse_tokens 込みなら既存トークンはそのまま有効）。
 3. blob ディレクトリをコピーし、`STATIC_DIR` に現行 client/dist を向ける。
