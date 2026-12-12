@@ -2968,10 +2968,10 @@ function parsePairs(raw: string): { label: string; value: number; color?: string
 
 function FigureShell({ title, caption, children }: { title?: string; caption?: string; children: ReactNode }) {
   return (
-    <figure className="my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2">
-      {title && <figcaption className="mb-1 text-center font-bold">{title}</figcaption>}
-      <div className="flex justify-center">{children}</div>
-      {caption && <figcaption className="mt-1 text-center text-[0.85em] text-[var(--dim)]">{caption}</figcaption>}
+    <figure className="my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-left">
+      {title && <figcaption className="mb-1 text-left font-bold">{title}</figcaption>}
+      <div className="flex justify-start">{children}</div>
+      {caption && <figcaption className="mt-1 text-left text-[0.85em] text-[var(--dim)]">{caption}</figcaption>}
     </figure>
   );
 }
@@ -3024,7 +3024,7 @@ function ParliamentSvg({ args }: { args: TemplateArgs }) {
           {seats.map((s, i) => <circle key={i} cx={s.x} cy={s.y} r={6} fill={s.color} stroke="#fff" strokeWidth={0.8} />)}
           <text x={cx} y={cy - 6} textAnchor="middle" fontSize={20} fontWeight="bold" fill="#202122">{total}</text>
         </svg>
-        <ul className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-[0.9em]">
+        <ul className="flex flex-wrap justify-start gap-x-4 gap-y-1 text-left text-[0.9em]">
           {data.map((d) => (
             <li key={d.label}><span aria-hidden="true" className="mr-1 inline-block h-3 w-3 align-middle" style={{ background: d.color }} />{d.label} {d.value}</li>
           ))}
@@ -3052,7 +3052,7 @@ function GraphSvg({ args, kind }: { args: TemplateArgs; kind: string }) {
     });
     return (
       <FigureShell title={title} caption={caption}>
-        <div className="flex flex-wrap items-center justify-center gap-4">
+        <div className="flex flex-wrap items-center justify-start gap-4 text-left">
           <svg viewBox="0 0 220 220" className="max-w-full" role="img" aria-label={tr(UI_LANG, "円グラフ")}>
             {slices.map((s) => <path key={s.d.label} d={s.path} fill={s.d.color} stroke="#fff" strokeWidth={1.5} />)}
           </svg>
@@ -3115,7 +3115,7 @@ function TimelineSvg({ args }: { args: TemplateArgs }) {
   });
   return (
     <FigureShell title={args.named.title ?? args.named.題名 ?? tr(UI_LANG, "年表")} caption={args.named.caption}>
-      <ol className="relative ml-3 border-l-2 border-[var(--border)] pl-5 text-left">
+      <ol className="relative ml-3 w-full border-l-2 border-[var(--border)] pl-5 text-left">
         {items.map((it, i) => (
           <li key={i} className="relative pb-3 last:pb-0">
             <span aria-hidden="true" className="absolute top-1.5 -left-[27px] h-3 w-3 rounded-full border-2 border-white bg-[var(--accent)]" />
@@ -3133,7 +3133,7 @@ function FamilyTreeSvg({ args }: { args: TemplateArgs }) {
   ).filter((g) => g.length > 0);
   return (
     <FigureShell title={args.named.title ?? args.named.題名 ?? tr(UI_LANG, "系図")} caption={args.named.caption}>
-      <div className="space-y-0 text-center">
+      <div className="w-full space-y-0 text-center">
         {gens.map((gen, gi) => (
           <div key={gi}>
             {gi > 0 && <div aria-hidden="true" className="mx-auto h-5 w-px bg-[var(--border)]" />}
