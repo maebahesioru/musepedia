@@ -718,6 +718,56 @@ export async function ensureProjectPages(): Promise<string> {
   return `project pages: ${notes.join(", ") || "already current"}`;
 }
 
+/**
+ * 添付ファイル（article_files）を本文中の [[ファイル:名前|thumb|キャプション]]
+ * 記法へ移行する（冪等）。ソース表示に画像の形跡が残るようにするため。
+ * 既に本文で参照されているファイルは触らない。クライアント側は本文参照済み
+ * ファイルの添付表示を抑止するので二重表示にならない。
+ */
+export async function embedAttachedFiles(): Promise<string> {
+  const c = getClient();
+  const now = Date.now();
+  const joins = await c.execute(
+    `SELECT af.article_id AS article_id, af.placement AS placement, af.caption AS placement_caption,
+            f.filename AS filename, f.caption AS caption
+     FROM article_files af JOIN files f ON f.id = af.file_id
+     ORDER BY af.article_id, af.sort_order, af.id`,
+  );
+  const byArticle = new Map<number, { filename: string; caption: string }[]>();
+  for (const row of joins.rows) {
+    const list = byArticle.get(Number(row.article_id)) ?? [];
+    list.push({
+      filename: String(row.filename),
+      caption: String(row.placement_caption ?? row.caption ?? ""),
+    });
+    byArticle.set(Number(row.article_id), list);
+  }
+  const notes: string[] = [];
+  for (const [articleId, files] of byArticle) {
+    const latest = await c.execute({
+      sql: "SELECT version, body, sources FROM revisions WHERE article_id = ? ORDER BY version DESC LIMIT 1",
+      args: [articleId],
+    });
+    const rev = latest.rows[0];
+    if (!rev) continue;
+    const body = String(rev.body);
+    const missing = files.filter(
+      (f) => !body.includes(`[[ファイル:${f.filename}`) && !body.includes(`[[File:${f.filename}`),
+    );
+    if (missing.length === 0) continue;
+    const embeds = missing
+      .map((f) => `[[ファイル:${f.filename}|thumb|${f.caption.replace(/[|\]\n]/g, " ").trim()}]]`)
+      .join("\n");
+    await c.execute({
+      sql: "INSERT INTO revisions (article_id, version, body, sources, author, edit_summary, created_at) VALUES (?, ?, ?, ?, 'Musepedia編集部', '添付画像を本文記法へ移行', ?)",
+      args: [articleId, Number(rev.version) + 1, `${body.replace(/\s+$/, "")}\n\n${embeds}\n`, String(rev.sources ?? "[]"), now],
+    });
+    await c.execute({ sql: "UPDATE articles SET updated_at = ? WHERE id = ?", args: [now, articleId] });
+    notes.push(`${articleId}:${missing.length}`);
+  }
+  return `embed attached files: ${notes.join(", ") || "already embedded"}`;
+}
+
 /* ---------- blob storage on the filesystem ---------- */
 
 const MIME_BY_EXT: Record<string, string> = {

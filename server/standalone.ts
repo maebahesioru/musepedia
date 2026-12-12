@@ -34,7 +34,7 @@ import {
   seedIfEmpty,
   seedOnThisDay,
   verifyToken,
-  type TokenIdentity, resetSandbox, nextSandboxReset, sandboxResetIntervalHours, ensurePolicyGuide, ensureProjectPages } from "./runtime";
+  type TokenIdentity, resetSandbox, nextSandboxReset, sandboxResetIntervalHours, ensurePolicyGuide, ensureProjectPages, embedAttachedFiles } from "./runtime";
 
 const PORT = Number(process.env.PORT ?? 3000);
 
@@ -1007,6 +1007,7 @@ console.log(`[musepedia] policy namespace: ${await migratePolicyNamespace()}`);
 await seedOnThisDay(); // 静的seed停止（動的生成）
 console.log(`[musepedia] ${await ensurePolicyGuide()}`);
 console.log(`[musepedia] ${await ensureProjectPages()}`);
+console.log(`[musepedia] ${await embedAttachedFiles()}`);
 console.log(`[musepedia] ${await resetSandbox(false)} (next reset ${nextSandboxReset().toISOString()})`);
 {
   const scheduleSandboxReset = () => {

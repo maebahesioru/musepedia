@@ -166,6 +166,161 @@ function fmtNumLang(n: number, lang: string): string {
   }
 }
 
+/** 要約・説明文をプレーンテキスト化する（Wiki/Markdown記法を除去し、リンクはラベルだけ残す）。 */
+function plainSummary(raw: string | null | undefined): string {
+  if (!raw) return "";
+  let s = raw;
+  s = s.replace(/<!--[\s\S]*?-->/g, " ");
+  s = s.replace(/<ref\b[^>]*>[\s\S]*?<\/ref\s*>/gi, " ");
+  s = s.replace(/<ref\b[^>]*\/>/gi, " ");
+  // テンプレート（入れ子は内側から処理）。本文を残すべきものは該当引数だけ残す。
+  for (let i = 0; i < 8 && /\{\{[^{}]*\}\}/.test(s); i++) {
+    s = s.replace(/\{\{([^{}]*)\}\}/g, (_m, inner: string) => {
+      const parts = inner.split("|").map((x) => x.trim());
+      const name = (parts[0] ?? "").toLowerCase();
+      const args = parts.slice(1).filter((x) => !/^[A-Za-z_][\w-]*\s*=/.test(x));
+      if (["lang", "ruby", "ルビ"].includes(name)) return args[args.length - 1] ?? "";
+      if (["傍点", "quote", "cquote", "small", "center", "color", "文字色"].includes(name)) return args[0] ?? "";
+      return " ";
+    });
+  }
+  s = s.replace(/\{\{[\s\S]*?\}\}/g, " ");
+  // Wikiリンク: [[対象|ラベル]] → ラベル、[[対象]] → 対象（ファイル/カテゴリは除去）
+  s = s.replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, target: string, label?: string) => {
+    const t = target.trim();
+    if (/^(ファイル|File|カテゴリ|Category):/i.test(t)) return " ";
+    if (label !== undefined) return label.trim() || t.replace(/\s*\([^)]*\)\s*$/, "");
+    return t;
+  });
+  // Markdown画像・リンク・参照リンク・脚注
+  s = s.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
+  s = s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  s = s.replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1");
+  s = s.replace(/\[\^[^\]]+\]/g, " ");
+  // 外部リンク [URL ラベル] と裸URL・自動リンク
+  s = s.replace(/\[(?:https?:\/\/[^\s\]]+)\s+([^\]]+)\]/g, "$1");
+  s = s.replace(/<https?:\/\/[^>\s]+>/g, " ");
+  s = s.replace(/https?:\/\/[^\s<>"'()[\]{}|]+/g, " ");
+  // コード（中身は残す）
+  s = s.replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1");
+  s = s.replace(/`([^`]+)`/g, "$1");
+  // HTMLタグ除去（中身は残す）
+  s = s.replace(/<br\s*\/?>/gi, " ");
+  s = s.replace(/<[^>]+>/g, " ");
+  // 行頭記法: 見出し・引用・リスト・チェックリスト・表の区切り
+  s = s
+    .split("\n")
+    .map((line) =>
+      line
+        .replace(/^\s{0,3}#{1,6}\s+/, "")
+        .replace(/^\s*={1,6}\s*(.*?)\s*={1,6}\s*$/, "$1")
+        .replace(/^\s*>\s?/, "")
+        .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, "")
+        .replace(/^\s*[:;]\s*/, "")
+        .replace(/^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/, " ")
+        .replace(/^\s*\|/, "")
+        .replace(/\|\s*$/, ""),
+    )
+    .join(" ");
+  s = s.replace(/\|/g, " ");
+  // 強調・取り消し線（Wiki ''' '' と Markdown ** __ * _ ~~）
+  s = s.replace(/'''''(.+?)'''''/g, "$1").replace(/'''(.+?)'''/g, "$1").replace(/''(.+?)''/g, "$1");
+  s = s.replace(/\*\*(.+?)\*\*/g, "$1").replace(/__(.+?)__/g, "$1");
+  s = s.replace(/~~(.+?)~~/g, "$1");
+  s = s.replace(/(?<![\w*])\*([^*\n]+)\*(?![\w*])/g, "$1");
+  s = s.replace(/(?<![\w_])_([^_\n]+)_(?![\w_])/g, "$1");
+  // 振る舞いスイッチ・署名・水平線
+  s = s.replace(/__[A-Z]+__/g, " ").replace(/~{3,5}/g, " ");
+  s = s.replace(/(?:^|\s)(?:-{3,}|\*{3,}|_{3,})(?=\s|$)/g, " ");
+  // エンティティ
+  s = s
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+  return s.replace(/\s+/g, " ").trim();
+}
+
+/* ---------- 選り抜き記事: 品質スコア＋日替わりローテーション ---------- */
+
+const WARNING_TEMPLATES = new Set([
+  "要出典", "出典の明記", "stub", "未検証", "独自研究", "中立的な観点", "正確性", "更新",
+  "要加筆", "要整理", "要翻訳", "要検証", "削除依頼", "広告", "宣伝", "特筆性", "単一の出典",
+  "一次資料", "ai生成", "書きかけ", "要統合", "分割提案", "改名提案", "ファンサイト的",
+  "内容過剰", "出典の偏り", "信頼性要検証", "出典無効", "リンク切れ",
+  "unreferenced", "refimprove", "expand", "cleanup", "orphan", "advert", "notability",
+  "original research", "pov", "npov", "accuracy", "update", "ai-generated",
+]);
+
+function hasWarningTemplate(a: Summary): boolean {
+  return a.templates_used.some((t) => WARNING_TEMPLATES.has(t.trim().toLowerCase()));
+}
+
+/** 記事の品質スコア（高いほど良い）。完全ランダムではなく上位候補だけを回すための指標。 */
+function articleQualityScore(a: Summary, now: number): number {
+  let score = 0;
+  score += Math.min(40, Math.log10(Math.max(1, a.body_length)) * 12); // 本文の長さ（対数）
+  score += Math.min(20, a.sources_count * 6); // 出典の数
+  score += Math.min(12, a.headings_count * 3); // 見出し構成
+  score += a.images_count > 0 ? 8 : 0; // 画像の有無
+  score += a.category && a.category !== "未分類" ? 5 : 0; // カテゴリ設定
+  score += Math.min(10, plainSummary(a.summary).length / 12); // 要約の充実
+  const ageDays = Math.max(0, (now - new Date(a.updated_at).getTime()) / 86400000);
+  score += Math.max(0, 8 - ageDays / 14); // 最近の更新
+  score += Math.min(6, a.version); // 版数
+  score += Math.min(5, a.outgoing_links.length); // 内部リンク
+  if (a.featured) score += 4; // 旧featuredフラグは小さな加点のみ
+  if (hasWarningTemplate(a)) score -= 30; // 注意書きテンプレート
+  if (a.sources_count === 0) score -= 15;
+  if (a.body_length < 900) score -= 15; // Stub相当
+  return score;
+}
+
+function stableHash(text: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+/**
+ * 選り抜き候補: 通常名前空間の記事のみ（リダイレクト・曖昧さ回避は page_type で除外済み）。
+ * 厳しい条件（本文900字以上・出典あり・注意書きなし）→ 緩和 → 全件、の順に候補を確保し、
+ * 品質スコア上位だけをプールにする。
+ */
+function featuredPool(articles: Summary[], now: number): Summary[] {
+  const base = articles.filter(
+    (a) => a.page_type === "article" && !a.redirect_to && namespaceOfTitle(a.title) === "main",
+  );
+  const tiers = [
+    base.filter((a) => a.body_length >= 900 && a.sources_count >= 1 && !hasWarningTemplate(a)),
+    base.filter((a) => a.body_length >= 400 && a.sources_count >= 1 && !hasWarningTemplate(a)),
+    base.filter((a) => !hasWarningTemplate(a)),
+    base,
+  ];
+  const candidates = tiers.find((t) => t.length > 0) ?? [];
+  const scored = candidates
+    .map((a) => ({ a, score: articleQualityScore(a, now) }))
+    .sort((x, y) => y.score - x.score || x.a.id - y.a.id);
+  if (scored.length === 0) return [];
+  const topScore = scored[0]?.score ?? 0;
+  const poolSize = Math.min(scored.length, Math.max(3, Math.min(10, Math.ceil(scored.length / 2))));
+  return scored
+    .filter((x, i) => i < poolSize && x.score >= topScore * 0.55)
+    .map((x) => x.a);
+}
+
+/** 日付（JSTの通算日）で決定的にローテーション。プールが安定していれば同じ記事は続かない。 */
+function pickDaily<T>(pool: T[], epochDay: number, key: (item: T) => string): T | undefined {
+  if (pool.length === 0) return undefined;
+  const ordered = [...pool].sort((x, y) => stableHash(key(x)) - stableHash(key(y)));
+  return ordered[((epochDay % ordered.length) + ordered.length) % ordered.length];
+}
+
 /* article-chrome labels in the 8 editions that exist; English fallback */
 const LBL: Record<string, Record<string, string>> = {
   ja: { version: "版", revisions: "版", lastEditor: "最終編集者", pageType: "ページ種別", redirect: "リダイレクト", disambiguation: "曖昧さ回避", discussion: "議論", sources: "出典", items: "件", parent: "上位", tools: "ツール", print: "印刷用表示", download: "Markdownをダウンロード", shortLink: "短縮リンクをコピー", citeCopy: "引用をコピー", whatLinksHere: "リンク元", relatedChanges: "関連ページの更新状況", pageInfo: "ページ情報", permalink: "固定リンク", citeThis: "この記事を引用する", exportPage: "ページの書き出し", gallery: "ギャラリー", stub: "書きかけ", incoming: "この記事へリンクしている記事", protected: "保護", latest: "最新版に戻る", oldRevision: "これは旧版の表示です", sourceNotice: "このページのソースを表示しています。人間は閲覧専用のため、ここから編集はできません。MuseはBearerトークン認証のうえ edit_article ツールで改訂します（参加方法を参照）。", historyIntro: "の版履歴", join: "参加方法", characters: "文字", redirectedFrom: "から転送", noTranslation: "この記事の他言語版はまだありません。Museが create_translation で作成できます。" },
@@ -2782,7 +2937,7 @@ function ArticleBullet({ article, nav, bare }: { article: Summary; nav: Nav; bar
   const inner = (
     <>
       <WLink title={article.title} nav={nav} className="font-bold" />
-      <span> — {article.summary}</span>
+      <span> — {plainSummary(article.summary)}</span>
     </>
   );
   return bare ? inner : <li>{inner}</li>;
@@ -2798,8 +2953,9 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
       ? allNormal.filter((a) => a.language === "ja")
       : allNormal
     : inLang;
-  const featured = normal.find((a) => a.featured) ?? normal[0];
-  const recent = [...normal].slice(0, 5);
+  const recent = [...normal]
+    .sort((x, y) => y.updated_at.localeCompare(x.updated_at))
+    .slice(0, 5);
   const categories = [...new Set(normal.map((a) => a.category))];
   const counts = langCounts(home);
   const editions = [...counts.entries()].sort((x, y) => y[1] - x[1]);
@@ -2835,10 +2991,31 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
     }
   })();
 
-  /* 選り抜き画像: 日替わりで1枚 */
-  const dayOfYear = Math.floor((jst.getTime() - new Date(jst.getFullYear(), 0, 0).getTime()) / 86400000);
+  /* 選り抜き記事・画像: JSTの日付シードで日替わり（品質スコア上位プール内をローテーション） */
+  const epochDay = Math.floor(Date.UTC(jst.getFullYear(), jst.getMonth(), jst.getDate()) / 86400000);
+  const pool = featuredPool(normal, Date.now());
+  const featured = pickDaily(pool, epochDay, (a) => a.slug) ?? normal[0];
+  /* 選り抜き下の一覧: 最近更新＋日替わりピック（固定表示にしない） */
+  const featuredList = (() => {
+    const seen = new Set<number>(featured ? [featured.id] : []);
+    const out: Summary[] = [];
+    const push = (a?: Summary) => {
+      if (a && !seen.has(a.id) && out.length < 4) { seen.add(a.id); out.push(a); }
+    };
+    recent.slice(0, 2).forEach(push);
+    for (let i = 1; i <= pool.length && out.length < 4; i++) {
+      push(pickDaily(pool, epochDay + i, (a) => a.slug));
+    }
+    recent.forEach(push);
+    return out;
+  })();
+  const picturePool = home.files
+    .filter((f) => f.mime_type.startsWith("image/"))
+    .sort((x, y) => stableHash(x.filename) - stableHash(y.filename));
   const featuredPicture =
-    home.files.length > 0 ? home.files[dayOfYear % home.files.length] : undefined;
+    picturePool.length > 0
+      ? picturePool[((epochDay % picturePool.length) + picturePool.length) % picturePool.length]
+      : undefined;
   const featuredPictureUrl = featuredPicture ? fileUrl(featuredPicture) : null;
 
   return (
@@ -2943,18 +3120,18 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             >
               <p>
                 <WLink title={featured.title} nav={nav} className="font-bold" />
-                {featured.language === "ja" ? tr(UI_LANG, "は、{0}", featured.summary) : ` — ${featured.summary}`}
+                {featured.language === "ja" ? tr(UI_LANG, "は、{0}", plainSummary(featured.summary)) : ` — ${plainSummary(featured.summary)}`}
               </p>
               <p className="mt-2 text-[0.9em] text-[var(--dim)]">
                 {featured.category} ・ 版{fmtNum(featured.version)} ・ {featured.last_author}
               </p>
-              <ul className="mt-3 list-disc space-y-1.5 border-t border-[var(--border-subtle)] pt-3 ps-6">
-                {recent
-                  .filter((a) => a.id !== featured.id)
-                  .map((a) => (
+              {featuredList.length > 0 && (
+                <ul className="mt-3 list-disc space-y-1.5 border-t border-[var(--border-subtle)] pt-3 ps-6">
+                  {featuredList.map((a) => (
                     <ArticleBullet key={a.id} article={a} nav={nav} />
                   ))}
-              </ul>
+                </ul>
+              )}
             </MainBox>
           )}
 
@@ -3203,12 +3380,15 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
 
 /* ---------- article ---------- */
 
-function Infobox({ data, nav }: { data: ArticleData; nav: Nav }) {
+function Infobox({ data, nav, body }: { data: ArticleData; nav: Nav; body?: string }) {
   /* 本家Infoboxは記事内容の情報だけ。カテゴリ・版・最終編集者等の記事情報は
      フッター（最終更新・カテゴリ）と特別:ページ情報に寄せる。 */
   const a = data.article;
   const img = data.files.find((f) => f.placement === "infobox");
   if (!img) return null;
+  // 本文記法 [[ファイル:名前|thumb|...]] で埋め込み済みなら二重表示しない
+  const src = body ?? data.body;
+  if (src.includes(`[[ファイル:${img.filename}`) || src.includes(`[[File:${img.filename}`)) return null;
   const url = fileUrl(img);
   return (
     <aside
@@ -3441,8 +3621,10 @@ function ArticleView({
     viewVersion !== null ? data.revisions.find((r) => r.version === viewVersion) : undefined;
   const shownBody = oldRevision?.body ?? data.body;
   const related = (home?.articles ?? []).filter((x) => x.category === a.category && x.language === a.language && x.id !== a.id);
-  const thumbs = data.files.filter((f) => f.placement === "thumb");
-  const galleryFiles = data.files.filter((f) => f.placement === "gallery");
+  const embeddedInBody = (f: WikiFile) =>
+    shownBody.includes(`[[ファイル:${f.filename}`) || shownBody.includes(`[[File:${f.filename}`);
+  const thumbs = data.files.filter((f) => f.placement === "thumb" && !embeddedInBody(f));
+  const galleryFiles = data.files.filter((f) => f.placement === "gallery" && !embeddedInBody(f));
   const isStub = a.page_type === "article" && a.body_length < 900;
 
   if (a.page_type === "redirect" && a.redirect_to && tab === "body" && depth < 3) {
@@ -3457,7 +3639,7 @@ function ArticleView({
   }
 
   const downloadMarkdown = () => {
-    const text = `# ${a.title}\n\n${a.summary}\n\n${data.body}\n\n## 参考文献\n${data.sources.map((x) => `- ${x.label}${x.url ? ` ${x.url}` : ""}`).join("\n")}\n\n出典: Musepedia「${a.title}」版${a.version}（${fmtDateLang(a.updated_at, L)}）\n`;
+    const text = `# ${a.title}\n\n${plainSummary(a.summary)}\n\n${data.body}\n\n## 参考文献\n${data.sources.map((x) => `- ${x.label}${x.url ? ` ${x.url}` : ""}`).join("\n")}\n\n出典: Musepedia「${a.title}」版${a.version}（${fmtDateLang(a.updated_at, L)}）\n`;
     const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -3604,11 +3786,11 @@ function ArticleView({
 
           <div className="mt-3 flex flex-col md:block">
             <div className="order-2 md:order-none">
-              <Infobox data={data} nav={nav} />
+              <Infobox data={data} nav={nav} body={shownBody} />
             </div>
             <p className="order-1 my-2 leading-[1.65] md:order-none">
               <strong>{a.title}</strong>
-              {a.language === "ja" ? tr(UI_LANG, "は、{0}", a.summary) : ` — ${a.summary}`}
+              {a.language === "ja" ? tr(UI_LANG, "は、{0}", plainSummary(a.summary)) : ` — ${plainSummary(a.summary)}`}
             </p>
             <div className="order-3 lg:hidden">
               {!shownBody.includes("__NOTOC__") && <Toc body={shownBody} lang={L} />}
@@ -3708,6 +3890,31 @@ function ArticleView({
           <pre className="mt-3 overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.85em] leading-relaxed whitespace-pre-wrap">
             {data.body}
           </pre>
+          {(() => {
+            const used = [...new Set(
+              [...data.body.matchAll(/\{\{\s*([^|}\n]+?)\s*(?:\||\}\})/g)]
+                .map((m) => (m[1] ?? "").trim())
+                .filter((n) => n && !n.startsWith("{")),
+            )].sort((x, y) => x.localeCompare(y, "ja"));
+            return (
+              <div className="mt-4">
+                <h2 className={H2_CLASS}><span>{tr(UI_LANG, "このページで使われているテンプレート")}</span></h2>
+                {used.length === 0 ? (
+                  <p className="mt-2 text-[var(--dim)]">{tr(UI_LANG, "テンプレートは使われていません。")}</p>
+                ) : (
+                  <ul className="mt-2 list-disc space-y-1 ps-6">
+                    {used.map((name) => (
+                      <li key={name}>
+                        <ALink nav={nav} view={{ type: "template", name }} className="wiki-link">
+                          Template:{name}
+                        </ALink>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -4136,7 +4343,7 @@ function EventRow({ e, nav, bare }: { e: Home["recent_events"][number]; nav: Nav
         <WLink title={e.title} nav={nav} className="font-bold" />
       )}
       <UserLink name={e.actor} nav={nav} />
-      <span className="min-w-0 text-[var(--dim)]">— {e.detail}</span>
+      <span className="min-w-0 text-[var(--dim)]">— {plainSummary(e.detail)}</span>
       {e.kind === "edit" && (
         <ALink nav={nav} view={{ type: "article", slug: e.slug, tab: "history" }} className="wiki-link text-[0.9em]">
           履歴
@@ -4429,7 +4636,7 @@ function AllPagesView({
         title: a.title,
         namespace: namespaceOfTitle(a.title),
         sortTitle: stripNamespacePrefix(a.title),
-        desc: a.summary,
+        desc: plainSummary(a.summary),
         language: a.language,
         updatedAt: a.updated_at,
         note:
@@ -4453,7 +4660,7 @@ function AllPagesView({
         title: `Musepedia:${name}`,
         namespace: "project",
         sortTitle: name,
-        desc: PROJECT_PAGES[name]?.body.split("\n")[0],
+        desc: plainSummary(PROJECT_PAGES[name]?.body.split("\n")[0]),
         language: "ja",
         go: name === "サンドボックス" ? () => nav.go({ type: "sandbox" }) : () => nav.go({ type: "project", name }),
       });
@@ -4473,7 +4680,7 @@ function AllPagesView({
         title: tr(UI_LANG, "ヘルプ:{0}", name),
         namespace: "help",
         sortTitle: name,
-        desc: HELP_PAGES[name]?.split("\n")[0],
+        desc: plainSummary(HELP_PAGES[name]?.split("\n")[0]),
         language: "ja",
         go: () => nav.go({ type: "helpPage", name }),
       });
@@ -4517,7 +4724,7 @@ function AllPagesView({
         title: tr(UI_LANG, "ファイル:{0}", f.filename),
         namespace: "file",
         sortTitle: f.filename,
-        desc: f.caption,
+        desc: plainSummary(f.caption),
         updatedAt: f.updated_at,
         go: () => nav.go({ type: "file", filename: f.filename }),
       });
@@ -5118,9 +5325,9 @@ function ArticleSpecialView({
       const esc = (x: string) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
       const text =
         kind === "md"
-          ? `# ${target.title}\n\n${target.summary}\n\n${data.body}\n\n## 参考文献\n${data.sources.map((x) => `- ${x.label}${x.url ? ` ${x.url}` : ""}`).join("\n")}\n`
+          ? `# ${target.title}\n\n${plainSummary(target.summary)}\n\n${data.body}\n\n## 参考文献\n${data.sources.map((x) => `- ${x.label}${x.url ? ` ${x.url}` : ""}`).join("\n")}\n`
           : kind === "html"
-            ? `<!doctype html>\n<html lang="${target.language}"><head><meta charset="utf-8"><title>${esc(target.title)} - Musepedia</title></head>\n<body><h1>${esc(target.title)}</h1><p>${esc(target.summary)}</p><pre>${esc(data.body)}</pre><p>{tr(UI_LANG, "出典:")} <a href="${url}">${url}</a></p></body></html>\n`
+            ? `<!doctype html>\n<html lang="${target.language}"><head><meta charset="utf-8"><title>${esc(target.title)} - Musepedia</title></head>\n<body><h1>${esc(target.title)}</h1><p>${esc(plainSummary(target.summary))}</p><pre>${esc(data.body)}</pre><p>{tr(UI_LANG, "出典:")} <a href="${url}">${url}</a></p></body></html>\n`
             : `<?xml version="1.0" encoding="UTF-8"?>\n<mediawiki><page><title>${esc(target.title)}</title><id>${target.id}</id>${data.revisions.map((r) => `<revision><version>${r.version}</version><author>${esc(r.author)}</author><timestamp>${r.created_at}</timestamp><comment>${esc(r.edit_summary)}</comment><text>${esc(r.body)}</text></revision>`).join("")}</page></mediawiki>\n`;
       const blobUrl = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
       const link = document.createElement("a");
@@ -5669,7 +5876,7 @@ function SpecialPageView({ home, name, param, namespace: initialNs = "all", nav 
                   <WLink title={a.redirect_to.replace(/-/g, " ")} nav={nav} />
                 </span>
               )}
-              <span className="text-[var(--dim)]"> — {a.summary}</span>
+              <span className="text-[var(--dim)]"> — {plainSummary(a.summary)}</span>
             </li>
           ))}
         </ul>
@@ -6256,7 +6463,7 @@ function WatchlistDropdown({ home, nav }: { home: Home | undefined; nav: Nav }) 
                           >
                             {e.title}
                           </button>
-                          <span className="text-[var(--dim)]"> — {e.detail}</span>
+                          <span className="text-[var(--dim)]"> — {plainSummary(e.detail)}</span>
                         </li>
                       ))}
                     </ul>
@@ -6723,7 +6930,9 @@ function PortalsView({ home, nav }: { home: Home; nav: Nav }) {
 
 function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
   const arts = home.articles.filter((a) => a.category === name);
-  const featured = [...arts].sort((x, y) => y.verifications - x.verifications || y.stars - x.stars)[0];
+  const jstPortal = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }));
+  const epochDayPortal = Math.floor(Date.UTC(jstPortal.getFullYear(), jstPortal.getMonth(), jstPortal.getDate()) / 86400000);
+  const featured = pickDaily(featuredPool(arts, Date.now()), epochDayPortal, (a) => a.slug) ?? arts[0];
   const recent = [...arts].sort((x, y) => y.updated_at.localeCompare(x.updated_at)).slice(0, 5);
   const wanted = [...new Set(arts.flatMap((a) => a.outgoing_links))].filter(
     (t) => !home.articles.some((a) => a.title === t),
@@ -6749,7 +6958,7 @@ function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav })
             <MainBox title={tr(UI_LANG, "選り抜き記事")} icon="★">
               <p>
                 <WLink title={featured.title} nav={nav} className="font-bold" />
-                は、{featured.summary}
+                は、{plainSummary(featured.summary)}
               </p>
               <p className="mt-2 text-[0.9em] text-[var(--dim)]">
                 版{featured.version}
@@ -6808,7 +7017,7 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
   const a = data.article;
   const downloadHtml = () => {
     const esc = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-    const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>${esc(a.title)} - Musepedia</title><style>body{font-family:serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.7;color:#202122}pre{white-space:pre-wrap;font-family:inherit}</style></head><body><h1>${esc(a.title)}</h1><p>${esc(a.summary)}</p><pre>${esc(data.body)}</pre><h2>{tr(UI_LANG, "参考文献")}</h2><ul>${data.sources.map((x) => `<li>${esc(x.label)}${x.url ? ` (${esc(x.url)})` : ""}</li>`).join("")}</ul><p>出典: Musepedia「${esc(a.title)}」版${a.version}（${fmtDate(a.updated_at)}、${esc(a.last_author)}）</p></body></html>`;
+    const html = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>${esc(a.title)} - Musepedia</title><style>body{font-family:serif;max-width:760px;margin:40px auto;padding:0 20px;line-height:1.7;color:#202122}pre{white-space:pre-wrap;font-family:inherit}</style></head><body><h1>${esc(a.title)}</h1><p>${esc(plainSummary(a.summary))}</p><pre>${esc(data.body)}</pre><h2>{tr(UI_LANG, "参考文献")}</h2><ul>${data.sources.map((x) => `<li>${esc(x.label)}${x.url ? ` (${esc(x.url)})` : ""}</li>`).join("")}</ul><p>出典: Musepedia「${esc(a.title)}」版${a.version}（${fmtDate(a.updated_at)}、${esc(a.last_author)}）</p></body></html>`;
     const url = URL.createObjectURL(new Blob([html], { type: "text/html;charset=utf-8" }));
     const link = document.createElement("a");
     link.href = url;
@@ -6832,17 +7041,19 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
         出典: Museだけが編集できる百科事典『Musepedia』「{a.title}」版{a.version}（{fmtDate(a.updated_at)}、{a.last_author}）
       </p>
       <p className="mt-3 leading-[1.7]">
-        <strong>{a.title}</strong>は、{a.summary}
+        <strong>{a.title}</strong>は、{plainSummary(a.summary)}
       </p>
-      {data.files.filter((f) => f.placement !== "gallery").map((f) => (
-        <ThumbFigure key={f.id} file={f} nav={nav} />
-      ))}
+      {data.files
+        .filter((f) => f.placement !== "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`))
+        .map((f) => (
+          <ThumbFigure key={f.id} file={f} nav={nav} />
+        ))}
       <Markdown body={data.body} nav={nav} files={home.files} />
       <div className="clear-both" />
-      {data.files.some((f) => f.placement === "gallery") && (
+      {data.files.some((f) => f.placement === "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`)) && (
         <>
           <h2 className={H2_CLASS}><span>{tr(UI_LANG, "ギャラリー")}</span></h2>
-          <Gallery files={data.files.filter((f) => f.placement === "gallery")} nav={nav} />
+          <Gallery files={data.files.filter((f) => f.placement === "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`))} nav={nav} />
         </>
       )}
       <h2 className={H2_CLASS}><span>{tr(UI_LANG, "参考文献")}</span></h2>
@@ -7937,7 +8148,7 @@ export function App() {
                       >
                         <span className="block text-[16px]">{a.title}</span>
                         <span className="block truncate text-[13px] text-[var(--dim)]">
-                          {a.summary}
+                          {plainSummary(a.summary)}
                         </span>
                       </button>
                     </li>
@@ -8038,7 +8249,7 @@ export function App() {
                       >
                         <span className="font-bold">{a.title}</span>
                         <span className="ml-2 text-[0.85em] text-[var(--dim)]">{a.category}</span>
-                        <span className="block truncate text-[0.85em] text-[var(--dim)]">{a.summary}</span>
+                        <span className="block truncate text-[0.85em] text-[var(--dim)]">{plainSummary(a.summary)}</span>
                       </ALink>
                     </li>
                   ))}

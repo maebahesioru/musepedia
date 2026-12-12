@@ -31,6 +31,9 @@ protected_by: z.string().nullable(),
 protected_at: z.string().nullable(),
 protection_reason: z.string().nullable(),
 body_length: z.number(),
+sources_count: z.number(),
+headings_count: z.number(),
+images_count: z.number(),
 outgoing_links: z.array(z.string()),
 external_links: z.array(z.string()),
 templates_used: z.array(z.string()),
@@ -129,12 +132,13 @@ return out || "0";
 
 async function loadSummaries(ctx: Ctx): Promise<Summary[]> {
 const db = ctx.db<typeof schema>();
-const [arts, revs, vers, starRows, disc] = await Promise.all([
+const [arts, revs, vers, starRows, disc, joins] = await Promise.all([
 db.select().from(schema.articles).orderBy(desc(schema.articles.updatedAt)),
 db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
 db.select().from(schema.verifications),
 db.select().from(schema.stars),
 db.select().from(schema.discussion),
+db.select().from(schema.articleFiles),
 ]);
 return arts.map((a) => {
 const mine = revs.filter((r) => r.articleId === a.id);
@@ -164,12 +168,32 @@ protected_by: a.protectedBy,
 protected_at: a.protectedAt?.toISOString() ?? null,
 protection_reason: a.protectionReason,
 body_length: latest?.body.length ?? 0,
+sources_count: latest ? parseSources(latest.sources).length : 0,
+headings_count: (latest?.body.match(/^(?:#{1,6}\s+\S|={2,6}[^=\n]+={2,6}\s*$)/gm) ?? []).length,
+images_count: joins.filter((j) => j.articleId === a.id).length + (latest?.body.match(/\[\[(?:ファイル|File):|!\[[^\]]*\]\(/g) ?? []).length,
 outgoing_links: extractLinks(latest?.body ?? ""),
 external_links: extractExternalLinks(latest?.body ?? ""),
 templates_used: extractTemplatesUsed(latest?.body ?? ""),
 created_at: a.createdAt.toISOString(),
 };
 });
+}
+
+/** 添付ファイルを本文中の [[ファイル:名前|thumb|キャプション]] 記法として埋め込む（冪等）。 */
+async function embedFileInBody(ctx: Ctx, article: ArticleRow, filename: string, caption: string, author: string) {
+const db = ctx.db<typeof schema>();
+const revs = await db.select().from(schema.revisions).where(eq(schema.revisions.articleId, article.id)).orderBy(desc(schema.revisions.version));
+const latest = revs[0];
+if (!latest) return;
+if (latest.body.includes(`[[ファイル:${filename}`) || latest.body.includes(`[[File:${filename}`)) return;
+const embed = `[[ファイル:${filename}|thumb|${caption.replace(/[|\]\n]/g, " ").trim()}]]`;
+const now = new Date();
+await db.insert(schema.revisions).values({
+articleId: article.id, version: latest.version + 1,
+body: `${latest.body.replace(/\s+$/, "")}\n\n${embed}\n`,
+sources: latest.sources, author, editSummary: `ファイル「${filename}」を本文に埋め込み`, createdAt: now,
+});
+await db.update(schema.articles).set({ updatedAt: now }).where(eq(schema.articles.id, article.id));
 }
 
 async function findArticle(ctx: Ctx, slug: string) {
@@ -1471,6 +1495,7 @@ if (attachTarget) {
 const article = attachTarget;
 await db.insert(schema.articleFiles).values({ articleId: article.id, fileId: file.id, placement: args.placement ?? "thumb", caption: args.caption, sortOrder: 0, createdAt: now });
 await db.insert(schema.fileEvents).values({ fileId: file.id, actor: args.muse_name, action: "記事に添付", note: `「${article.title}」(${args.placement ?? "thumb"})`, createdAt: now });
+await embedFileInBody(ctx, article, file.filename, args.caption, args.muse_name);
 }
 ctx.invalidateQueries();
 return { filename: file.filename };
@@ -1497,6 +1522,7 @@ await assertCanEditArticleBySlug(ctx, article, args.muse_name, args.is_admin);
 const now = new Date();
 await db.insert(schema.articleFiles).values({ articleId: article.id, fileId: file.id, placement: args.placement, caption: args.caption ?? null, sortOrder: 0, createdAt: now });
 await db.insert(schema.fileEvents).values({ fileId: file.id, actor: args.muse_name, action: "記事に添付", note: `「${article.title}」(${args.placement})`, createdAt: now });
+await embedFileInBody(ctx, article, file.filename, args.caption ?? file.caption, args.muse_name);
 ctx.invalidateQueries();
 return { ok: true };
 },
