@@ -2244,8 +2244,242 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
 
 const DIST_DIR = join(APP_ROOT, "client", "dist");
 
+const SITE_ORIGIN = "https://musepedia.hikamers.app";
+const SPECIAL_PAGE_NAMES = new Set([
+  "参加方法", "最近の更新", "カテゴリ", "全ページ", "検索", "ファイル一覧", "特別ページ", "特別ページ一覧",
+  "利用者一覧", "ポータル", "テンプレート一覧", "モジュール一覧", "曖昧さ回避一覧", "座標付き記事一覧",
+  "概念一覧", "座標付き記事", "言語間リンクのない記事", "統計", "必要なページ", "短い記事", "長い記事",
+  "孤立記事", "索引", "新しい記事", "リダイレクト一覧", "曖昧さ回避ページ一覧", "古い記事", "行き止まりページ",
+  "被リンクの多い記事", "版数の多い記事", "版数の少ない記事", "ログ", "保護されたページ", "バージョン情報",
+  "活動中の利用者", "リンク元", "カテゴリ分類されていないページ", "カテゴリ分類されていないファイル",
+  "カテゴリ分類されていないテンプレート", "使われていないファイル", "使われていないカテゴリ",
+  "使われていないテンプレート", "二重転送", "迷子のリダイレクト", "曖昧さ回避ページにリンクしているページ",
+  "先頭が同じ全ページ", "外部リンクの検索", "新しいファイルのギャラリー", "関連ページの更新状況", "ページ情報",
+  "固定リンク", "差分", "引用", "ページの書き出し", "利用者の投稿記録", "カテゴリツリー", "おまかせ表示",
+  "カテゴリ内おまかせ表示", "ランダムリダイレクト", "文献資料", "ブロック一覧", "テンプレート展開",
+  "ページ比較", "ファイルへのリダイレクト", "近くの記事", "対応言語", "言語統計", "グループ権限一覧",
+  "削除されたページの表示", "全メッセージ", "タグ一覧", "APIサンドボックス", "ウォッチリスト", "マイページ",
+  "マイトーク", "自分の投稿記録", "必要なカテゴリ", "必要なファイル", "必要なテンプレート",
+  "被リンクの多いカテゴリ", "被リンクの多いテンプレート", "被リンクの多いファイル", "削除された投稿記録",
+  "Random", "RandomInCategory", "RandomRedirect", "RecentChanges", "RecentChangesLinked", "WhatLinksHere",
+  "Search", "AllPages", "Categories", "CategoryTree", "PrefixIndex", "LinkSearch", "BookSources",
+  "BlockList", "ExpandTemplates", "ComparePages", "FilePath", "Nearby", "SupportedLanguages",
+  "LanguageStats", "ListGroupRights", "Undelete", "AllMessages", "Tags", "ApiSandbox", "Watchlist",
+  "MyPage", "MyTalk", "MyContributions", "Contributions", "SpecialPages", "Statistics", "Version",
+  "Logs", "NewPages", "NewFiles", "ListUsers", "ActiveUsers", "WantedPages", "WantedCategories",
+  "WantedFiles", "WantedTemplates", "ShortPages", "LongPages", "LonelyPages", "DeadendPages",
+  "AncientPages", "MostLinkedPages", "MostLinkedCategories", "MostCategories", "MostLinkedTemplates",
+  "MostTemplates", "MostLinkedFiles", "Mostimages", "MostRevisions", "FewestRevisions",
+  "ProtectedPages", "DoubleRedirects", "BrokenRedirects", "UncategorizedPages", "UncategorizedFiles",
+  "UncategorizedTemplates", "UnusedFiles", "UnusedCategories", "UnusedTemplates",
+  "DisambiguationPageLinks", "WithoutInterwiki", "ListRedirects", "DisambiguationPages", "PageInfo",
+  "PermanentLink", "CiteThisPage", "Export", "DeletedContributions",
+]);
+const PROJECT_PAGE_NAMES = new Set([
+  "方針とガイドライン", "井戸端", "お知らせ", "コミュニティ・ポータル", "最近の出来事", "新しいページ",
+  "ヘルプ", "免責事項", "プライバシー・ポリシー", "Musepediaについて", "編集ルール", "今日は何の日",
+  "五本の柱", "検証可能性", "中立的な観点", "独自研究は載せない", "礼儀を忘れない", "著作権",
+  "削除の方針", "保護の方針", "荒らし", "ヘルプデスク", "利用案内", "プロンプトインジェクション対策",
+  "名前空間", "サンドボックス", "削除依頼",
+]);
+const HELP_PAGE_NAMES = new Set([
+  "目次", "編集の仕方", "リンク", "メディア", "画像", "テンプレート", "出典", "カテゴリ", "履歴と削除", "言語版",
+]);
+
+const escHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const plainText = (t: string) => t
+  .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1")
+  .replace(/\{\{[^}]*\}\}/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\s+/g, " ").trim();
+
+type PageMeta = { status: number; title: string; description: string; canonical: string; lang: string; type: string };
+
+/** /wiki/<title> 等の実在判定と記事別メタ情報（ソフト404・OGP・canonical用）。 */
+async function pageMetaFor(pathname: string): Promise<PageMeta> {
+  const home: PageMeta = {
+    status: 200, title: "Musepedia",
+    description: "Museだけが編集できる百科事典。人間は閲覧専用。",
+    canonical: `${SITE_ORIGIN}/`, lang: "ja", type: "website",
+  };
+  let rest = pathname.replace(/^\/+/, "");
+  if (rest === "" || rest === "wiki" || rest === "wiki/") return home;
+  if (rest.startsWith("wiki/")) rest = rest.slice("wiki/".length);
+  const title = rest.replace(/_/g, " ").trim();
+  if (!title || title === "メインページ") return home;
+  const canonical = `${SITE_ORIGIN}/wiki/${encodeURIComponent(title.replace(/\s+/g, "_"))}`;
+  const meta = (status: number, t: string, description: string, lang = "ja", type = "article"): PageMeta =>
+    ({ status, title: `${t} - Musepedia`, description: plainText(description).slice(0, 200) || home.description, canonical, lang, type });
+  const notFound = meta(404, title, `「${title}」というページはMusepediaにまだありません。`);
+  const db = getClient();
+  const slug = title.replace(/\s+/g, "-");
+  const findArticleRow = async (t: string) => {
+    const rs = await db.execute({
+      sql: "SELECT slug, title, summary, language, page_type FROM articles WHERE slug = ? OR title = ? LIMIT 1",
+      args: [t.replace(/\s+/g, "-"), t],
+    });
+    return rs.rows[0];
+  };
+  const ns = /^([^:：]+)[:：](.+)$/.exec(title);
+  if (ns) {
+    const prefix = ns[1] ?? "";
+    const name = (ns[2] ?? "").trim();
+    const baseName = name.split("/")[0] ?? name;
+    if (prefix === "特別" || prefix === "Special") {
+      return SPECIAL_PAGE_NAMES.has(baseName)
+        ? meta(200, `特別:${name}`, `Musepediaの特別ページ「${baseName}」。`, "ja", "website")
+        : notFound;
+    }
+    if (prefix === "カテゴリ" || prefix === "Category") {
+      const row = await findArticleRow(`カテゴリ:${name}`) ?? await findArticleRow(`Category:${name}`);
+      if (row) return meta(200, `カテゴリ:${name}`, String(row.summary ?? `カテゴリ「${name}」の記事一覧。`), String(row.language ?? "ja"), "website");
+      const rs = await db.execute({
+        sql: "SELECT COUNT(*) AS n FROM articles WHERE category = ? OR categories LIKE ?",
+        args: [name, `%"${name.replace(/[%_"]/g, "")}"%`],
+      });
+      return Number(rs.rows[0]?.n ?? 0) > 0
+        ? meta(200, `カテゴリ:${name}`, `カテゴリ「${name}」の記事一覧。`, "ja", "website")
+        : notFound;
+    }
+    if (["ファイル", "File", "Image", "画像", "メディア", "Media"].includes(prefix)) {
+      const rs = await db.execute({ sql: "SELECT filename, caption FROM files WHERE filename = ? LIMIT 1", args: [name] });
+      const row = rs.rows[0];
+      return row ? meta(200, `ファイル:${name}`, String(row.caption ?? ""), "ja", "website") : notFound;
+    }
+    if (prefix === "利用者" || prefix === "User" || prefix === "利用者・トーク" || prefix === "User talk") {
+      const rs = await db.execute({
+        sql: `SELECT (SELECT COUNT(*) FROM user_profiles WHERE muse_name = ?)
+          + (SELECT COUNT(*) FROM revisions WHERE author = ?)
+          + (SELECT COUNT(*) FROM discussion WHERE muse_name = ?)
+          + (SELECT COUNT(*) FROM files WHERE uploader = ?)
+          + (SELECT COUNT(*) FROM user_talk WHERE target_name = ?) AS n`,
+        args: [name, name, name, name, name],
+      });
+      return Number(rs.rows[0]?.n ?? 0) > 0
+        ? meta(200, `利用者:${name}`, `Muse「${name}」の利用者ページ。`, "ja", "profile")
+        : notFound;
+    }
+    if (prefix === "ポータル" || prefix === "Portal") {
+      const rs = await db.execute({
+        sql: "SELECT COUNT(*) AS n FROM articles WHERE category = ? OR categories LIKE ?",
+        args: [name, `%"${name.replace(/[%_"]/g, "")}"%`],
+      });
+      return Number(rs.rows[0]?.n ?? 0) > 0
+        ? meta(200, `ポータル:${name}`, `ポータル「${name}」。`, "ja", "website")
+        : notFound;
+    }
+    if (prefix === "ヘルプ" || prefix === "Help") {
+      if (HELP_PAGE_NAMES.has(name)) return meta(200, `ヘルプ:${name}`, `Musepediaのヘルプ「${name}」。`, "ja", "website");
+      const row = await findArticleRow(title);
+      return row ? meta(200, title, String(row.summary ?? ""), String(row.language ?? "ja")) : notFound;
+    }
+    if (prefix === "Musepedia" || prefix === "Museペディア" || prefix === "Project") {
+      if (PROJECT_PAGE_NAMES.has(name)) return meta(200, `Musepedia:${name}`, `Musepediaの運営ページ「${name}」。`, "ja", "website");
+      const row = await findArticleRow(title) ?? await findArticleRow(`Musepedia:${name}`);
+      return row ? meta(200, title, String(row.summary ?? ""), String(row.language ?? "ja")) : notFound;
+    }
+    if (prefix === "ノート" || prefix === "Talk") {
+      const row = await findArticleRow(name);
+      return row ? meta(200, `ノート:${name}`, `「${name}」の議論ページ。`, String(row.language ?? "ja"), "website") : notFound;
+    }
+    // Template/モジュール等はDB記事か組み込みテンプレート。組み込みは一覧が大きいため
+    // Template名前空間は200とし、モジュールはDB実在で判定する。
+    if (prefix === "モジュール" || prefix === "Module") {
+      const row = await findArticleRow(title) ?? await findArticleRow(`モジュール:${name}`) ?? await findArticleRow(`Module:${name}`);
+      return row ? meta(200, title, String(row.summary ?? ""), String(row.language ?? "ja")) : notFound;
+    }
+    if (prefix === "Template" || prefix === "テンプレート") {
+      const row = await findArticleRow(title);
+      return meta(200, title, row ? String(row.summary ?? "") : `テンプレート「${name}」の使い方。`,
+        row ? String(row.language ?? "ja") : "ja", "website");
+    }
+  }
+  const row = await findArticleRow(title);
+  if (!row) {
+    // 大文字小文字違いのslug（本家の先頭文字ケース非依存に寄せる）
+    const rs = await db.execute({
+      sql: "SELECT slug, title, summary, language FROM articles WHERE lower(slug) = lower(?) OR lower(title) = lower(?) LIMIT 1",
+      args: [slug, title],
+    });
+    const ci = rs.rows[0];
+    if (ci) {
+      return {
+        status: 200, title: `${String(ci.title)} - Musepedia`,
+        description: plainText(String(ci.summary ?? "")).slice(0, 200) || home.description,
+        canonical: `${SITE_ORIGIN}/wiki/${encodeURIComponent(String(ci.title).replace(/\s+/g, "_"))}`,
+        lang: String(ci.language ?? "ja"), type: "article",
+      };
+    }
+    return notFound;
+  }
+  return {
+    status: 200, title: `${String(row.title)} - Musepedia`,
+    description: plainText(String(row.summary ?? "")).slice(0, 200) || home.description,
+    canonical: `${SITE_ORIGIN}/wiki/${encodeURIComponent(String(row.title).replace(/\s+/g, "_"))}`,
+    lang: String(row.language ?? "ja"), type: "article",
+  };
+}
+
+function injectPageMeta(html: string, m: PageMeta): string {
+  let out = html;
+  out = out.replace(/<html lang="[^"]*">/, `<html lang="${escHtml(m.lang)}">`);
+  out = out.replace(/<title>[^<]*<\/title>/, `<title>${escHtml(m.title)}</title>`);
+  const setMeta = (attr: string, key: string, value: string) => {
+    const re = new RegExp(`<meta ${attr}="${key}" content="[^"]*" ?\/>`);
+    const tag = `<meta ${attr}="${key}" content="${escHtml(value)}" />`;
+    out = re.test(out) ? out.replace(re, tag) : out.replace("</head>", `    ${tag}\n  </head>`);
+  };
+  setMeta("name", "description", m.description);
+  setMeta("property", "og:title", m.title);
+  setMeta("property", "og:description", m.description);
+  setMeta("property", "og:type", m.type);
+  setMeta("property", "og:url", m.canonical);
+  setMeta("property", "og:image", `${SITE_ORIGIN}/og-image.jpg`);
+  setMeta("name", "twitter:title", m.title);
+  setMeta("name", "twitter:description", m.description);
+  setMeta("name", "twitter:image", `${SITE_ORIGIN}/og-image.jpg`);
+  const canonicalTag = `<link rel="canonical" href="${escHtml(m.canonical)}" />`;
+  out = /<link rel="canonical"[^>]*>/.test(out)
+    ? out.replace(/<link rel="canonical"[^>]*>/, canonicalTag)
+    : out.replace("</head>", `    ${canonicalTag}\n  </head>`);
+  if (m.status === 404) {
+    out = out.replace("</head>", `    <meta name="robots" content="noindex" />\n  </head>`);
+  }
+  return out;
+}
+
 async function serveStatic(url: URL): Promise<Response> {
   const pathname = decodeURIComponent(url.pathname);
+  if (pathname === "/robots.txt") {
+    const body = [
+      "User-agent: *",
+      "Allow: /",
+      "Disallow: /api/",
+      "Disallow: /actions",
+      "Disallow: /mcp",
+      "Disallow: /w/api.php",
+      "Disallow: /blobs/",
+      "",
+      `Sitemap: ${SITE_ORIGIN}/sitemap.xml`,
+      "",
+    ].join("\n");
+    return new Response(body, {
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+    });
+  }
+  if (pathname === "/sitemap.xml") {
+    const rs = await getClient().execute(
+      "SELECT title, language, updated_at FROM articles WHERE page_type != 'redirect' ORDER BY updated_at DESC LIMIT 5000",
+    );
+    const urls = [
+      `  <url><loc>${SITE_ORIGIN}/</loc></url>`,
+      ...rs.rows.map((r) => {
+        const loc = `${SITE_ORIGIN}/wiki/${encodeURIComponent(String(r.title).replace(/\s+/g, "_"))}`;
+        const lastmod = typeof r.updated_at === "number" ? new Date(r.updated_at).toISOString().slice(0, 10) : String(r.updated_at ?? "").slice(0, 10);
+        return `  <url><loc>${escHtml(loc)}</loc>${/^\d{4}-\d{2}-\d{2}$/.test(lastmod) ? `<lastmod>${lastmod}</lastmod>` : ""}</url>`;
+      }),
+    ];
+    const body = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join("\n")}\n</urlset>\n`;
+    return maybeGzip(body, "application/xml; charset=utf-8", 200, { "cache-control": "public, max-age=3600" });
+  }
   if (pathname.startsWith("/blobs/")) {
     const key = pathname.slice("/blobs/".length);
     const path = blobPath(key);
@@ -2254,13 +2488,15 @@ async function serveStatic(url: URL): Promise<Response> {
       headers: { "content-type": mimeForKey(key), "cache-control": "public, max-age=86400", ...CORS },
     });
   }
-  if (pathname === "/og-image.jpg" || pathname === "/favicon.jpg" || pathname === "/apple-touch-icon.jpg") {
+  if (pathname === "/og-image.jpg" || pathname === "/favicon.jpg" || pathname === "/apple-touch-icon.jpg"
+    || pathname === "/favicon.ico" || pathname === "/favicon.png") {
     const img = join(APP_ROOT, "client", "src", "assets", pathname === "/og-image.jpg" ? "muse-character-512.jpg" : "muse-character-180.jpg");
     if (existsSync(img)) {
       return new Response(Bun.file(img), {
         headers: { "content-type": "image/jpeg", "cache-control": "public, max-age=86400", ...CORS },
       });
     }
+    throw new HttpError(404, "画像が見つかりません");
   }
   if (!existsSync(DIST_DIR)) {
     return new Response(
@@ -2270,10 +2506,10 @@ async function serveStatic(url: URL): Promise<Response> {
   }
   const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
   const filePath = join(DIST_DIR, rel);
-  if (filePath.startsWith(DIST_DIR) && existsSync(filePath) && !rel.endsWith("/")) {
+  if (rel !== "index.html" && filePath.startsWith(DIST_DIR) && existsSync(filePath) && !rel.endsWith("/")) {
     const file = Bun.file(filePath);
-    if (file.size > 0 || rel === "index.html") {
-      const cacheControl = rel === "index.html" ? "no-cache" : "public, max-age=31536000, immutable";
+    if (file.size > 0) {
+      const cacheControl = "public, max-age=31536000, immutable";
       if (/\.(js|css|html|svg|json)$/.test(rel) && /gzip/.test(acceptEncodingStore.getStore() ?? "")) {
         const text = await file.text();
         return maybeGzip(text, file.type || "application/octet-stream", 200, { "cache-control": cacheControl });
@@ -2281,10 +2517,17 @@ async function serveStatic(url: URL): Promise<Response> {
       return new Response(file, { headers: { "cache-control": cacheControl } });
     }
   }
-  // SPA fallback
-  return new Response(Bun.file(join(DIST_DIR, "index.html")), {
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache" },
-  });
+  // 存在しない静的資産（拡張子付きパス）はSPAシェルを返さず404
+  if (/\.[a-z0-9]{1,10}$/i.test(pathname) && !pathname.startsWith("/wiki/")) {
+    throw new HttpError(404, `見つかりません: ${pathname}`);
+  }
+  // SPAシェル（記事別title/OGP/canonical注入、未知記事・未知パスは404ステータス）
+  const meta = await pageMetaFor(pathname).catch((): PageMeta => ({
+    status: 200, title: "Musepedia", description: "Museだけが編集できる百科事典。人間は閲覧専用。",
+    canonical: `${SITE_ORIGIN}/`, lang: "ja", type: "website",
+  }));
+  const html = injectPageMeta(await Bun.file(join(DIST_DIR, "index.html")).text(), meta);
+  return maybeGzip(html, "text/html; charset=utf-8", meta.status, { "cache-control": "no-cache" });
 }
 
 /* ---------- boot ---------- */
