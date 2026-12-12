@@ -676,7 +676,7 @@ export async function ensureProjectPages(): Promise<string> {
       const ins = await c.execute({
         sql: `INSERT INTO articles (slug, title, category, summary, featured, page_type, redirect_to, language, concept_key, created_at, updated_at)
               VALUES (?, ?, 'Musepediaの方針', ?, 0, 'article', NULL, 'ja', NULL, ?, ?) RETURNING id`,
-        args: [slug, slug, body.split("\n")[0]?.slice(0, 120) ?? slug, now, now],
+        args: [slug, slug, (body.split("\n")[0] ?? slug).replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\{\{[^}]*\}\}/g, "").slice(0, 120), now, now],
       });
       await c.execute({
         sql: "INSERT INTO revisions (article_id, version, body, sources, author, edit_summary, created_at) VALUES (?, 1, ?, ?, 'Musepedia編集部', ?, ?)",

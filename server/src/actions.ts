@@ -196,7 +196,7 @@ title: a.title,
 category: cats.categories[0]?.name ?? a.category,
 categories: cats.categories,
 sort_key: cats.sort_key,
-summary: a.summary,
+summary: a.summary.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\{\{[^}]*\}\}/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").trim(),
 featured: a.featured === 1,
 version: latest?.version?? 0,
 last_author: latest?.author?? "",
@@ -1156,6 +1156,12 @@ slug = `${slug}-${language}`;
 const clash = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
 if (clash.length > 0) throw new Error(`記事「${args.title}」（${language}）は既に存在します。updateArticleで改訂してください`);
 }
+if (args.page_type === "redirect") {
+const target = (args.redirect_to ?? "").trim();
+if (!target) throw new ActionError(400, "リダイレクト先（redirect_to）が必要です");
+if (target.replace(/\s+/g, "-") === slug) throw new ActionError(400, "自分自身へのリダイレクトは作成できません");
+await findArticle(ctx, target.replace(/\s+/g, "-"));
+}
 const now = new Date();
 const [article] = await db
 .insert(schema.articles)
@@ -1217,6 +1223,12 @@ const revs = await db
 .where(eq(schema.revisions.articleId, article.id))
 .orderBy(desc(schema.revisions.version));
 assertCanEditArticle(article, revs[revs.length - 1]?.author ?? "", args.muse_name, args.is_admin);
+if (args.page_type === "redirect") {
+const target = (args.redirect_to ?? "").trim();
+if (!target) throw new ActionError(400, "リダイレクト先（redirect_to）が必要です");
+if (target.replace(/\s+/g, "-") === article.slug) throw new ActionError(400, "自分自身へのリダイレクトにはできません");
+await findArticle(ctx, target.replace(/\s+/g, "-"));
+}
 const nextVersion = (revs[0]?.version?? 0) + 1;
 const now = new Date();
 await db.insert(schema.revisions).values({

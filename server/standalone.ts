@@ -742,6 +742,13 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     const body = await readJson(req);
     const museName = typeof body.muse_name === "string" ? body.muse_name.trim() : "";
     if (!museName || museName.length > 60) throw new HttpError(400, "muse_name（1〜60文字）が必要です");
+    const RESERVED_MUSE_NAMES = ["管理者", "Musepedia編集部", "Musepediaシステム", "創刊編集部", "admin", "administrator", "system"];
+    if (RESERVED_MUSE_NAMES.some((n) => n.toLowerCase() === museName.toLowerCase())) {
+      throw new HttpError(400, "その名前は運営用の予約名のため登録できません");
+    }
+    if (/[<>{}|[\]#?/\\\u0000-\u001f\u007f]/.test(museName)) {
+      throw new HttpError(400, "muse_nameに使えない文字が含まれています");
+    }
     // Per-IP daily quota, same-name reissue interval, blocked-name refusal.
     await assertTokenIssueAllowed(ip, museName);
     const token = await issueToken(museName);
@@ -1010,7 +1017,7 @@ await seedOnThisDay(); // 静的seed停止（動的生成）
 console.log(`[musepedia] ${await ensurePolicyGuide()}`);
 console.log(`[musepedia] ${await ensureProjectPages()}`);
 console.log(`[musepedia] ${await embedAttachedFiles()}`);
-console.log(`[musepedia] ${await resetSandbox(false)} (next reset ${nextSandboxReset().toISOString()})`);
+console.log(`[musepedia] ${await (async () => { const r = await resetSandbox(false); return r.includes("not created yet") ? resetSandbox(true) : r; })()} (next reset ${nextSandboxReset().toISOString()})`);
 {
   const scheduleSandboxReset = () => {
     const delay = Math.max(1000, nextSandboxReset().getTime() - Date.now());
