@@ -2350,7 +2350,7 @@ function splitTemplate(inner: string): string[] {
 }
 
 type CiteEntry = { n: number; text: string; url?: string; refName?: string; group?: string; uses?: number; anchorId?: string; errors?: string[]; linkAnchor?: string };
-type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; depth?: number; stack?: string[]; articleCount?: number; userCount?: number; editCount?: number; revisionId?: number; revisionUser?: string };
+type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; depth?: number; stack?: string[]; articleCount?: number; userCount?: number; editCount?: number; revisionId?: number; revisionUser?: string; parentArgs?: TemplateArgs };
 
 /** getHome.templates（Template:名前 の記事本文）から展開用マップを作る。 */
 function templateMapOf(home: Home | undefined): Record<string, string> {
@@ -2409,7 +2409,7 @@ function expandUserTemplate(rawName: string, args: TemplateArgs, ctx: TemplateCt
     .replace(/<noinclude>[\s\S]*?<\/noinclude>/g, "")
     .replace(/<\/?includeonly>/g, "");
   const expanded = substituteParams(included, args).trim();
-  const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, name] };
+  const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, name], parentArgs: args };
   if (/\n/.test(expanded) || /^(={2,6}|\{\||\[\[(ファイル|File):)/.test(expanded)) {
     return <Markdown key={key} body={expanded} nav={ctx.nav} files={ctx.files} lang={ctx.lang} pageTitle={ctx.pageTitle} parentCtx={childCtx} />;
   }
@@ -2467,7 +2467,7 @@ function Transclusion({ title, args, ctx }: { title: string; args: TemplateArgs;
     }
   }
   const expanded = substituteParams(body, args).trim();
-  const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, pageTitle] };
+  const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, pageTitle], parentArgs: args };
   return (
     <Markdown body={expanded} nav={ctx.nav} files={ctx.files} lang={ctx.lang} pageTitle={pageTitle} parentCtx={childCtx} />
   );
@@ -4229,7 +4229,7 @@ function luaStringLib(): Map<unknown, unknown> {
   return lib;
 }
 
-function luaGlobals(pageTitle: string, frameArgs: Map<unknown, unknown>): LuaEnv {
+function luaGlobals(pageTitle: string, frameArgs: Map<unknown, unknown>, parentFrameArgs?: Map<unknown, unknown>): LuaEnv {
   const g: LuaEnv = { vars: new Map(), parent: null };
   const set = (k: string, v: LuaValue) => g.vars.set(k, v);
   set("tostring", luaBuiltin(([v]) => luaToString(v ?? null)));
@@ -4306,7 +4306,7 @@ function luaGlobals(pageTitle: string, frameArgs: Map<unknown, unknown>): LuaEnv
   mw.set("text", mwText);
   mw.set("ustring", luaStringLib());
   mw.set("title", mwTitle);
-  mw.set("getCurrentFrame", luaBuiltin(() => luaFrame(pageTitle, frameArgs)));
+  mw.set("getCurrentFrame", luaBuiltin(() => luaFrame(pageTitle, frameArgs, parentFrameArgs)));
   set("mw", mw);
   return g;
 }
@@ -4319,10 +4319,11 @@ function luaPairsMarker(t: LuaValue, ipairsOnly: boolean): LuaValue {
   return marker;
 }
 
-function luaFrame(pageTitle: string, frameArgs: Map<unknown, unknown>): Map<unknown, unknown> {
+function luaFrame(pageTitle: string, frameArgs: Map<unknown, unknown>, parentFrameArgs?: Map<unknown, unknown>): Map<unknown, unknown> {
   const frame = new Map<unknown, unknown>();
   frame.set("args", frameArgs);
-  frame.set("getParent", luaBuiltin(() => luaFrame(pageTitle, frameArgs)));
+  frame.set("getParent", luaBuiltin(() => parentFrameArgs ? luaFrame(pageTitle, parentFrameArgs) : null));
+  frame.set("getTitle", luaBuiltin(() => pageTitle));
   frame.set("expandTemplate", luaBuiltin(([spec]) => {
     if (!(spec instanceof Map)) return "";
     const title = luaToString((spec.get("title") as LuaValue) ?? null);
@@ -4342,11 +4343,16 @@ function luaFrame(pageTitle: string, frameArgs: Map<unknown, unknown>): Map<unkn
 }
 
 /** モジュール本文（Lua）を実行して関数結果の文字列を返す。失敗時はLuaError。 */
-function runLuaModule(body: string, funcName: string, args: TemplateArgs, pageTitle: string): string {
+function runLuaModule(body: string, funcName: string, args: TemplateArgs, pageTitle: string, parentArgs?: TemplateArgs): string {
   const frameArgs = new Map<unknown, unknown>();
   args.positional.forEach((v, i) => frameArgs.set(i + 1, v));
   for (const [k, v] of Object.entries(args.named)) frameArgs.set(k, v);
-  const globals = luaGlobals(pageTitle, frameArgs);
+  const parentFrameArgs = parentArgs ? new Map<unknown, unknown>() : undefined;
+  if (parentFrameArgs && parentArgs) {
+    parentArgs.positional.forEach((v, i) => parentFrameArgs.set(i + 1, v));
+    for (const [k, v] of Object.entries(parentArgs.named)) parentFrameArgs.set(k, v);
+  }
+  const globals = luaGlobals(pageTitle, frameArgs, parentFrameArgs);
   const chunk = new LuaParser(luaTokenize(body)).parseChunk();
   luaSteps = 0;
   let returned: LuaValue = null;
@@ -4363,7 +4369,7 @@ function runLuaModule(body: string, funcName: string, args: TemplateArgs, pageTi
   if (fn === null) {
     throw new LuaError(tr(UI_LANG, "関数「{0}」がモジュールにありません", funcName));
   }
-  const frame = luaFrame(pageTitle, frameArgs);
+  const frame = luaFrame(pageTitle, frameArgs, parentFrameArgs);
   const result = luaCall(fn, [frame], `「${funcName}」`)[0] ?? null;
   if (result === null) return "";
   if (result instanceof Map) throw new LuaError(tr(UI_LANG, "モジュールがテーブルを返しました（文字列が必要です）"));
@@ -4409,7 +4415,7 @@ function InvokeTemplate({ moduleName, funcName, args, ctx }: {
   moduleName: string; funcName: string; args: TemplateArgs; ctx: TemplateCtx;
 }) {
   const [state, setState] = useState<{ kind: "loading" } | { kind: "ok"; text: string } | { kind: "error"; message: string }>({ kind: "loading" });
-  const cacheKey = JSON.stringify([ctx.lang, moduleName, funcName, args.positional, args.named, ctx.pageTitle ?? ""]);
+  const cacheKey = JSON.stringify([ctx.lang, moduleName, funcName, args.positional, args.named, ctx.parentArgs?.positional ?? [], ctx.parentArgs?.named ?? {}, ctx.pageTitle ?? ""]);
   useEffect(() => {
     let alive = true;
     const run = async (): Promise<string> => {
@@ -4421,6 +4427,7 @@ function InvokeTemplate({ moduleName, funcName, args, ctx }: {
           body: JSON.stringify({
             module: moduleName, function: funcName,
             args: args.positional, named_args: args.named,
+            parent_args: ctx.parentArgs?.positional, parent_named_args: ctx.parentArgs?.named,
             title: ctx.pageTitle ?? "", language: ctx.lang,
           }),
           signal: AbortSignal.timeout(5000),
@@ -4454,7 +4461,7 @@ function InvokeTemplate({ moduleName, funcName, args, ctx }: {
       if (data.article.language !== ctx.lang) {
         throw new LuaError(tr(UI_LANG, "モジュール「{0}」はこの言語版にありません。", moduleName));
       }
-      return runLuaModule(data.body, funcName, args, ctx.pageTitle ?? "");
+      return runLuaModule(data.body, funcName, args, ctx.pageTitle ?? "", ctx.parentArgs);
     };
     let promise = invokeCache.get(cacheKey);
     if (!promise) {
