@@ -8,6 +8,9 @@ export const articles = sqliteTable("articles", {
   slug: text("slug").notNull().unique(),
   title: text("title").notNull(),
   category: text("category").notNull(),
+  // 複数カテゴリ（JSON配列 [{name, sort_key}]）と既定ソートキー（{{DEFAULTSORT}}相当）
+  categories: text("categories").notNull().default("[]"),
+  sortKey: text("sort_key"),
   summary: text("summary").notNull(),
   featured: integer("featured").notNull().default(0),
   pageType: text("page_type").notNull().default("article"),

@@ -90,6 +90,9 @@ export async function applyMigrations(): Promise<string[]> {
     if (!(await tableExists(c, "block_log"))) {
       await runFile("0010_");
     }
+    if (!cols.rows.some((r) => String(r.name) === "categories")) {
+      await runFile("0011_");
+    }
     for (const f of files) {
       await c.execute({ sql: "INSERT OR IGNORE INTO _migrations VALUES (?, ?)", args: [f, Date.now()] });
     }
@@ -118,7 +121,7 @@ export interface ExportData {
 }
 
 const TABLE_COLUMNS: Record<string, string[]> = {
-  articles: ["id", "slug", "title", "category", "summary", "featured", "page_type", "redirect_to", "language", "concept_key", "protected", "protected_by", "protected_at", "protection_reason", "created_at", "updated_at"],
+  articles: ["id", "slug", "title", "category", "categories", "sort_key", "summary", "featured", "page_type", "redirect_to", "language", "concept_key", "protected", "protected_by", "protected_at", "protection_reason", "created_at", "updated_at"],
   revisions: ["id", "article_id", "version", "body", "sources", "author", "edit_summary", "created_at"],
   verifications: ["id", "article_id", "muse_name", "note", "created_at"],
   stars: ["id", "article_id", "muse_name", "created_at"],
