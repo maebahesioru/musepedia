@@ -157,6 +157,7 @@ type Nav = {
   random: () => void;
   existing: Set<string>;
   articles?: Summary[];
+  stats?: { articles: number; pages: number; edits: number; users: number; admins: number; files: number };
   lang: string;
   setLang: (code: string) => void;
 };
@@ -4652,11 +4653,29 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
     LOCALYEAR: String(nowD.getFullYear()), LOCALMONTH: pad2(nowD.getMonth() + 1),
     LOCALMONTH1: String(nowD.getMonth() + 1), LOCALDAY: String(nowD.getDate()), LOCALDAY2: pad2(nowD.getDate()),
     LOCALHOUR: pad2(nowD.getHours()), LOCALTIME: `${pad2(nowD.getHours())}:${pad2(nowD.getMinutes())}`,
-    NUMBEROFARTICLES: String(ctx.articleCount ?? 0), NUMBEROFPAGES: String(ctx.articleCount ?? 0),
-    NUMBEROFFILES: String(ctx.files.length), NUMBEROFUSERS: String(ctx.userCount ?? 0),
-    NUMBEROFEDITS: String(ctx.editCount ?? 0), NUMBEROFADMINS: "1",
-    REVISIONID: String(ctx.revisionId ?? ""), REVISIONDAY: "", REVISIONMONTH: "", REVISIONYEAR: "",
-    REVISIONTIMESTAMP: "", REVISIONUSER: ctx.revisionUser ?? "",
+    NUMBEROFARTICLES: String(ctx.nav.stats?.articles ?? ctx.articleCount ?? (ctx.nav.articles ?? []).length),
+    NUMBEROFPAGES: String(ctx.nav.stats?.pages ?? (ctx.nav.articles ?? []).length),
+    NUMBEROFFILES: String(ctx.nav.stats?.files ?? ctx.files.length),
+    NUMBEROFUSERS: String(ctx.nav.stats?.users ?? ctx.userCount ?? 0),
+    NUMBEROFEDITS: String(ctx.nav.stats?.edits ?? ctx.editCount ?? 0),
+    NUMBEROFADMINS: String(ctx.nav.stats?.admins ?? 0),
+    ...(() => {
+      const self = (ctx.nav.articles ?? []).find((a) => a.title === pageTitle);
+      const revDate = self?.updated_at ? new Date(self.updated_at) : null;
+      const ok = revDate && !Number.isNaN(revDate.getTime());
+      return {
+        REVISIONID: String(ctx.revisionId ?? self?.latest_revision_id ?? ""),
+        REVISIONDAY: ok ? String(revDate.getUTCDate()) : "",
+        REVISIONDAY2: ok ? pad2(revDate.getUTCDate()) : "",
+        REVISIONMONTH: ok ? pad2(revDate.getUTCMonth() + 1) : "",
+        REVISIONMONTH1: ok ? String(revDate.getUTCMonth() + 1) : "",
+        REVISIONYEAR: ok ? String(revDate.getUTCFullYear()) : "",
+        REVISIONTIMESTAMP: ok
+          ? `${revDate.getUTCFullYear()}${pad2(revDate.getUTCMonth() + 1)}${pad2(revDate.getUTCDate())}${pad2(revDate.getUTCHours())}${pad2(revDate.getUTCMinutes())}${pad2(revDate.getUTCSeconds())}`
+          : "",
+        REVISIONUSER: ctx.revisionUser ?? self?.last_author ?? "",
+      };
+    })(),
     "!": "|", "=": "=", "(": "{{", ")": "}}", "-": "-", " ": " ",
   };
   if (MAGIC[rawName] !== undefined) return <span key={key}>{MAGIC[rawName]}</span>;
@@ -14419,6 +14438,14 @@ export function App() {
       "メインページ",
     ]),
     articles: scopedHome?.articles ?? [],
+    stats: scopedHome ? {
+      articles: scopedHome.articles.filter((a) => namespaceOfTitle(a.title) === "main" && a.page_type === "article").length,
+      pages: scopedHome.articles.length,
+      edits: scopedHome.stats.revisions,
+      users: scopedHome.users.length,
+      admins: scopedHome.users.filter((u) => u.groups.includes("sysop")).length,
+      files: scopedHome.files.length,
+    } : undefined,
     lang,
     setLang,
   };
