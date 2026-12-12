@@ -6252,13 +6252,15 @@ function PageTabs({
   left,
   right,
 }: {
-  left: { label: string; active?: boolean; onClick?: () => void }[];
-  right: { label: string; active?: boolean; onClick?: () => void }[];
+  left: { label: string; active?: boolean; onClick?: () => void; accessKey?: string }[];
+  right: { label: string; active?: boolean; onClick?: () => void; accessKey?: string }[];
 }) {
-  const render = (t: { label: string; active?: boolean; onClick?: () => void }) => (
+  const render = (t: { label: string; active?: boolean; onClick?: () => void; accessKey?: string }) => (
     <button
       key={t.label}
       type="button"
+      accessKey={t.accessKey}
+      title={t.accessKey ? tr(UI_LANG, "{0}（アクセスキー: {1}）", t.label, t.accessKey) : undefined}
       aria-current={t.active ? "page" : undefined}
       onClick={t.onClick}
       className={`-mb-px min-h-0 px-0 py-1 text-[0.95em] ${
@@ -6657,12 +6659,12 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
     <div>
       <PageTabs
         left={[
-          { label: t(lang, "mainPage"), active: true },
-          { label: t(lang, "talk"), onClick: () => (nav.mainSlug ? nav.openArticle(nav.mainSlug, "talk") : nav.go({ type: "home" })) },
+          { label: t(lang, "mainPage"), active: true, accessKey: "c" },
+          { label: t(lang, "talk"), accessKey: "t", onClick: () => (nav.mainSlug ? nav.openArticle(nav.mainSlug, "talk") : nav.go({ type: "home" })) },
         ]}
         right={[
           { label: t(lang, "read"), active: true },
-          { label: t(lang, "history"), onClick: () => (nav.mainSlug ? nav.openArticle(nav.mainSlug, "history") : nav.go({ type: "home" })) },
+          { label: t(lang, "history"), accessKey: "h", onClick: () => (nav.mainSlug ? nav.openArticle(nav.mainSlug, "history") : nav.go({ type: "home" })) },
         ]}
       />
 
@@ -7645,17 +7647,18 @@ function ArticleView({
     <article lang={a.language} dir={isRTL(a.language) ? "rtl" : "ltr"} className="pb-16 md:pb-0">
       <PageTabs
         left={[
-          { label: namespaceTabLabel(a.title, L), active: tab !== "talk", onClick: () => setTab("body") },
+          { label: namespaceTabLabel(a.title, L), active: tab !== "talk", accessKey: "c", onClick: () => setTab("body") },
           {
             label: `${t(L, "talk")}${a.discussion_count > 0 ? ` (${fmtNumLang(a.discussion_count, L)})` : ""}`,
             active: tab === "talk",
+            accessKey: "t",
             onClick: () => setTab("talk"),
           },
         ]}
         right={[
           { label: t(L, "read"), active: tab === "body", onClick: () => setTab("body") },
-          { label: t(L, "viewSource"), active: tab === "source", onClick: () => setTab("source") },
-          { label: t(L, "history"), active: tab === "history", onClick: () => setTab("history") },
+          { label: t(L, "viewSource"), active: tab === "source", accessKey: "e", onClick: () => setTab("source") },
+          { label: t(L, "history"), active: tab === "history", accessKey: "h", onClick: () => setTab("history") },
         ]}
       />
       <MobileToolbar
@@ -11847,7 +11850,8 @@ function WatchButton({ slug, title, withLabel = false }: { slug: string; title: 
       type="button"
       aria-label={label}
       aria-pressed={watched}
-      title={label}
+      accessKey="w"
+      title={tr(UI_LANG, "{0}（アクセスキー: w）", label)}
       onClick={toggle}
       className={`flex min-h-11 min-w-11 items-center justify-center gap-1.5 px-1 text-[0.9em] font-bold ${
         watched ? "text-amber-500" : "text-[var(--dim)] hover:text-amber-500"
@@ -13629,10 +13633,12 @@ function GlobeMark({ className = "" }: { className?: string }) {
 }
 
 function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
-  const item = (label: string, onClick: () => void) => (
+  const item = (label: string, onClick: () => void, accessKey?: string) => (
     <li key={label}>
       <button
         type="button"
+        accessKey={accessKey}
+        title={accessKey ? tr(UI_LANG, "{0}（アクセスキー: {1}）", label, accessKey) : undefined}
         className="wiki-link block py-0.5"
         onClick={() => {
           onClick();
@@ -13654,12 +13660,12 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
       {section(
         t(nav.lang, "navigation"),
         <>
-          {item(t(nav.lang, "mainPage"), () => nav.go({ type: "home" }))}
+          {item(t(nav.lang, "mainPage"), () => nav.go({ type: "home" }), "z")}
           {nav.lang === "ja" && item(tr(UI_LANG, "コミュニティ・ポータル"), () => nav.go({ type: "project", name: "コミュニティ・ポータル" }))}
           {nav.lang === "ja" && item(tr(UI_LANG, "最近の出来事"), () => nav.go({ type: "project", name: "最近の出来事" }))}
           {item(tr(UI_LANG, "新しいページ"), () => nav.go({ type: "specialPage", name: "newpages" }))}
-          {item(t(nav.lang, "recentChanges"), () => nav.go({ type: "recent" }))}
-          {item(t(nav.lang, "random"), nav.random)}
+          {item(t(nav.lang, "recentChanges"), () => nav.go({ type: "recent" }), "r")}
+          {item(t(nav.lang, "random"), nav.random, "x")}
           {item(t(nav.lang, "categories"), () => nav.go({ type: "categories" }))}
           {item(t(nav.lang, "index"), () => nav.go({ type: "allpages" }))}
           {item(t(nav.lang, "portals"), () => nav.go({ type: "portals" }))}
@@ -13669,7 +13675,7 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
         t(nav.lang, "tools"),
         <>
           {item(t(nav.lang, "files"), () => nav.go({ type: "files" }))}
-          {item(t(nav.lang, "specialPages"), () => nav.go({ type: "special" }))}
+          {item(t(nav.lang, "specialPages"), () => nav.go({ type: "special" }), "q")}
           {item(t(nav.lang, "users"), () => nav.go({ type: "users" }))}
           {item(tr(UI_LANG, "統計"), () => nav.go({ type: "specialPage", name: "statistics" }))}
           {item(tr(UI_LANG, "必要なページ（執筆依頼）"), () => nav.go({ type: "specialPage", name: "wanted" }))}
