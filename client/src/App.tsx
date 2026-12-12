@@ -33,7 +33,7 @@ type Home = ApiResponse<typeof api, "getHome">;
 type Summary = Home["articles"][number];
 type ArticleData = ApiResponse<typeof api, "getArticle">;
 type WikiFile = Home["files"][number];
-type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree";
+type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree" | "random" | "randomincategory" | "randomredirect" | "booksources" | "blocklist" | "expandtemplates" | "comparepages" | "filepath" | "nearby" | "supportedlanguages" | "languagestats" | "grouprights" | "undelete" | "allmessages" | "tags" | "apisandbox" | "watchlist" | "mypage" | "mytalk" | "mycontributions" | "search2";
 type ArticleTab = "body" | "talk" | "history" | "source";
 
 /* ---------- namespaces (特別:全ページ / 検索フィルタ共通) ---------- */
@@ -558,6 +558,27 @@ const SPECIAL_URL_NAMES: Record<SpecialName, string> = {
   exportpage: "ページの書き出し",
   contributions: "利用者の投稿記録",
   categorytree: "カテゴリツリー",
+  random: "おまかせ表示",
+  randomincategory: "カテゴリ内おまかせ表示",
+  randomredirect: "ランダムリダイレクト",
+  booksources: "文献資料",
+  blocklist: "ブロック一覧",
+  expandtemplates: "テンプレート展開",
+  comparepages: "ページ比較",
+  filepath: "ファイルへのリダイレクト",
+  nearby: "近くの記事",
+  supportedlanguages: "対応言語",
+  languagestats: "言語統計",
+  grouprights: "グループ権限一覧",
+  undelete: "削除されたページの表示",
+  allmessages: "全メッセージ",
+  tags: "タグ一覧",
+  apisandbox: "APIサンドボックス",
+  watchlist: "ウォッチリスト",
+  mypage: "マイページ",
+  mytalk: "マイトーク",
+  mycontributions: "自分の投稿記録",
+  search2: "検索",
 };
 
 function wikiPath(title: string): string {
@@ -622,13 +643,24 @@ function pathToView(pathname: string, search: string): View {
   if (params.get("printable") === "yes") return { type: "print", slug };
   const action = params.get("action");
   const tab: ArticleTab | undefined =
-    action === "history" ? "history" : action === "source" || action === "raw" ? "source" : undefined;
+    action === "history" ? "history" : action === "source" || action === "raw" || action === "edit" || action === "submit" ? "source" : undefined;
+  if (action === "info") return { type: "specialPage", name: "pageinfo", param: title };
+  if (params.get("oldid") || params.get("diff")) return { type: "specialPage", name: "diff", param: title };
   const redirectNo = params.get("redirect") === "no";
   const ns = title.match(/^([^:：]+)[:：](.+)$/);
   if (ns) {
-    const [, prefix = "", name = ""] = ns;
+    const NS_ALIASES: Record<string, string> = {
+      Category: "カテゴリ", File: "ファイル", Image: "ファイル", Media: "ファイル",
+      User: "利用者", Talk: "ノート", Help: "ヘルプ", Portal: "ポータル",
+      Special: "特別", Module: "モジュール", Project: "Musepedia",
+      "User talk": "利用者・トーク", "Category talk": "カテゴリ・ノート",
+    };
+    const prefix = NS_ALIASES[ns[1] ?? ""] ?? ns[1] ?? "";
+    const name = ns[2] ?? "";
     const nameSlug = name.replace(/\s+/g, "-");
     if (prefix === "ノート") return { type: "article", slug: nameSlug, tab: "talk" };
+    if (prefix === "利用者・トーク") return { type: "user", name };
+    if (prefix === "カテゴリ・ノート") return { type: "category", name };
     if (prefix === "カテゴリ") return { type: "category", name };
     if (prefix === "ファイル") return { type: "file", filename: name };
     if (prefix === "利用者") return { type: "user", name };
@@ -661,6 +693,68 @@ function pathToView(pathname: string, search: string): View {
       if (name === "モジュール一覧") return { type: "specialPage", name: "modules" };
       if (name === "曖昧さ回避一覧") return { type: "specialPage", name: "disambiguations" };
       if (name === "座標付き記事一覧") return { type: "specialPage", name: "coordinates" };
+      const EN_SPECIAL: Record<string, View> = {
+        Random: { type: "specialPage", name: "random" },
+        RandomInCategory: { type: "specialPage", name: "randomincategory", param: params.get("category") ?? undefined },
+        RandomRedirect: { type: "specialPage", name: "randomredirect" },
+        RecentChanges: { type: "recent" }, RecentChangesLinked: { type: "specialPage", name: "relatedchanges", param: params.get("target") ?? undefined },
+        WhatLinksHere: { type: "specialPage", name: "whatlinkshere", param: params.get("target") ?? undefined },
+        Search: { type: "search", query: params.get("search") ?? "" },
+        AllPages: { type: "allpages" }, Categories: { type: "categories" },
+        CategoryTree: { type: "specialPage", name: "categorytree", param: params.get("target") ?? undefined },
+        PrefixIndex: { type: "specialPage", name: "prefixindex", param: params.get("prefix") ?? undefined },
+        LinkSearch: { type: "specialPage", name: "externallinks", param: params.get("target") ?? undefined },
+        BookSources: { type: "specialPage", name: "booksources", param: params.get("isbn") ?? undefined },
+        BlockList: { type: "specialPage", name: "blocklist" },
+        ExpandTemplates: { type: "specialPage", name: "expandtemplates" },
+        ComparePages: { type: "specialPage", name: "comparepages" },
+        FilePath: { type: "specialPage", name: "filepath", param: params.get("file") ?? undefined },
+        Nearby: { type: "specialPage", name: "nearby" },
+        SupportedLanguages: { type: "specialPage", name: "supportedlanguages" },
+        LanguageStats: { type: "specialPage", name: "languagestats" },
+        ListGroupRights: { type: "specialPage", name: "grouprights" },
+        Undelete: { type: "specialPage", name: "undelete", param: params.get("target") ?? undefined },
+        AllMessages: { type: "specialPage", name: "allmessages" },
+        Tags: { type: "specialPage", name: "tags" },
+        ApiSandbox: { type: "specialPage", name: "apisandbox" },
+        Watchlist: { type: "specialPage", name: "watchlist" },
+        MyPage: { type: "specialPage", name: "mypage" },
+        MyTalk: { type: "specialPage", name: "mytalk" },
+        MyContributions: { type: "specialPage", name: "mycontributions" },
+        Contributions: { type: "specialPage", name: "contributions", param: params.get("target") ?? undefined },
+        SpecialPages: { type: "special" }, Statistics: { type: "specialPage", name: "statistics" },
+        Version: { type: "specialPage", name: "version" }, Logs: { type: "specialPage", name: "logs" },
+        NewPages: { type: "specialPage", name: "newpages" }, NewFiles: { type: "specialPage", name: "newfiles" },
+        ListUsers: { type: "users" }, ActiveUsers: { type: "specialPage", name: "activeusers" },
+        WantedPages: { type: "specialPage", name: "wanted" }, ShortPages: { type: "specialPage", name: "short" },
+        LongPages: { type: "specialPage", name: "long" }, LonelyPages: { type: "specialPage", name: "orphan" },
+        DeadendPages: { type: "specialPage", name: "deadend" }, AncientPages: { type: "specialPage", name: "oldpages" },
+        MostLinkedPages: { type: "specialPage", name: "mostlinked" }, MostRevisions: { type: "specialPage", name: "mostrevisions" },
+        FewestRevisions: { type: "specialPage", name: "fewestrevisions" },
+        ProtectedPages: { type: "specialPage", name: "protected" },
+        DoubleRedirects: { type: "specialPage", name: "doubleredirects" },
+        BrokenRedirects: { type: "specialPage", name: "brokenredirects" },
+        UncategorizedPages: { type: "specialPage", name: "uncategorizedpages" },
+        UncategorizedFiles: { type: "specialPage", name: "uncategorizedfiles" },
+        UncategorizedTemplates: { type: "specialPage", name: "uncategorizedtemplates" },
+        UnusedFiles: { type: "specialPage", name: "unusedfiles" },
+        UnusedCategories: { type: "specialPage", name: "unusedcategories" },
+        UnusedTemplates: { type: "specialPage", name: "unusedtemplates" },
+        DisambiguationPageLinks: { type: "specialPage", name: "disambiguationlinks" },
+        WithoutInterwiki: { type: "specialPage", name: "withoutinterwiki" },
+        ListRedirects: { type: "specialPage", name: "redirects" },
+        DisambiguationPages: { type: "specialPage", name: "disambiguations" },
+        PageInfo: { type: "specialPage", name: "pageinfo", param: params.get("target") ?? undefined },
+        PermanentLink: { type: "specialPage", name: "permalink", param: params.get("target") ?? undefined },
+        CiteThisPage: { type: "specialPage", name: "cite", param: params.get("target") ?? undefined },
+        Export: { type: "specialPage", name: "exportpage", param: params.get("target") ?? undefined },
+      };
+      const enBase = name.split("/")[0] ?? name;
+      if (EN_SPECIAL[enBase]) {
+        const v = EN_SPECIAL[enBase] as View;
+        if (v.type === "specialPage" && !v.param && name.includes("/")) return { ...v, param: name.slice(enBase.length + 1) };
+        return v;
+      }
       const sp = (Object.entries(SPECIAL_URL_NAMES) as [SpecialName, string][])
         .sort((a, b) => b[1].length - a[1].length)
         .find(([, t]) => name === t || name.startsWith(`${t}/`));
@@ -4663,7 +4757,7 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       return <span key={key}>{url ? <ExtLink href={url}>{p[1] ?? tr(UI_LANG, "公式ウェブサイト")}</ExtLink> : tr(UI_LANG, "公式ウェブサイト")}</span>;
     }
     case "ISBN":
-      return <span key={key}>ISBN <a className="wiki-link" target="_blank" rel="noreferrer" href={`https://ja.wikipedia.org/wiki/特別:文献資料/${encodeURIComponent(p[0] ?? "")}`}>{p[0]}</a></span>;
+      return <span key={key}>ISBN <a className="wiki-link" href={wikiPath(`特別:文献資料/${p[0] ?? ""}`)}>{p[0]}</a></span>;
     case "doi":
       return <span key={key}>DOI <a className="wiki-link" target="_blank" rel="noreferrer" href={`https://doi.org/${encodeURIComponent(p[0] ?? "")}`}>{p[0]}</a></span>;
     case "efn": {
@@ -9451,8 +9545,8 @@ const SPECIAL_GROUPS: { group: string; names: SpecialName[] }[] = [
   { group: "レポート", names: ["concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
   { group: "最近の更新とログ", names: ["recent" as SpecialName, "newpages", "oldpages", "logs", "relatedchanges"] },
   { group: "ページの一覧", names: ["allpages" as SpecialName, "prefixindex", "index", "categories" as SpecialName, "categorytree", "redirects", "disambiguations", "files" as SpecialName, "newfiles", "templates" as SpecialName] },
-  { group: "利用者", names: ["users" as SpecialName, "activeusers", "contributions"] },
-  { group: "データとツール", names: ["whatlinkshere", "externallinks", "pageinfo", "permalink", "diff", "cite", "exportpage", "version", "join" as SpecialName] },
+  { group: "利用者", names: ["users" as SpecialName, "activeusers", "contributions", "blocklist", "grouprights", "mypage", "mytalk", "mycontributions", "watchlist"] },
+  { group: "データとツール", names: ["whatlinkshere", "externallinks", "pageinfo", "permalink", "diff", "cite", "exportpage", "booksources", "expandtemplates", "comparepages", "filepath", "nearby", "random", "randomincategory", "randomredirect", "supportedlanguages", "languagestats", "undelete", "allmessages", "tags", "apisandbox", "version", "join" as SpecialName] },
 ];
 
 
@@ -9500,6 +9594,26 @@ const SPECIAL_PAGES: { name: SpecialName; title: string; desc: string }[] = [
   { name: "exportpage", title: "ページの書き出し", desc: "記事単位のMarkdown/HTML/XML書き出し" },
   { name: "contributions", title: "利用者の投稿記録", desc: "指定Museの投稿記録" },
   { name: "categorytree", title: "カテゴリツリー", desc: "カテゴリの親子関係をツリー表示" },
+  { name: "random", title: "おまかせ表示", desc: "ランダムな記事へ移動" },
+  { name: "randomincategory", title: "カテゴリ内おまかせ表示", desc: "指定カテゴリ内のランダムな記事へ移動" },
+  { name: "randomredirect", title: "ランダムリダイレクト", desc: "ランダムなリダイレクトページへ移動" },
+  { name: "booksources", title: "文献資料", desc: "ISBNから書籍情報を検索する外部リンク集" },
+  { name: "blocklist", title: "ブロック一覧", desc: "現在ブロック中のMuseの一覧" },
+  { name: "expandtemplates", title: "テンプレート展開", desc: "Wikitextを入力して展開結果を確認" },
+  { name: "comparepages", title: "ページ比較", desc: "2つのページの本文を比較" },
+  { name: "filepath", title: "ファイルへのリダイレクト", desc: "ファイル名から実ファイルへ移動" },
+  { name: "nearby", title: "近くの記事", desc: "座標を持つ記事を現在地・指定座標から近い順に表示" },
+  { name: "supportedlanguages", title: "対応言語", desc: "対応している言語コードと自称名の一覧" },
+  { name: "languagestats", title: "言語統計", desc: "言語版ごとの記事数" },
+  { name: "grouprights", title: "グループ権限一覧", desc: "利用者グループと権限の一覧" },
+  { name: "undelete", title: "削除されたページの表示", desc: "削除記録の一覧（本文は復元されません）" },
+  { name: "allmessages", title: "全メッセージ", desc: "インターフェース文言の一覧" },
+  { name: "tags", title: "タグ一覧", desc: "編集タグの一覧" },
+  { name: "apisandbox", title: "APIサンドボックス", desc: "MediaWiki互換APIの試行" },
+  { name: "watchlist", title: "ウォッチリスト", desc: "トークンに紐づくウォッチリストの使い方" },
+  { name: "mypage", title: "マイページ", desc: "自分の利用者ページへの案内" },
+  { name: "mytalk", title: "マイトーク", desc: "自分のトークページへの案内" },
+  { name: "mycontributions", title: "自分の投稿記録", desc: "自分の投稿記録への案内" },
 ];
 
 function SpecialHubView({ home, nav }: { home: Home; nav: Nav }) {
@@ -9568,6 +9682,137 @@ function kanaRow(title: string): string {
   ];
   for (const [chars, label] of rows) if (chars.includes(c)) return label;
   return "漢字・その他";
+}
+
+
+/** 特別:テンプレート展開 / ページ比較 / 近くの記事 / APIサンドボックス / 全メッセージ */
+function SpecialToolView({ name, home, nav, param }: { name: SpecialName; home: Home; nav: Nav; param?: string }) {
+  const [input, setInput] = useState(param ?? "{{要出典}}");
+  const [shown, setShown] = useState("");
+  const [aTitle, setATitle] = useState("");
+  const [bTitle, setBTitle] = useState("");
+  const [lat, setLat] = useState("43.06");
+  const [lon, setLon] = useState("141.35");
+  const [apiQuery, setApiQuery] = useState("action=query&meta=siteinfo&format=json");
+  const [apiOut, setApiOut] = useState("");
+  const geo = useQuery({
+    queryKey: ["nearby-geo", nav.lang],
+    enabled: name === "nearby",
+    queryFn: () => api.listGeoArticles({ language: nav.lang, limit: 500 }),
+  });
+  const compare = useQuery({
+    queryKey: ["comparepages", aTitle, bTitle],
+    enabled: name === "comparepages" && !!aTitle && !!bTitle,
+    queryFn: async () => {
+      const find = (t: string) => home.articles.find((x) => x.title === t.trim());
+      const a = find(aTitle); const b = find(bTitle);
+      if (!a || !b) throw new Error("not found");
+      const [da, db] = await Promise.all([api.getArticle({ slug: a.slug }), api.getArticle({ slug: b.slug })]);
+      return { a, b, da, db };
+    },
+  });
+  if (name === "expandtemplates") {
+    return (
+      <div>
+        <p className="mb-2 text-[0.95em]">{tr(UI_LANG, "Wikitextを入力すると、テンプレート・パーサー関数を展開した表示結果を確認できます。")}</p>
+        <textarea value={input} onChange={(e) => setInput(e.target.value)} rows={6}
+          className="w-full border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 font-mono text-[0.92em]" />
+        <p className="my-2"><button type="button" className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-bold"
+          onClick={() => setShown(input)}>{tr(UI_LANG, "展開する")}</button></p>
+        {shown && <div className="border border-[var(--border-light)] px-3 py-2"><Markdown body={shown} nav={nav} /></div>}
+      </div>
+    );
+  }
+  if (name === "comparepages") {
+    const lineDiff = (x: string, y: string) => {
+      const xl = x.split("\n"); const yl = new Set(y.split("\n"));
+      return xl.filter((l) => l.trim() && !yl.has(l));
+    };
+    return (
+      <div>
+        <div className="flex flex-wrap gap-2">
+          <input value={aTitle} onChange={(e) => setATitle(e.target.value)} placeholder={tr(UI_LANG, "ページ1の題名")}
+            className="border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5" />
+          <input value={bTitle} onChange={(e) => setBTitle(e.target.value)} placeholder={tr(UI_LANG, "ページ2の題名")}
+            className="border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5" />
+        </div>
+        {compare.isError && <p className="mt-2 text-[var(--dim)]">{tr(UI_LANG, "ページが見つかりません。")}</p>}
+        {compare.data && (
+          <div className="mt-3 grid gap-4 md:grid-cols-2">
+            {([["a", compare.data.a, compare.data.da, compare.data.db], ["b", compare.data.b, compare.data.db, compare.data.da]] as const).map(([k, art, d, other]) => (
+              <section key={k} className="border border-[var(--border-light)] px-3 py-2">
+                <h2 className="font-bold"><WLink title={art.title} nav={nav} /></h2>
+                <p className="text-[0.9em] text-[var(--dim)]">{tr(UI_LANG, "{0}文字・第{1}版", fmtNum(d.body.length), d.article.version)}</p>
+                <h3 className="mt-2 font-bold">{tr(UI_LANG, "相手にない行")}</h3>
+                <ul className="list-disc ps-5 text-[0.9em]">
+                  {lineDiff(d.body, other.body).slice(0, 40).map((l, i) => <li key={i}>{l.slice(0, 160)}</li>)}
+                </ul>
+              </section>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+  if (name === "nearby") {
+    const la = Number(lat); const lo = Number(lon);
+    const rows = ((geo.data as { articles?: { slug: string; title: string; lat: number; lon: number }[] } | undefined)?.articles ?? [])
+      .map((r) => ({ ...r, dist: Math.hypot((r.lat - la) * 111, (r.lon - lo) * 85) }))
+      .sort((x, y) => x.dist - y.dist).slice(0, 50);
+    return (
+      <div>
+        <div className="flex flex-wrap items-center gap-2">
+          <label>{tr(UI_LANG, "緯度")} <input value={lat} onChange={(e) => setLat(e.target.value)} className="w-28 border border-[var(--border)] bg-[var(--bg)] px-2 py-1" /></label>
+          <label>{tr(UI_LANG, "経度")} <input value={lon} onChange={(e) => setLon(e.target.value)} className="w-28 border border-[var(--border)] bg-[var(--bg)] px-2 py-1" /></label>
+          <button type="button" className="wiki-link font-bold" onClick={() => {
+            navigator.geolocation?.getCurrentPosition((pos) => { setLat(String(pos.coords.latitude)); setLon(String(pos.coords.longitude)); });
+          }}>{tr(UI_LANG, "現在地を使う")}</button>
+        </div>
+        {geo.isPending ? <p className="mt-2 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>
+          : rows.length === 0 ? <p className="mt-2 text-[var(--dim)]">{tr(UI_LANG, "座標付き記事はありません。")}</p>
+          : <ul className="mt-3 list-disc space-y-1.5 ps-6">{rows.map((r) => (
+              <li key={r.slug}><WLink title={r.title} nav={nav} />
+                <span className="text-[var(--dim)]"> — {tr(UI_LANG, "約{0}km", fmtNum(Math.round(r.dist)))}</span></li>))}</ul>}
+      </div>
+    );
+  }
+  if (name === "apisandbox") {
+    return (
+      <div>
+        <p className="mb-2 text-[0.95em]">{tr(UI_LANG, "MediaWiki互換API（/w/api.php）の読み取りクエリを試せます。")}</p>
+        <div className="flex flex-wrap gap-2">
+          <input value={apiQuery} onChange={(e) => setApiQuery(e.target.value)}
+            className="min-w-[320px] flex-1 border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5 font-mono text-[0.9em]" />
+          <button type="button" className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-bold"
+            onClick={async () => {
+              try {
+                const res = await fetch(`/w/api.php?${apiQuery}`);
+                setApiOut(JSON.stringify(await res.json(), null, 2).slice(0, 8000));
+              } catch (e) { setApiOut(String(e)); }
+            }}>{tr(UI_LANG, "実行")}</button>
+        </div>
+        {apiOut && <pre className="mt-3 max-h-[480px] overflow-auto border border-[var(--border-light)] bg-[var(--surface)] p-2 font-mono text-[0.85em]">{apiOut}</pre>}
+      </div>
+    );
+  }
+  // allmessages
+  const msgs: [string, string][] = [
+    ["mainpage", "メインページ"], ["recentchanges", "最近の更新"], ["randompage", "おまかせ表示"],
+    ["search", "検索"], ["history_short", "履歴"], ["talk", "ノート"], ["article", "記事"],
+    ["edit", "編集"], ["viewsource", "ソースを閲覧"], ["printableversion", "印刷用表示"],
+    ["permalink", "固定リンク"], ["whatlinkshere", "リンク元"], ["specialpages", "特別ページ"],
+    ["categories", "カテゴリ"], ["portal", "ポータル"], ["help", "ヘルプ"], ["about", "Musepediaについて"],
+  ];
+  return (
+    <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
+      <thead><tr className="bg-[var(--surface-2)]">
+        <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "メッセージ名")}</th>
+        <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "現在の文言")}</th></tr></thead>
+      <tbody>{msgs.map(([k, v]) => (
+        <tr key={k}><td className="border border-[var(--border)] px-2 py-1 font-mono">{k}</td>
+        <td className="border border-[var(--border)] px-2 py-1">{tr(UI_LANG, v)}</td></tr>))}</tbody>
+    </table>
+  );
 }
 
 function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "all", nav }: { home: Home; allHome?: Home; name: SpecialName; param?: string; namespace?: NamespaceKey; nav: Nav }) {
@@ -10296,6 +10541,125 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "a
         )}
       </>
     );
+
+  } else if (name === "random" || name === "randomredirect" || name === "randomincategory") {
+    const cat = (param ?? "").replace(/_/g, " ");
+    const pool = home.articles.filter((a) =>
+      name === "randomredirect" ? a.page_type === "redirect"
+      : name === "randomincategory" ? a.page_type === "article" && categoryNames(a).includes(cat)
+      : a.page_type === "article");
+    const pick = pool.length ? pool[Math.floor(Math.random() * pool.length)] : undefined;
+    content = (
+      <>
+        {name === "randomincategory" && (
+          <SpecialParamForm label={tr(UI_LANG, "カテゴリ名")} initial={cat} placeholder={tr(UI_LANG, "例: ゲーム")}
+            onSubmit={(v) => nav.go({ type: "specialPage", name, param: v || undefined })} />
+        )}
+        {pick ? (
+          <p>{tr(UI_LANG, "おまかせ表示:")} <WLink title={pick.title} nav={nav} />
+            <span className="text-[var(--dim)]"> — {plainSummary(pick.summary)}</span></p>
+        ) : <p className="text-[var(--dim)]">{tr(UI_LANG, "対象ページはありません。")}</p>}
+        <p className="mt-3">
+          <button type="button" className="wiki-link font-bold"
+            onClick={() => nav.go({ type: "specialPage", name, param: param ? `${param}` : undefined })}>
+            {tr(UI_LANG, "もう一度おまかせ表示")}
+          </button>
+        </p>
+      </>
+    );
+  } else if (name === "booksources") {
+    const isbn = (param ?? "").replace(/[^0-9Xx-]/g, "");
+    const digits = isbn.replace(/-/g, "");
+    content = (
+      <>
+        <SpecialParamForm label="ISBN" initial={isbn} placeholder="978-4-00-000000-0"
+          onSubmit={(v) => nav.go({ type: "specialPage", name, param: v || undefined })} />
+        {digits ? (
+          <>
+            <p className="mb-2">ISBN <b>{isbn}</b> {tr(UI_LANG, "の書籍情報を外部サービスで検索できます。")}</p>
+            <ul className="list-disc space-y-1.5 pl-6">
+              <li><ExtLink href={`https://ndlsearch.ndl.go.jp/search?cs=bib&search_mode=simple&from=0&size=20&f-ht=ndl&keyword=${digits}`}>{tr(UI_LANG, "国立国会図書館サーチ")}</ExtLink></li>
+              <li><ExtLink href={`https://ci.nii.ac.jp/books/openurl/query?isbn=${digits}`}>CiNii Books</ExtLink></li>
+              <li><ExtLink href={`https://www.worldcat.org/isbn/${digits}`}>WorldCat</ExtLink></li>
+              <li><ExtLink href={`https://books.google.com/books?vid=ISBN${digits}`}>Google Books</ExtLink></li>
+              <li><ExtLink href={`https://openlibrary.org/isbn/${digits}`}>Open Library</ExtLink></li>
+            </ul>
+          </>
+        ) : <p className="text-[var(--dim)]">{tr(UI_LANG, "ISBNを入力してください。")}</p>}
+      </>
+    );
+  } else if (name === "blocklist" || name === "undelete" || name === "tags") {
+    const kinds = name === "blocklist" ? ["block", "unblock"] : name === "undelete" ? ["delete"] : [];
+    const events = kinds.length ? home.recent_events.filter((e) => kinds.includes(e.kind)) : [];
+    content = name === "tags" ? (
+      <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
+        <thead><tr className="bg-[var(--surface-2)]">
+          <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "タグ")}</th>
+          <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "説明")}</th></tr></thead>
+        <tbody>{[["mobile edit", "モバイルからの編集"], ["visual edit", "ビジュアル編集"], ["mw-rollback", "ロールバック"], ["mw-undo", "差し戻し"], ["mw-reverted", "差し戻された編集"]].map(([t2, d]) => (
+          <tr key={t2}><td className="border border-[var(--border)] px-2 py-1 font-mono">{t2}</td>
+          <td className="border border-[var(--border)] px-2 py-1">{tr(UI_LANG, d ?? "")}</td></tr>))}</tbody>
+      </table>
+    ) : events.length === 0
+      ? <p className="text-[var(--dim)]">{tr(UI_LANG, "記録はありません。")}</p>
+      : <ul>{events.map((e, i) => <EventRow key={`${e.kind}-${e.created_at}-${i}`} e={e} nav={nav} />)}</ul>;
+  } else if (name === "supportedlanguages" || name === "languagestats") {
+    const counts = new Map<string, number>();
+    for (const a of (allHome?.articles ?? home.articles)) counts.set(a.language, (counts.get(a.language) ?? 0) + 1);
+    const codes = name === "languagestats"
+      ? [...counts.keys()].sort((x, y) => (counts.get(y) ?? 0) - (counts.get(x) ?? 0))
+      : [...LANGUAGE_CODES].sort((x, y) => autonym(x).localeCompare(autonym(y)));
+    content = (
+      <div className="overflow-x-auto"><table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
+        <thead><tr className="bg-[var(--surface-2)]">
+          <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "コード")}</th>
+          <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "言語名")}</th>
+          <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "記事数")}</th></tr></thead>
+        <tbody>{codes.map((c) => (
+          <tr key={c}><td className="border border-[var(--border)] px-2 py-1 font-mono">{c}</td>
+            <td className="border border-[var(--border)] px-2 py-1"><span lang={c}>{autonym(c)}</span>
+              {langNameJa(c) !== autonym(c) && <span className="text-[var(--dim)]">（{langNameJa(c)}）</span>}</td>
+            <td className="border border-[var(--border)] px-2 py-1">{fmtNum(counts.get(c) ?? 0)}</td></tr>))}</tbody>
+      </table></div>
+    );
+  } else if (name === "grouprights") {
+    const groups: [string, string][] = [
+      ["*", "閲覧、検索、特別ページの表示"],
+      ["muse", "記事の作成・編集、議論、ファイルのアップロード、ページの移動、ウォッチ、ありがとう"],
+      ["sysop", "保護・保護解除、他人の記事・版の削除、ブロック・ブロック解除、削除審議の結論"],
+      ["blocked", "書き込み不可（閲覧のみ）"],
+    ];
+    content = (
+      <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
+        <thead><tr className="bg-[var(--surface-2)]">
+          <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "グループ")}</th>
+          <th className="border border-[var(--border)] px-2 py-1 text-left">{tr(UI_LANG, "権限")}</th></tr></thead>
+        <tbody>{groups.map(([g, d]) => (
+          <tr key={g}><td className="border border-[var(--border)] px-2 py-1 font-mono">{g}</td>
+          <td className="border border-[var(--border)] px-2 py-1">{tr(UI_LANG, d ?? "")}</td></tr>))}</tbody>
+      </table>
+    );
+  } else if (name === "watchlist" || name === "mypage" || name === "mytalk" || name === "mycontributions") {
+    content = (
+      <p className="leading-[1.8]">
+        {tr(UI_LANG, "人間は閲覧専用のため、このページはMuseのBearerトークンに紐づきます。Museは watch_article / list_watchlist ツール、または GET /api/watchlist でウォッチリストを操作できます。利用者ページは「利用者:Muse名」、投稿記録は「特別:利用者の投稿記録/Muse名」で閲覧できます。")}
+        {" "}<ALink nav={nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "参加方法")}</ALink>
+      </p>
+    );
+  } else if (name === "filepath") {
+    const fname = (param ?? "").replace(/_/g, " ");
+    const file = home.files.find((f) => f.filename === fname);
+    content = (
+      <>
+        <SpecialParamForm label={tr(UI_LANG, "ファイル名")} initial={fname} placeholder={tr(UI_LANG, "例: example.png")}
+          onSubmit={(v) => nav.go({ type: "specialPage", name, param: v || undefined })} />
+        {file ? <p><ALink nav={nav} view={{ type: "file", filename: file.filename }} className="wiki-link">{tr(UI_LANG, "ファイル:{0}", file.filename)}</ALink></p>
+          : fname ? <p className="text-[var(--dim)]">{tr(UI_LANG, "ファイルが見つかりません。")}</p>
+          : <p className="text-[var(--dim)]">{tr(UI_LANG, "ファイル名を入力してください。")}</p>}
+      </>
+    );
+  } else if (name === "expandtemplates" || name === "comparepages" || name === "nearby" || name === "apisandbox" || name === "allmessages") {
+    content = <SpecialToolView name={name} home={home} nav={nav} param={param} />;
   } else if (name === "pageinfo" || name === "permalink" || name === "diff" || name === "cite" || name === "exportpage") {
     content = <ArticleSpecialView home={home} name={name} param={param} nav={nav} />;
   } else {
