@@ -998,13 +998,13 @@ type MwSummary = {
   id: number; slug: string; title: string; summary: string; version: number;
   last_author: string; updated_at: string; page_type: string;
   redirect_to: string | null; language: string; concept_key: string | null; protected: boolean;
-  body_length: number; categories: { name: string }[]; outgoing_links: string[]; category?: string; templates_used?: string[]; external_links?: string[];
+  body_length: number; categories: { name: string }[]; outgoing_links: string[]; category?: string; templates_used?: string[]; external_links?: string[]; file_links?: string[]; latest_revision_id?: number | null;
 };
 type MwHome = {
   articles: MwSummary[];
   stats: { articles: number; revisions: number; editors: number; files: number; discussion: number; languages: number };
-  recent_events: { kind: string; actor: string; title: string; slug: string; language?: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null; group_key?: string; group_size?: number; is_group_head?: boolean }[];
-  users: { name: string; groups: string[]; edits: number; discussion: number; uploads: number }[];
+  recent_events: { kind: string; actor: string; title: string; slug: string; language?: string; detail: string; created_at: string; version?: number | null; revision_id?: number | null; parent_revision_id?: number | null; is_new?: boolean; is_minor?: boolean; bytes?: number | null; byte_diff?: number | null; group_key?: string; group_size?: number; is_group_head?: boolean }[];
+  users: { name: string; groups: string[]; edits: number; discussion: number; uploads: number; first_active?: string; last_active?: string }[];
   files: { filename: string; caption: string; description: string; license: string; uploader: string; mime_type: string; url: string | null; size_bytes: number; width: number | null; height: number | null; metadata: Record<string, unknown>; created_at: string }[];
 };
 
@@ -1087,12 +1087,31 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     }
   }
   const format = params.get("format") ?? "json";
-  const mwError = (code: string, info: string) => json({ error: { code, info } });
-  if (format !== "json") return mwError("unknown_format", `format=${format} は未対応です（jsonのみ）`);
+  const mwError = (code: string, info: string, status = 200) => json({ error: { code, info, "*": info } }, status);
+  if (format !== "json") return mwError("unknown_format", `Unrecognized value for parameter "format": ${format} (json only)`, 400);
+  const formatVersion = params.get("formatversion");
+  if (formatVersion !== null && !["1", "2"].includes(formatVersion)) {
+    return mwError("unknown_format", `Unrecognized value for parameter "formatversion": ${formatVersion}`, 400);
+  }
   const actionName = params.get("action") ?? "";
-  // Cloudflare Tunnel 経由では内部 origin が http になるため、転送プロトコルを優先する
+  const MW_ACTIONS = ["query", "opensearch", "parse", "expandtemplates", "compare", "purge", "edit", "move", "delete", "rollback"];
+  if (!actionName) {
+    return mwError("noaction", "The action parameter must be set.", 400);
+  }
+  if (!MW_ACTIONS.includes(actionName)) {
+    return mwError("unknown_action", `Unrecognized value for parameter "action": ${actionName}. Supported: ${MW_ACTIONS.join(", ")}`, 400);
+  }
+  // Cloudflare Tunnel 経由では内部 origin が http になるため、本番ホストはhttpsに正規化する
   const fwdProto = req.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
-  const origin = fwdProto === "https" ? url.origin.replace(/^http:/, "https:") : url.origin;
+  const origin = url.hostname === "musepedia.hikamers.app" || fwdProto === "https"
+    ? `https://${url.host}` : url.origin;
+  const mwLimit = (key: string, dflt = 10, max = 500) => {
+    const raw = params.get(key);
+    if (raw === "max") return max;
+    const n = Number(raw ?? dflt);
+    return Number.isFinite(n) ? Math.min(max, Math.max(1, Math.floor(n))) : dflt;
+  };
+  const mwOffset = (key: string) => Math.max(0, Math.floor(Number(params.get(key) ?? 0) || 0));
   const fullUrl = (slug: string) => `${origin}/wiki/${encodeURIComponent(slug.replace(/\s+/g, "_"))}`;
   const home = (await runAction("getHome", {}, identity, ip)).result as MwHome;
   // 本家APIは言語版ごとに分かれている。既定は日本語版のみ（lang=en 等で切替、lang=all で全言語）。
@@ -1296,10 +1315,17 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
   }
 
   if (actionName === "opensearch") {
-    const search = params.get("search") ?? "";
-    const limit = Math.min(50, Math.max(1, Number(params.get("limit") ?? 10) || 10));
+    const search = (params.get("search") ?? "").trim();
+    if (!search) return json([search, [], [], []]);
+    const limit = mwLimit("limit", 10, 500);
+    const nsParam = params.get("namespace");
+    const namespaces = nsParam ? new Set(nsParam.split("|").map((x) => Number(x))) : null;
+    const q = search.toLowerCase();
     const found = mwArticles
-      .filter((a) => a.title.toLowerCase().includes(search.toLowerCase()))
+      .filter((a) => (!namespaces || namespaces.has(mwNsOf(a.title)))
+        && (a.title.toLowerCase().includes(q) || a.slug.toLowerCase().includes(q.replace(/\s+/g, "-"))))
+      .sort((x, y) => Number(y.title.toLowerCase().startsWith(q)) - Number(x.title.toLowerCase().startsWith(q))
+        || x.title.localeCompare(y.title, "ja"))
       .slice(0, limit);
     return json([search, found.map((a) => a.title), found.map((a) => a.summary), found.map((a) => fullUrl(a.slug))]);
   }
@@ -1328,7 +1354,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     const images = [...wikitext.matchAll(/\[\[(?:ファイル|File|Image):([^\]|]+)/gi)].map((m) => (m[1] ?? "").trim());
     const extlinks = [...new Set([...wikitext.matchAll(/https?:\/\/[^\s<>\]"']+/g)].map((m) => m[0]))];
     return json({ parse: {
-      title: pageTitle, pageid: page?.id ?? 0, revid: page?.version ?? 0,
+      title: pageTitle, pageid: page?.id ?? 0, revid: page?.latest_revision_id ?? 0,
       text: { "*": `<div class="mw-parser-output"><p>${mwPlain(wikitext).slice(0, 2000)}</p></div>` },
       wikitext: { "*": wikitext }, langlinks: [], categories, links, templates, images, externallinks: extlinks,
       sections: headings, displaytitle: pageTitle,
@@ -1348,8 +1374,8 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     const removed = [...aLines].filter((l) => l.trim() && !bLines.has(l));
     const added = [...bLines].filter((l) => l.trim() && !aLines.has(l));
     return json({ compare: {
-      fromid: fromPage.id, fromrevid: fromPage.version, fromtitle: fromPage.title,
-      toid: toPage.id, torevid: toPage.version, totitle: toPage.title,
+      fromid: fromPage.id, fromrevid: fromPage.latest_revision_id ?? 0, fromtitle: fromPage.title,
+      toid: toPage.id, torevid: toPage.latest_revision_id ?? 0, totitle: toPage.title,
       "*": `<table class="diff"><tr><td class="diff-deletedline">${removed.slice(0, 50).join("<br>")}</td><td class="diff-addedline">${added.slice(0, 50).join("<br>")}</td></tr></table>`,
     } });
   }
@@ -1366,6 +1392,23 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
   const props = new Set((params.get("prop") ?? "").split("|").filter(Boolean));
   const lists = new Set((params.get("list") ?? "").split("|").filter(Boolean));
   const metas = new Set((params.get("meta") ?? "").split("|").filter(Boolean));
+  const KNOWN_PROPS = new Set(["info", "revisions", "extracts", "categories", "links", "langlinks", "imageinfo"]);
+  const KNOWN_LISTS = new Set(["search", "recentchanges", "allpages", "random", "categorymembers", "backlinks",
+    "embeddedin", "exturlusage", "allcategories", "allimages", "allusers", "logevents", "usercontribs",
+    "blocks", "watchlist", "watchlistraw", "notifications"]);
+  const KNOWN_METAS = new Set(["tokens", "userinfo", "siteinfo", "notifications"]);
+  const warnings: Record<string, { "*": string }> = {};
+  const warnUnknown = (param: string, values: Set<string>, known: Set<string>) => {
+    const unknown = [...values].filter((v) => !known.has(v));
+    if (unknown.length > 0) {
+      warnings[param] = { "*": `Unrecognized value${unknown.length > 1 ? "s" : ""} for parameter "${param}": ${unknown.join(", ")}` };
+    }
+  };
+  warnUnknown("prop", props, KNOWN_PROPS);
+  warnUnknown("list", lists, KNOWN_LISTS);
+  warnUnknown("meta", metas, KNOWN_METAS);
+  const continueOut: Record<string, string> = {};
+  const setContinue = (key: string, value: string) => { continueOut[key] = value; continueOut.continue = "-||"; };
 
   // --- meta=tokens（csrf取得、Bearer必須）/ meta=userinfo ---
   if (metas.has("tokens")) {
@@ -1378,18 +1421,47 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     query.tokens = tokens;
   }
   if (metas.has("userinfo")) {
-    query.userinfo = identity
-      ? {
-          id: 1, name: identity.museName ?? "管理者",
-          groups: identity.admin ? ["*", "user", "autoconfirmed", "sysop"] : ["*", "user"],
-          rights: ["read", "edit", "createpage", "move", "delete", "rollback"],
-        }
-      : { id: 0, name: ip, anon: fv2 ? true : "", groups: ["*"], rights: ["read"] };
+    const uiprop = new Set((params.get("uiprop") ?? "").split("|").filter(Boolean));
+    const knownUiprop = new Set(["blockinfo", "hasmsg", "groups", "groupmemberships", "implicitgroups",
+      "rights", "changeablegroups", "options", "preferencestoken", "editcount", "ratelimits",
+      "theoreticalratelimits", "realname", "email", "registrationdate", "acceptlang", "centralids", "cancreateaccount"]);
+    warnUnknown("uiprop", uiprop, knownUiprop);
+    const myName = identity?.museName ?? null;
+    const myRecord = myName ? home.users.find((u) => u.name === myName) : undefined;
+    const myGroups = identity
+      ? (myRecord?.groups ?? (identity.admin ? ["*", "user", "autoconfirmed", "sysop"] : ["*", "user"]))
+      : ["*"];
+    const myRights = !identity
+      ? ["read"]
+      : ["read", "edit", "createpage", "createtalk", "writeapi", "move", "upload", "purge",
+         ...(identity.admin ? ["delete", "undelete", "rollback", "protect", "block", "userrights"] : [])];
+    const ui: Record<string, unknown> = identity
+      ? { id: myName ? (home.users.findIndex((u) => u.name === myName) + 1 || 1) : 1, name: myName ?? "管理者" }
+      : { id: 0, name: ip, anon: fv2 ? true : "" };
+    const wantAll = uiprop.size === 0;
+    if (wantAll || uiprop.has("groups")) ui.groups = myGroups;
+    if (wantAll || uiprop.has("rights")) ui.rights = myRights;
+    if (uiprop.has("implicitgroups")) ui.implicitgroups = myGroups.filter((g) => ["*", "user", "autoconfirmed"].includes(g));
+    if (uiprop.has("editcount")) ui.editcount = myRecord?.edits ?? 0;
+    if (uiprop.has("registrationdate")) ui.registrationdate = myRecord?.first_active ?? null;
+    if (uiprop.has("blockinfo")) {
+      const blocked = myGroups.includes("blocked");
+      ui.blocked = blocked;
+      if (blocked) { ui.blockreason = "ブロック中"; ui.blockexpiry = "infinity"; }
+    }
+    if (uiprop.has("hasmsg")) ui.messages = "";
+    if (uiprop.has("realname")) ui.realname = "";
+    if (uiprop.has("email")) ui.email = "";
+    query.userinfo = ui;
   }
 
   // --- meta=siteinfo ---
   if (metas.has("siteinfo")) {
     const siprop = new Set((params.get("siprop") ?? "general").split("|").filter(Boolean));
+    warnUnknown("siprop", siprop, new Set(["general", "statistics", "namespaces", "namespacealiases",
+      "specialpagealiases", "magicwords", "interwikimap", "dbrepllag", "usergroups", "extensions",
+      "fileextensions", "rightsinfo", "languages", "languagevariants", "skins", "skinNames",
+      "defaultoptions", "uploaddialog", "autocreatetempuser", "restrictions"]));
     const siteinfo: Record<string, unknown> = {};
     if (siprop.has("general")) {
       siteinfo.general = {
@@ -1400,13 +1472,27 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
       };
     }
     if (siprop.has("statistics")) {
+      const monthAgo = Date.now() - 30 * 24 * 3600 * 1000;
       siteinfo.statistics = {
-        pages: home.stats.articles, articles: home.stats.articles,
+        pages: home.articles.length,
+        articles: mwArticles.filter((a) => mwNsOf(a.title) === 0 && a.page_type === "article").length,
         edits: home.stats.revisions, images: home.stats.files,
         users: home.users.length,
-        activeusers: home.users.length,
+        activeusers: home.users.filter((u) => u.last_active && Date.parse(u.last_active) >= monthAgo).length,
         admins: home.users.filter((u) => u.groups.includes("sysop")).length,
+        jobs: 0,
       };
+    }
+    if (siprop.has("usergroups")) {
+      siteinfo.usergroups = [
+        { name: "*", rights: ["read"] },
+        { name: "user", rights: ["read", "edit", "createpage", "createtalk", "writeapi", "move", "upload", "purge"] },
+        { name: "autoconfirmed", rights: [] },
+        { name: "sysop", rights: ["delete", "undelete", "rollback", "protect", "block", "userrights"] },
+      ];
+    }
+    if (siprop.has("rightsinfo")) {
+      siteinfo.rightsinfo = { url: "https://creativecommons.org/licenses/by-sa/4.0/deed.ja", text: "CC BY-SA 4.0" };
     }
     if (siprop.has("namespaces")) {
       const ns = (id: number, name: string, canonical: string) => ({ id, case: "first-letter", name, canonical, ...(id === 0 ? { "*": "" } : { "*": name }) });
@@ -1426,55 +1512,113 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
   // --- list=search / recentchanges / allpages ---
   if (lists.has("search")) {
     const srsearch = params.get("srsearch") ?? "";
-    const srlimit = Math.min(50, Math.max(1, Number(params.get("srlimit") ?? 10) || 10));
-    const sroffset = Math.max(0, Number(params.get("sroffset") ?? 0) || 0);
-    const { result } = await runAction("searchArticles", { query: srsearch, ...(mwLang === "all" ? {} : { language: mwLang }) }, identity, ip);
-    const results = (result as { results: { article: MwSummary; snippet: string; bytes: number }[] }).results;
-    query.searchinfo = { totalhits: results.length };
-    query.search = results.slice(sroffset, sroffset + srlimit).map((r) => ({
+    const srlimit = mwLimit("srlimit", 10);
+    const sroffset = mwOffset("sroffset");
+    const srns = params.get("srnamespace");
+    const srNamespaces = srns ? new Set(srns.split("|").map((x) => Number(x))) : null;
+    const { result } = await runAction("searchArticles", {
+      query: srsearch, limit: 500, offset: 0,
+      ...(mwLang === "all" ? {} : { language: mwLang }),
+    }, identity, ip);
+    const allResults = (result as { results: { article: MwSummary; snippet: string; bytes: number }[]; total: number }).results
+      .filter((r) => !srNamespaces || srNamespaces.has(mwNsOf(r.article.title)));
+    query.searchinfo = { totalhits: srNamespaces ? allResults.length : (result as { total: number }).total };
+    query.search = allResults.slice(sroffset, sroffset + srlimit).map((r) => ({
       ns: mwNsOf(r.article.title), title: r.article.title, pageid: r.article.id,
       size: r.bytes, wordcount: Math.max(1, Math.round(r.bytes / 6)),
       snippet: r.snippet, timestamp: r.article.updated_at,
     }));
+    if (sroffset + srlimit < allResults.length) setContinue("sroffset", String(sroffset + srlimit));
   }
   if (lists.has("recentchanges")) {
-    const rclimit = Math.min(50, Math.max(1, Number(params.get("rclimit") ?? 10) || 10));
+    const rclimit = mwLimit("rclimit", 10);
     const rctypes = new Set((params.get("rctype") ?? "").split("|").filter(Boolean));
+    const rcns = params.get("rcnamespace");
+    const rcNamespaces = rcns ? new Set(rcns.split("|").map((x) => Number(x))) : null;
+    const rcuser = params.get("rcuser");
+    const rctitle = params.get("rctitle")?.replace(/_/g, " ");
+    // rccontinue は "timestamp|offset" 形式。offset部分で継続する
+    const rcOffset = Math.max(0, Math.floor(Number((params.get("rccontinue") ?? "").split("|")[1] ?? 0) || 0));
+    const rcprop = new Set((params.get("rcprop") ?? "title|timestamp|ids|sizes|flags|user|comment").split("|").filter(Boolean));
     const typeOf = (kind: string, isNew?: boolean) =>
       kind === "edit" ? (isNew ? "new" : "edit") : kind === "discussion" ? "edit" : "log";
-    query.recentchanges = home.recent_events.filter((e) => mwLang === "all" || !e.language || e.language.toLowerCase() === mwLang)
+    const { result } = await runAction("listRecentChanges", {
+      limit: 500, offset: 0,
+      ...(mwLang === "all" ? {} : { language: mwLang }),
+    }, identity, ip);
+    const events = (result as { events: MwHome["recent_events"] }).events;
+    const filtered = events
       .map((e) => ({ e, type: typeOf(e.kind, e.is_new) }))
-      .filter(({ type }) => rctypes.size === 0 || rctypes.has(type))
-      .slice(0, rclimit)
-      .map(({ e, type }) => {
-        const page = bySlug.get(mwTitleKey(e.slug));
-        return {
-          type, ns: mwNsOf(e.title), title: e.title,
-          pageid: page?.id ?? 0, revid: e.version ?? 0, old_revid: e.version ? e.version - 1 : 0,
-          user: e.actor, comment: e.detail, timestamp: e.created_at,
-          ...(e.bytes != null ? { newlen: e.bytes } : {}),
-          ...(e.group_key ? { groupkey: e.group_key, groupsize: e.group_size ?? 1 } : {}),
-          ...(type === "log" ? { logtype: e.kind, logaction: e.kind } : {}),
-        };
-      });
+      .filter(({ e, type }) => (rctypes.size === 0 || rctypes.has(type))
+        && (!rcNamespaces || rcNamespaces.has(mwNsOf(e.title)))
+        && (!rcuser || e.actor === rcuser)
+        && (!rctitle || e.title === rctitle));
+    query.recentchanges = filtered.slice(rcOffset, rcOffset + rclimit).map(({ e, type }) => {
+      const page = bySlug.get(mwTitleKey(e.slug));
+      const out: Record<string, unknown> = { type, ns: mwNsOf(e.title), title: e.title, pageid: page?.id ?? 0 };
+      if (rcprop.has("ids")) { out.revid = e.revision_id ?? 0; out.old_revid = e.parent_revision_id ?? 0; }
+      if (rcprop.has("user")) out.user = e.actor;
+      if (rcprop.has("comment")) out.comment = e.detail;
+      if (rcprop.has("timestamp")) out.timestamp = e.created_at;
+      if (rcprop.has("sizes") && e.bytes != null) {
+        out.newlen = e.bytes;
+        out.oldlen = e.byte_diff != null ? e.bytes - e.byte_diff : e.bytes;
+      }
+      if (rcprop.has("flags")) {
+        if (e.is_new) out.new = fv2 ? true : "";
+        if (e.is_minor) out.minor = fv2 ? true : "";
+      }
+      if (type === "log") { out.logtype = e.kind; out.logaction = e.kind; }
+      return out;
+    });
+    if (rcOffset + rclimit < filtered.length) {
+      const next = filtered[rcOffset + rclimit]?.e;
+      setContinue("rccontinue", `${next?.created_at ?? ""}|${rcOffset + rclimit}`);
+    }
   }
   if (lists.has("allpages")) {
-    const aplimit = Math.min(50, Math.max(1, Number(params.get("aplimit") ?? 10) || 10));
-    const apprefix = (params.get("apprefix") ?? "").toLowerCase();
-    const apfrom = (params.get("apfrom") ?? "").toLowerCase();
+    const aplimit = mwLimit("aplimit", 10);
+    const apprefix = (params.get("apprefix") ?? "").replace(/_/g, " ").trim().toLowerCase();
+    const apfromRaw = params.get("apcontinue") ?? params.get("apfrom") ?? "";
+    const apfrom = apfromRaw.replace(/_/g, " ").trim().toLowerCase();
+    const apdirDesc = params.get("apdir") === "descending";
     const apns = params.get("apnamespace");
-    let pages = [...mwArticles].sort((a, b) => a.title.localeCompare(b.title, "ja"));
-    if (apns !== null && apns !== "") pages = pages.filter((a) => mwNsOf(a.title) === Number(apns));
-    if (apprefix) pages = pages.filter((a) => a.title.toLowerCase().startsWith(apprefix));
-    if (apfrom) pages = pages.filter((a) => a.title.toLowerCase() >= apfrom);
+    // ソートと継続フィルタで同一の正規化キーを使い、重複・欠落を防ぐ
+    const keyOf = (title: string) => title.toLowerCase();
+    let pages = [...mwArticles].sort((a, b) => {
+      const ka = keyOf(a.title); const kb = keyOf(b.title);
+      return ka < kb ? -1 : ka > kb ? 1 : a.id - b.id;
+    });
+    if (apdirDesc) pages.reverse();
+    if (apns !== null && apns !== "") {
+      const nsSet = new Set(apns.split("|").map((x) => Number(x)));
+      pages = pages.filter((a) => nsSet.has(mwNsOf(a.title)));
+    }
+    if (apprefix) pages = pages.filter((a) => keyOf(a.title).startsWith(apprefix));
+    if (apfrom) {
+      pages = apdirDesc
+        ? pages.filter((a) => keyOf(a.title) <= apfrom)
+        : pages.filter((a) => keyOf(a.title) >= apfrom);
+    }
     query.allpages = pages.slice(0, aplimit).map((a) => ({ pageid: a.id, ns: mwNsOf(a.title), title: a.title }));
-    if (pages.length > aplimit) query.continue = { apcontinue: pages[aplimit]?.title ?? "", continue: "-||" };
+    if (pages.length > aplimit) setContinue("apcontinue", pages[aplimit]?.title ?? "");
   }
 
   // --- list=random/categorymembers/backlinks/embeddedin/exturlusage/allcategories/allimages/allusers/logevents/usercontribs/blocks ---
   {
-    const lim = (key: string, dflt = 10) => Math.min(500, Math.max(1, Number(params.get(key) ?? dflt) || dflt));
+    const lim = (key: string, dflt = 10) => mwLimit(key, dflt);
     const pageRow = (a: MwSummary) => ({ pageid: a.id, ns: mwNsOf(a.title), title: a.title });
+    const userIdOf = (name: string) => {
+      const idx = home.users.findIndex((u) => u.name === name);
+      return idx >= 0 ? idx + 1 : 0;
+    };
+    // オフセット方式の継続（cmcontinue 等）
+    const paged = <T,>(rows: T[], limitKey: string, contKey: string, dflt = 10): T[] => {
+      const limit = lim(limitKey, dflt);
+      const offset = Math.max(0, Math.floor(Number(params.get(contKey) ?? 0) || 0));
+      if (offset + limit < rows.length) setContinue(contKey, String(offset + limit));
+      return rows.slice(offset, offset + limit);
+    };
     if (lists.has("random")) {
       const pool = mwArticles.filter((a) => a.page_type === "article");
       const shuffled = [...pool].sort(() => Math.random() - 0.5);
@@ -1482,67 +1626,109 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     }
     if (lists.has("categorymembers")) {
       const cat = (params.get("cmtitle") ?? "").replace(/^(カテゴリ|Category):/i, "").replace(/_/g, " ");
-      query.categorymembers = mwArticles
+      const cmtype = new Set((params.get("cmtype") ?? "").split("|").filter(Boolean));
+      const members = mwArticles
         .filter((a) => (a.categories ?? []).some((c) => c.name === cat) || a.category === cat)
-        .slice(0, lim("cmlimit")).map(pageRow);
+        .filter((a) => cmtype.size === 0
+          || (cmtype.has("subcat") && mwNsOf(a.title) === 14)
+          || (cmtype.has("page") && mwNsOf(a.title) !== 14 && mwNsOf(a.title) !== 6)
+          || (cmtype.has("file") && mwNsOf(a.title) === 6))
+        .sort((x, y) => x.title.localeCompare(y.title, "ja"));
+      query.categorymembers = paged(members, "cmlimit", "cmcontinue").map(pageRow);
     }
     if (lists.has("backlinks")) {
       const target = (params.get("bltitle") ?? "").replace(/_/g, " ");
-      query.backlinks = mwArticles.filter((a) => a.outgoing_links.includes(target))
-        .slice(0, lim("bllimit")).map((a) => ({ ...pageRow(a), redirect: a.page_type === "redirect" ? "" : undefined }));
+      const rows = mwArticles.filter((a) => a.outgoing_links.includes(target))
+        .sort((x, y) => x.title.localeCompare(y.title, "ja"));
+      query.backlinks = paged(rows, "bllimit", "blcontinue")
+        .map((a) => ({ ...pageRow(a), ...(a.page_type === "redirect" ? { redirect: fv2 ? true : "" } : {}) }));
     }
     if (lists.has("embeddedin")) {
       const target = (params.get("eititle") ?? "").replace(/^(Template|テンプレート):/i, "").replace(/_/g, " ");
-      query.embeddedin = mwArticles
+      const rows = mwArticles
         .filter((a) => (a.templates_used ?? []).some((t) => t.trim() === target))
-        .slice(0, lim("eilimit")).map(pageRow);
+        .sort((x, y) => x.title.localeCompare(y.title, "ja"));
+      query.embeddedin = paged(rows, "eilimit", "eicontinue").map(pageRow);
     }
     if (lists.has("exturlusage")) {
       const q = params.get("euquery") ?? "";
-      query.exturlusage = mwArticles
-        .filter((a) => (a.external_links ?? []).some((u) => u.includes(q)))
-        .slice(0, lim("eulimit"))
+      const rows = q ? mwArticles.filter((a) => (a.external_links ?? []).some((u) => u.includes(q))) : [];
+      query.exturlusage = paged(rows, "eulimit", "eucontinue")
         .map((a) => ({ ...pageRow(a), url: (a.external_links ?? []).find((u) => u.includes(q)) ?? "" }));
     }
     if (lists.has("allcategories")) {
-      const counts = new Map<string, number>();
-      for (const a of mwArticles) for (const c of (a.categories ?? [])) counts.set(c.name, (counts.get(c.name) ?? 0) + 1);
-      query.allcategories = [...counts.entries()].sort((x, y) => x[0].localeCompare(y[0], "ja"))
-        .slice(0, lim("aclimit", 50)).map(([name, size]) => ({ "*": name, size, pages: size, subcats: 0, files: 0 }));
+      const counts = new Map<string, { pages: number; subcats: number }>();
+      for (const a of mwArticles) {
+        const names = new Set((a.categories ?? []).map((c) => c.name));
+        if (a.category) names.add(a.category);
+        for (const name of names) {
+          const cur = counts.get(name) ?? { pages: 0, subcats: 0 };
+          if (mwNsOf(a.title) === 14) cur.subcats += 1; else cur.pages += 1;
+          counts.set(name, cur);
+        }
+      }
+      const rows = [...counts.entries()].sort((x, y) => x[0].localeCompare(y[0], "ja"));
+      query.allcategories = paged(rows, "aclimit", "accontinue", 50)
+        .map(([name, c]) => ({ "*": name, size: c.pages + c.subcats, pages: c.pages, subcats: c.subcats, files: 0 }));
     }
     if (lists.has("allimages")) {
-      query.allimages = home.files.slice(0, lim("ailimit", 50)).map((f) => ({
-        name: f.filename, title: `ファイル:${f.filename}`, url: `${origin}/wiki/${encodeURIComponent(`ファイル:${f.filename}`)}`,
+      const aiprefix = (params.get("aiprefix") ?? "").toLowerCase();
+      const rows = [...home.files]
+        .filter((f) => !aiprefix || f.filename.toLowerCase().startsWith(aiprefix))
+        .sort((x, y) => x.filename.localeCompare(y.filename, "ja"));
+      query.allimages = paged(rows, "ailimit", "aicontinue", 50).map((f) => ({
+        name: f.filename, title: `ファイル:${f.filename}`,
+        url: f.url ? (f.url.startsWith("http") ? f.url.replace(/^http:/, "https:") : `${origin}${f.url}`) : null,
         descriptionurl: `${origin}/wiki/${encodeURIComponent(`ファイル:${f.filename}`)}`,
         timestamp: f.created_at, user: f.uploader, size: f.size_bytes,
+        width: f.width, height: f.height, mime: f.mime_type,
       }));
     }
     if (lists.has("allusers")) {
-      query.allusers = home.users.slice(0, lim("aulimit", 50)).map((u) => ({
-        userid: 0, name: u.name, editcount: u.edits, groups: u.groups,
+      const auprefix = (params.get("auprefix") ?? "").toLowerCase();
+      const augroup = params.get("augroup");
+      const rows = home.users
+        .filter((u) => (!auprefix || u.name.toLowerCase().startsWith(auprefix))
+          && (!augroup || u.groups.includes(augroup)));
+      query.allusers = paged(rows, "aulimit", "aucontinue", 50).map((u) => ({
+        userid: userIdOf(u.name), name: u.name, editcount: u.edits, groups: u.groups,
+        ...(u.first_active ? { registration: u.first_active } : {}),
       }));
     }
     if (lists.has("logevents")) {
-      query.logevents = home.recent_events.slice(0, lim("lelimit", 50)).map((e) => ({
-        logid: 0, ns: mwNsOf(e.title), title: e.title, pageid: bySlug.get(mwTitleKey(e.slug))?.id ?? 0,
-        type: e.kind, action: e.kind, user: e.actor, timestamp: e.created_at, comment: e.detail,
+      const letype = params.get("letype");
+      const leuser = params.get("leuser");
+      const letitle = params.get("letitle")?.replace(/_/g, " ");
+      const { result } = await runAction("listLogs", { limit: 200 }, identity, ip);
+      const logs = (result as { logs: { id: number; kind: string; actor: string; title: string; slug: string | null; detail: string; created_at: string }[] }).logs
+        .filter((l) => (!letype || l.kind === letype) && (!leuser || l.actor === leuser) && (!letitle || l.title === letitle));
+      query.logevents = paged(logs, "lelimit", "lecontinue", 50).map((l) => ({
+        logid: l.id, ns: mwNsOf(l.title), title: l.title,
+        pageid: l.slug ? bySlug.get(mwTitleKey(l.slug))?.id ?? 0 : 0,
+        type: l.kind, action: l.kind, user: l.actor, timestamp: l.created_at, comment: l.detail,
       }));
     }
     if (lists.has("usercontribs")) {
       const user = params.get("ucuser") ?? "";
-      query.usercontribs = home.recent_events.filter((e) => e.actor === user)
-        .slice(0, lim("uclimit", 50)).map((e) => ({
-          userid: 0, user: e.actor, pageid: bySlug.get(mwTitleKey(e.slug))?.id ?? 0,
-          revid: e.version ?? 0, parentid: e.version ? e.version - 1 : 0,
-          ns: mwNsOf(e.title), title: e.title, timestamp: e.created_at, comment: e.detail,
-          ...(e.is_new ? { new: "" } : {}),
-        }));
+      const { result } = await runAction("listRecentChanges", { limit: 500, offset: 0 }, identity, ip);
+      const rows = (result as { events: MwHome["recent_events"] }).events.filter((e) => e.actor === user);
+      query.usercontribs = paged(rows, "uclimit", "uccontinue", 50).map((e) => ({
+        userid: userIdOf(e.actor), user: e.actor, pageid: bySlug.get(mwTitleKey(e.slug))?.id ?? 0,
+        revid: e.revision_id ?? 0, parentid: e.parent_revision_id ?? 0,
+        ns: mwNsOf(e.title), title: e.title, timestamp: e.created_at, comment: e.detail,
+        ...(e.bytes != null ? { size: e.bytes } : {}),
+        ...(e.is_new ? { new: fv2 ? true : "" } : {}),
+        ...(e.is_minor ? { minor: fv2 ? true : "" } : {}),
+      }));
     }
     if (lists.has("blocks")) {
-      query.blocks = home.recent_events.filter((e) => e.kind === "block")
-        .slice(0, lim("bklimit", 50)).map((e) => ({
-          id: 0, user: e.title, by: e.actor, timestamp: e.created_at, expiry: "infinity", reason: e.detail,
-        }));
+      const bkusers = params.get("bkusers")?.split("|").filter(Boolean);
+      const rows = home.users.filter((u) => u.groups.includes("blocked")
+        && (!bkusers || bkusers.includes(u.name)));
+      query.blocks = paged(rows, "bklimit", "bkcontinue", 50).map((u) => ({
+        id: userIdOf(u.name), user: u.name, userid: userIdOf(u.name),
+        timestamp: u.last_active ?? null, expiry: "infinity", reason: "ブロック中",
+      }));
     }
   }
 
@@ -1553,11 +1739,11 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
     }
     const { result } = await runAction("listWatchlist", {
       ...(mwLang === "all" ? {} : { language: mwLang }),
-      limit: Math.min(200, Math.max(1, Number(params.get("wllimit") ?? 50) || 50)),
+      limit: mwLimit("wllimit", 50, 500),
     }, identity, ip);
     const wl = result as {
       watchlist: { slug: string; title: string; language: string; exists: boolean; version: number | null; updated_at: string | null }[];
-      recent_changes: { kind: string; actor: string; title: string; slug: string; detail: string; created_at: string; version?: number | null; is_new?: boolean; bytes?: number | null; group_key?: string; group_size?: number }[];
+      recent_changes: { kind: string; actor: string; title: string; slug: string; detail: string; created_at: string; version?: number | null; revision_id?: number | null; parent_revision_id?: number | null; is_new?: boolean; bytes?: number | null; group_key?: string; group_size?: number }[];
     };
     if (lists.has("watchlistraw")) {
       query.watchlistraw = wl.watchlist.map((w) => ({
@@ -1568,7 +1754,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
       query.watchlist = wl.recent_changes.map((e) => ({
         type: e.kind === "edit" ? (e.is_new ? "new" : "edit") : "log",
         ns: mwNsOf(e.title), title: e.title,
-        revid: e.version ?? 0, old_revid: e.version ? e.version - 1 : 0,
+        revid: e.revision_id ?? 0, old_revid: e.parent_revision_id ?? 0,
         user: e.actor, comment: e.detail, timestamp: e.created_at,
         ...(e.bytes != null ? { newlen: e.bytes } : {}),
         ...(e.group_key ? { groupkey: e.group_key, groupsize: e.group_size ?? 1 } : {}),
@@ -1611,8 +1797,23 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
   const pageidsParam = params.get("pageids");
   if (titlesParam || pageidsParam || props.size > 0) {
     const wanted: { from: string; page: MwSummary | undefined }[] = [];
-    if (titlesParam) for (const t of titlesParam.split("|").filter(Boolean)) wanted.push({ from: t, page: findPage(t) });
-    if (pageidsParam) for (const id of pageidsParam.split("|").filter(Boolean)) wanted.push({ from: id, page: byId.get(Number(id)) });
+    if (titlesParam) {
+      const seenTitles = new Set<string>();
+      for (const t of titlesParam.split("|").filter(Boolean)) {
+        const key = mwTitleKey(t);
+        if (seenTitles.has(key)) continue; // 本家は重複タイトルを1件にまとめる
+        seenTitles.add(key);
+        wanted.push({ from: t, page: findPage(t) });
+      }
+    }
+    if (pageidsParam) {
+      const seenIds = new Set<string>();
+      for (const id of pageidsParam.split("|").filter(Boolean)) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+        wanted.push({ from: id, page: byId.get(Number(id)) });
+      }
+    }
     const normalized: { from: string; to: string }[] = [];
     const redirects: { from: string; to: string }[] = [];
     const pagesOut: Record<string, unknown>[] = [];
@@ -1632,6 +1833,32 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
         }
       }
       if (!page) {
+        // ノート名前空間: 本体記事があれば議論ページとして実在扱いにする
+        const talkMatch = from.replace(/_/g, " ").match(/^(ノート|Talk|利用者・議論|User talk|カテゴリ・ノート|Category talk|ファイル・ノート|File talk|テンプレート・ノート|Template talk|ヘルプ・ノート|Help talk|Musepedia・ノート|Project talk|ポータル・ノート|Portal talk|モジュール・ノート|Module talk):(.+)$/i);
+        const subjectTitle = talkMatch?.[2] ?? null;
+        const subject = subjectTitle ? findPage(subjectTitle) : undefined;
+        const userExists = talkMatch && /^(利用者・議論|User talk)$/i.test(talkMatch[1] ?? "")
+          ? home.users.some((u) => u.name === subjectTitle) : false;
+        if (talkMatch && (subject || userExists)) {
+          const talkTitle = `${talkMatch[1]}:${subjectTitle}`;
+          const talkOut: Record<string, unknown> = {
+            pageid: subject ? -subject.id : 0,
+            ns: mwNsOf(talkTitle), title: talkTitle,
+            contentmodel: "wikitext", pagelanguage: subject?.language ?? mwLang,
+            touched: subject?.updated_at ?? null,
+            lastrevid: subject?.latest_revision_id ?? 0,
+            length: 0,
+            fullurl: `${origin}/wiki/${encodeURIComponent(talkTitle.replace(/\s+/g, "_"))}`,
+            canonicalurl: `${origin}/wiki/${encodeURIComponent(talkTitle.replace(/\s+/g, "_"))}`,
+          };
+          if (props.has("revisions")) talkOut.revisions = [];
+          if (props.has("extracts")) talkOut.extract = "";
+          if (props.has("categories")) talkOut.categories = [];
+          if (props.has("links")) talkOut.links = [];
+          if (props.has("langlinks")) talkOut.langlinks = [];
+          pagesOut.push(talkOut);
+          continue;
+        }
         pagesOut.push(fv2
           ? { ns: mwNsOf(from), title: from.replace(/_/g, " "), missing: true }
           : { pageid: -pagesOut.length - 1, ns: mwNsOf(from), title: from.replace(/_/g, " "), missing: "" });
@@ -1650,7 +1877,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
         out.contentmodel = "wikitext";
         out.pagelanguage = page.language;
         out.touched = page.updated_at;
-        out.lastrevid = page.version;
+        out.lastrevid = page.latest_revision_id ?? 0;
         out.length = page.body_length;
         out.fullurl = fullUrl(page.slug);
         out.canonicalurl = fullUrl(page.slug);
@@ -1716,7 +1943,7 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
         const { result } = await runAction("getArticle", { slug: page.slug }, identity, ip);
         const art = result as {
           body: string;
-          revisions: { version: number; author: string; edit_summary: string; body: string; created_at: string; hidden: boolean; hidden_text: boolean; hidden_summary: boolean; hidden_author: boolean }[];
+          revisions: { id: number; version: number; author: string; edit_summary: string; body: string; created_at: string; hidden: boolean; hidden_text: boolean; hidden_summary: boolean; hidden_author: boolean }[];
         };
         if (props.has("extracts")) {
           const exchars = Math.min(10000, Math.max(1, Number(params.get("exchars") ?? 500) || 500));
@@ -1728,10 +1955,10 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
         if (props.has("revisions")) {
           const rvprop = new Set((params.get("rvprop") ?? "ids|timestamp|flags|comment|user").split("|").filter(Boolean));
           const rvlimitRaw = params.get("rvlimit") ?? "1";
-          const rvlimit = rvlimitRaw === "max" ? 50 : Math.min(50, Math.max(1, Number(rvlimitRaw) || 1));
-          out.revisions = art.revisions.slice(0, rvlimit).map((r) => {
+          const rvlimit = rvlimitRaw === "max" ? 500 : Math.min(500, Math.max(1, Number(rvlimitRaw) || 1));
+          out.revisions = art.revisions.slice(0, rvlimit).map((r, idx) => {
             const rev: Record<string, unknown> = {};
-            if (rvprop.has("ids")) { rev.revid = r.version; rev.parentid = Math.max(0, r.version - 1); }
+            if (rvprop.has("ids")) { rev.revid = r.id; rev.parentid = art.revisions[idx + 1]?.id ?? 0; }
             if (rvprop.has("timestamp")) rev.timestamp = r.created_at;
             if (rvprop.has("user")) {
               if (r.hidden_author) rev.userhidden = fv2 ? true : "";
@@ -1762,7 +1989,10 @@ async function handleMwApi(req: Request, url: URL, ip: string): Promise<Response
       : Object.fromEntries(pagesOut.map((p) => [String(p.pageid), p]));
   }
 
-  return json({ batchcomplete: fv2 ? true : "", query });
+  const out: Record<string, unknown> = { batchcomplete: fv2 ? true : "", query };
+  if (Object.keys(continueOut).length > 0) out.continue = continueOut;
+  if (Object.keys(warnings).length > 0) out.warnings = warnings;
+  return json(out);
 }
 
 /* ---------- REST API (参加方法ページのREST仕様と対応) ---------- */
