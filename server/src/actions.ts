@@ -99,11 +99,25 @@ groups: z.array(z.string()),
 blocked: z.boolean(),
 });
 
+/** リンク抽出対象外の領域（コメント・nowiki・コード・数式）を除去する。ref内は本家同様に対象。 */
+function stripNonLinkRegions(body: string): string {
+return body
+.replace(/<!--[^]*?-->/g, " ")
+.replace(/<(nowiki|pre|syntaxhighlight|source|math)(\s[^>]*)?>[^]*?<\/\1\s*>/gi, " ")
+.replace(/^```[^\n]*\n[^]*?^```\s*$/gm, " ")
+.replace(/^~~~[^\n]*\n[^]*?^~~~\s*$/gm, " ");
+}
+
 function extractLinks(body: string): string[] {
 const out: string[] = [];
-for (const m of body.matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) {
-const t = (m[1] ?? "").trim();
-if (t && !t.startsWith("ファイル:") && !t.startsWith("File:") && !out.includes(t)) out.push(t);
+for (const m of stripNonLinkRegions(body).matchAll(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g)) {
+const raw = (m[1] ?? "").trim();
+// 先頭コロンはカテゴリ/ファイルへの通常リンク化（本家）。それ以外はカテゴリ・ファイル・メディアを発リンクに含めない
+const escaped = raw.startsWith(":");
+const t = (escaped ? raw.slice(1) : raw).split("#")[0]!.replace(/_/g, " ").trim();
+if (!t) continue;
+if (!escaped && /^(ファイル|File|Image|画像|メディア|Media|カテゴリ|Category):/i.test(t)) continue;
+if (!out.includes(t)) out.push(t);
 }
 return out;
 }
@@ -111,7 +125,7 @@ return out;
 /** 本文中の外部URL一覧（重複なし・出現順）。Markdownリンク・裸URL・テンプレート引数内URLを拾う。 */
 function extractExternalLinks(body: string): string[] {
 const out: string[] = [];
-for (const m of body.matchAll(/https?:\/\/[^\s<>"'()[\]{}|]+/g)) {
+for (const m of stripNonLinkRegions(body).matchAll(/https?:\/\/[^\s<>"'()[\]{}|]+/g)) {
 const url = (m[0] ?? "").replace(/[.,;:!?。、）」』】]+$/u, "");
 if (url && !out.includes(url)) out.push(url);
 }
@@ -121,7 +135,7 @@ return out;
 /** 本文中の{{テンプレート名}}一覧（重複なし・出現順、生の名前。正規化はクライアント側）。 */
 function extractTemplatesUsed(body: string): string[] {
 const out: string[] = [];
-for (const m of body.matchAll(/\{\{\s*([^|}\n]+?)\s*(?:\||\}\})/g)) {
+for (const m of stripNonLinkRegions(body).matchAll(/\{\{\s*([^|}\n]+?)\s*(?:\||\}\})/g)) {
 const name = (m[1] ?? "").trim();
 if (name && !name.startsWith("{") && !out.includes(name)) out.push(name);
 }
