@@ -19,6 +19,7 @@ sort_key: z.string(),
 summary: z.string(),
 featured: z.boolean(),
 version: z.number(),
+latest_revision_id: z.number().nullable(),
 last_author: z.string(),
 creator: z.string(),
 short_code: z.string(),
@@ -767,6 +768,7 @@ sort_key: cats.sort_key,
 summary: latest && latest.hiddenText === 1 ? "（最新版は非表示のため要約は表示されません）" : a.summary.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\{\{[^}]*\}\}/g, "").replace(/\*\*([^*]+)\*\*/g, "$1").trim(),
 featured: a.featured === 1,
 version: latest?.version?? 0,
+latest_revision_id: latest?.id ?? null,
 last_author: latest ? (latest.hiddenAuthor === 1 ? HIDDEN_AUTHOR : latest.author) : "",
 creator: first ? (first.hiddenAuthor === 1 ? HIDDEN_AUTHOR : first.author) : "",
 short_code: shortCodeOf(a.id),
@@ -817,8 +819,14 @@ await db.update(schema.articles).set({ updatedAt: now }).where(eq(schema.article
 async function findArticle(ctx: Ctx, slug: string) {
 const db = ctx.db<typeof schema>();
 const [article] = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
-if (!article) throw new ActionError(404, `記事「${slug}」が見つかりません`);
-return article;
+if (article) return article;
+// 大文字小文字・アンダースコア/空白・タイトル指定でも解決する（本家の先頭文字ケース非依存に寄せる）
+const wanted = slug.replace(/_/g, " ").trim().toLowerCase();
+const wantedSlug = wanted.replace(/\s+/g, "-");
+const all = await db.select().from(schema.articles);
+const found = all.find((a) => a.slug.toLowerCase() === wantedSlug || a.title.toLowerCase() === wanted);
+if (!found) throw new ActionError(404, `記事「${slug}」が見つかりません`);
+return found;
 }
 
 class ActionError extends Error {
