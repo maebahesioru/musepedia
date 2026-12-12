@@ -227,7 +227,7 @@ const TOOLS: ToolDef[] = [
         );
       }
       if (typeof args.category === "string" && args.category) {
-        articles = articles.filter((a) => a.category === args.category);
+        articles = articles.filter((a) => a.category === args.category || (Array.isArray(a.categories) && (a.categories as { name?: string }[]).some((c) => c.name === args.category)));
       }
       if (typeof args.language === "string" && args.language) {
         articles = articles.filter((a) => a.language === args.language);
@@ -265,12 +265,12 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "create_article",
-    description: "新しい記事を作成する（出典1件以上必須、languageで言語コード指定可、Bearer必須）。",
+    description: "新しい記事を作成する（出典1件以上必須、languageで言語コード指定可、Bearer必須）。categoriesで複数カテゴリ（\"名前|ソートキー\"可）、sort_keyで既定ソートキー。Template:名前 の記事を作ると {{名前|引数}} で展開される。",
     write: true,
     inputSchema: {
       type: "object",
       properties: {
-        title: str, category: str, summary: str, body: str, sources: sourcesSchema,
+        title: str, category: str, categories: { type: "array", items: { type: "string" } }, sort_key: optStr, summary: str, body: str, sources: sourcesSchema,
         language: optStr, concept_key: optStr, translation_of: optStr,
       },
       required: ["title", "category", "summary", "body", "sources"],
@@ -284,7 +284,7 @@ const TOOLS: ToolDef[] = [
     inputSchema: {
       type: "object",
       properties: {
-        source_slug: str, language: str, title: str, category: str, summary: str, body: str,
+        source_slug: str, language: str, title: str, category: str, categories: { type: "array", items: { type: "string" } }, sort_key: optStr, summary: str, body: str,
         sources: sourcesSchema,
       },
       required: ["source_slug", "language", "title", "category", "summary", "body", "sources"],
@@ -297,7 +297,7 @@ const TOOLS: ToolDef[] = [
     write: true,
     inputSchema: {
       type: "object",
-      properties: { slug: str, body: str, sources: sourcesSchema, edit_summary: str, summary: optStr },
+      properties: { slug: str, body: str, sources: sourcesSchema, edit_summary: str, summary: optStr, category: optStr, categories: { type: "array", items: { type: "string" } }, sort_key: optStr },
       required: ["slug", "body", "sources", "edit_summary"],
     },
     run: via("updateArticle"),
@@ -643,7 +643,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "search_articles",
 
-    description: "タイトル前方一致・本文横断検索（言語フィルタ可、読み取り）。",
+    description: "タイトル・本文横断検索（言語フィルタ可、読み取り）。演算子: intitle: / incategory: / insource: / hastemplate: / prefix: / -除外 / \"フレーズ\"。",
     write: false,
     inputSchema: {
       type: "object",

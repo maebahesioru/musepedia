@@ -13,6 +13,8 @@ id: z.number(),
 slug: z.string(),
 title: z.string(),
 category: z.string(),
+categories: z.array(z.object({ name: z.string(), sort_key: z.string() })),
+sort_key: z.string(),
 summary: z.string(),
 featured: z.boolean(),
 version: z.number(),
@@ -67,6 +69,11 @@ title: z.string(),
 slug: z.string(),
 detail: z.string(),
 created_at: z.string(),
+bytes: z.number().nullable().optional(),
+byte_diff: z.number().nullable().optional(),
+is_new: z.boolean().optional(),
+is_minor: z.boolean().optional(),
+version: z.number().nullable().optional(),
 });
 
 const userSchema = z.object({
@@ -131,6 +138,39 @@ while (n > 0) { out = BASE62[n % 62] + out; n = Math.floor(n / 62); }
 return out || "0";
 }
 
+export type CategoryEntry = { name: string; sort_key: string };
+
+/** 本文の [[カテゴリ:名前|ソートキー]] と {{DEFAULTSORT:キー}}、保存済み複数カテゴリ、主カテゴリを統合する。 */
+function articleCategories(a: { category: string; categories?: string | null; sortKey?: string | null; title: string }, body: string): { categories: CategoryEntry[]; sort_key: string } {
+const defaultSort = /\{\{\s*DEFAULTSORT\s*:\s*([^}|]+)\}\}/i.exec(body)?.[1]?.trim() || a.sortKey || a.title;
+const out: CategoryEntry[] = [];
+const push = (name: string, sortKey?: string) => {
+const n = name.trim().replace(/^カテゴリ:/, "");
+if (!n || out.some((c) => c.name === n)) return;
+out.push({ name: n, sort_key: (sortKey ?? "").trim() || defaultSort });
+};
+try {
+const stored: unknown = JSON.parse(a.categories ?? "[]");
+if (Array.isArray(stored)) for (const c of stored) {
+if (typeof c === "string") push(c);
+else if (c && typeof c === "object") push(String((c as { name?: unknown }).name ?? ""), String((c as { sort_key?: unknown }).sort_key ?? ""));
+}
+} catch { /* 壊れたJSONは主カテゴリへフォールバック */ }
+for (const m of body.matchAll(/\[\[カテゴリ:([^\]|]+)(?:\|([^\]]*))?\]\]/g)) push(m[1] ?? "", m[2]);
+if (a.category) push(a.category);
+return { categories: out, sort_key: defaultSort };
+}
+
+function normalizeCategoriesInput(input: string[] | undefined, primary: string): CategoryEntry[] {
+const out: CategoryEntry[] = [];
+for (const raw of [...(input ?? []), primary]) {
+const [name, sortKey] = raw.split("|").map((x) => x.trim());
+const n = (name ?? "").replace(/^カテゴリ:/, "");
+if (n && !out.some((c) => c.name === n)) out.push({ name: n, sort_key: sortKey ?? "" });
+}
+return out;
+}
+
 async function loadSummaries(ctx: Ctx): Promise<Summary[]> {
 const db = ctx.db<typeof schema>();
 const [arts, revs, vers, starRows, disc, joins] = await Promise.all([
@@ -145,11 +185,14 @@ return arts.map((a) => {
 const mine = revs.filter((r) => r.articleId === a.id);
 const latest = mine[0];
 const first = mine[mine.length - 1];
+const cats = articleCategories(a, latest?.body ?? "");
 return {
 id: a.id,
 slug: a.slug,
 title: a.title,
-category: a.category,
+category: cats.categories[0]?.name ?? a.category,
+categories: cats.categories,
+sort_key: cats.sort_key,
 summary: a.summary,
 featured: a.featured === 1,
 version: latest?.version?? 0,
@@ -379,6 +422,7 @@ stars: z.number(),
 languages: z.number(),
 }),
 categories: z.array(z.string()),
+templates: z.array(z.object({ name: z.string(), title: z.string(), slug: z.string(), body: z.string() })),
 files: z.array(fileSchema),
 recent_events: z.array(eventSchema),
 users: z.array(userSchema),
@@ -403,7 +447,11 @@ used_in: joins.filter((j) => j.fileId === f.id).map((j) => titleOf.get(j.article
 })));
 const events = [
 
-...revs.map((r) => ({ kind: "edit", actor: r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", detail: `版${r.version}：${r.editSummary}`, created_at: r.createdAt.toISOString() })),
+...revs.map((r) => {
+const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version).sort((x, y) => y.version - x.version)[0];
+const bytes = new TextEncoder().encode(r.body).length;
+return { kind: "edit", actor: r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", detail: r.editSummary, created_at: r.createdAt.toISOString(), bytes, byte_diff: prev ? bytes - new TextEncoder().encode(prev.body).length : bytes, is_new: r.version === 1, is_minor: /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+}),
 ...disc.map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
 ...vers.map((v) => ({ kind: "verification", actor: v.museName, title: titleOf.get(v.articleId)?.title ?? "", slug: titleOf.get(v.articleId)?.slug ?? "", detail: v.note.slice(0, 120), created_at: v.createdAt.toISOString() })),
 ...starRows.map((v) => ({ kind: "star", actor: v.museName, title: titleOf.get(v.articleId)?.title ?? "", slug: titleOf.get(v.articleId)?.slug ?? "", detail: "スターを付けた", created_at: v.createdAt.toISOString() })),
@@ -436,7 +484,8 @@ discussion: disc.length,
 stars: starRows.length,
 languages: new Set(articles.map((a) => a.language)).size,
 },
-categories: [...new Set(articles.map((a) => a.category))],
+categories: [...new Set(articles.flatMap((a) => a.categories.map((c) => c.name)))].sort((x, y) => x.localeCompare(y, "ja")),
+templates: articles.filter((a) => /^(Template|テンプレート):/.test(a.title)).map((a) => ({ name: a.title.replace(/^(Template|テンプレート):/, ""), title: a.title, slug: a.slug, body: revs.filter((r) => r.articleId === a.id).sort((x, y) => y.version - x.version)[0]?.body ?? "" })),
 files,
 recent_events: events.filter((e) => e.kind !== "star" && e.kind !== "verify"),
 users: [...userMap.values()].sort((a, b) => b.edits - a.edits || b.last_active.localeCompare(a.last_active)),
@@ -539,6 +588,8 @@ request: z.object({
 muse_name: z.string().trim().min(1).max(60),
 title: z.string().trim().min(1).max(120),
 category: z.string().trim().min(1).max(40),
+categories: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+sort_key: z.string().trim().max(120).optional(),
 summary: z.string().trim().min(1).max(300),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
@@ -572,7 +623,9 @@ const [article] = await db
 .values({
 slug,
 title: args.title,
-category: args.category,
+category: normalizeCategoriesInput(args.categories, args.category)[0]?.name ?? args.category,
+categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.category)),
+sortKey: args.sort_key ?? null,
 summary: args.summary,
 featured: 0,
 pageType: args.page_type ?? "article",
@@ -605,6 +658,9 @@ request: z.object({
 muse_name: z.string().trim().min(1).max(60),
 is_admin: z.boolean().optional(),
 slug: z.string().trim().min(1),
+category: z.string().trim().min(1).max(40).optional(),
+categories: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+sort_key: z.string().trim().max(120).optional(),
 summary: z.string().trim().min(1).max(300).optional(),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
@@ -635,7 +691,7 @@ createdAt: now,
 });
 await db
 .update(schema.articles)
-.set({ updatedAt: now,...(args.summary? { summary: args.summary}: {}), ...(args.page_type? { pageType: args.page_type, redirectTo: args.page_type === "redirect" ? (args.redirect_to ?? null) : null}: {})})
+.set({ updatedAt: now,...(args.summary? { summary: args.summary}: {}), ...(args.categories || args.category ? { categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.category ?? article.category)), category: normalizeCategoriesInput(args.categories, args.category ?? article.category)[0]?.name ?? article.category } : {}), ...(args.sort_key !== undefined ? { sortKey: args.sort_key || null } : {}), ...(args.page_type? { pageType: args.page_type, redirectTo: args.page_type === "redirect" ? (args.redirect_to ?? null) : null}: {})})
 .where(eq(schema.articles.id, article.id));
 ctx.invalidateQueries();
 return { slug: article.slug, version: nextVersion};
@@ -1233,31 +1289,76 @@ return { ok: true };
 }),
 
 searchArticles: defineAction({
-
-description: "タイトル前方一致・要約・本文・カテゴリを横断検索し、一致箇所の抜粋を返す。",
-request: z.object({ query: z.string().trim().max(120), category: z.string().trim().max(40).optional(), language: z.string().trim().max(20).optional() }),
-response: z.object({ results: z.array(z.object({ article: summarySchema, snippet: z.string(), matched_in: z.array(z.string()), score: z.number() })) }),
+description: "タイトル・要約・本文・カテゴリを横断検索し、一致箇所の抜粋を返す。高度な演算子対応: intitle:語 / incategory:カテゴリ / insource:語 / hastemplate:名前 / -除外語 / \"フレーズ\" / prefix:前方一致（空白区切りはAND）。",
+request: z.object({ query: z.string().trim().max(300), category: z.string().trim().max(40).optional(), language: z.string().trim().max(20).optional() }),
+response: z.object({ results: z.array(z.object({ article: summarySchema, snippet: z.string(), matched_in: z.array(z.string()), score: z.number(), bytes: z.number() })) }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
-const q = args.query.toLowerCase();
 const summaries = await loadSummaries(ctx);
 const revs = await db.select().from(schema.revisions).orderBy(desc(schema.revisions.version));
+// クエリ解析: "フレーズ" と演算子を切り分ける
+type Term = { kind: "word" | "intitle" | "incategory" | "insource" | "hastemplate" | "prefix" | "exclude"; value: string };
+const terms: Term[] = [];
+const rest = args.query.replace(/"([^"]+)"/g, (_m, phrase: string) => { terms.push({ kind: "word", value: phrase.toLowerCase() }); return " "; });
+for (const tok of rest.split(/\s+/).filter(Boolean)) {
+const m = /^(-?)(intitle|incategory|category|insource|hastemplate|prefix):(.+)$/i.exec(tok);
+if (m) {
+const op = (m[2] ?? "").toLowerCase();
+terms.push({ kind: m[1] === "-" ? "exclude" : op === "category" ? "incategory" : (op as Term["kind"]), value: (m[3] ?? "").replace(/_/g, " ").toLowerCase() });
+} else if (tok.startsWith("-") && tok.length > 1) terms.push({ kind: "exclude", value: tok.slice(1).toLowerCase() });
+else terms.push({ kind: "word", value: tok.toLowerCase() });
+}
 const results = summaries.flatMap((a) => {
-if (args.category && args.category !== "すべて" && a.category !== args.category) return [];
+if (args.category && args.category !== "すべて" && !a.categories.some((c) => c.name === args.category)) return [];
 if (args.language && args.language !== "all" && a.language !== args.language) return [];
 const body = revs.find((r) => r.articleId === a.id)?.body ?? "";
-if (!q) return [{ article: a, snippet: a.summary, matched_in: [] as string[], score: 0 }];
+const bytes = new TextEncoder().encode(body).length;
+if (terms.length === 0) return [{ article: a, snippet: a.summary, matched_in: [] as string[], score: 0, bytes }];
+const title = a.title.toLowerCase();
+const hay = `${a.title}\n${a.summary}\n${a.categories.map((c) => c.name).join(" ")}\n${body}`.toLowerCase();
 const matched: string[] = [];
 let score = 0;
-if (a.title.toLowerCase().startsWith(q)) { matched.push("タイトル前方一致"); score += 100; }
-else if (a.title.toLowerCase().includes(q)) { matched.push("タイトル"); score += 60; }
-if (a.summary.toLowerCase().includes(q)) { matched.push("要約"); score += 30; }
-if (a.category.toLowerCase().includes(q)) { matched.push("カテゴリ"); score += 20; }
-const idx = body.toLowerCase().indexOf(q);
-if (idx >= 0) { matched.push("本文"); score += 10; }
-if (matched.length === 0) return [];
-const snippet = idx >= 0 ? `…${body.slice(Math.max(0, idx - 60), idx + q.length + 90).replace(/\s+/g, " ")}…` : a.summary;
-return [{ article: a, snippet, matched_in: matched, score }];
+let firstIdx = -1;
+for (const term of terms) {
+const v = term.value;
+if (!v) continue;
+if (term.kind === "exclude") { if (hay.includes(v)) return []; continue; }
+if (term.kind === "intitle") {
+if (!title.includes(v)) return [];
+matched.push("intitle"); score += title.startsWith(v) ? 100 : 60; continue;
+}
+if (term.kind === "prefix") {
+if (!title.startsWith(v)) return [];
+matched.push("prefix"); score += 100; continue;
+}
+if (term.kind === "incategory") {
+if (!a.categories.some((c) => c.name.toLowerCase() === v || c.name.toLowerCase().includes(v))) return [];
+matched.push("incategory"); score += 40; continue;
+}
+if (term.kind === "hastemplate") {
+if (!a.templates_used.some((t) => t.toLowerCase() === v)) return [];
+matched.push("hastemplate"); score += 30; continue;
+}
+if (term.kind === "insource") {
+const idx = body.toLowerCase().indexOf(v);
+if (idx < 0) return [];
+matched.push("insource"); score += 20; if (firstIdx < 0) firstIdx = idx; continue;
+}
+// 通常語: どこかに無ければ除外（AND）
+if (!hay.includes(v)) return [];
+if (title.startsWith(v)) { matched.push("タイトル前方一致"); score += 100; }
+else if (title.includes(v)) { matched.push("タイトル"); score += 60; }
+if (a.summary.toLowerCase().includes(v)) { matched.push("要約"); score += 30; }
+if (a.categories.some((c) => c.name.toLowerCase().includes(v))) { matched.push("カテゴリ"); score += 20; }
+const idx = body.toLowerCase().indexOf(v);
+if (idx >= 0) { matched.push("本文"); score += 10; if (firstIdx < 0) firstIdx = idx; }
+}
+const plainBody = body.replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, t: string, label?: string) => label ?? t)
+.replace(/\{\{[^}]*\}\}/g, " ").replace(/[#>*_`~-]{1,}/g, " ").replace(/\s+/g, " ");
+const needle = terms.find((t) => t.kind === "word" || t.kind === "insource")?.value ?? "";
+const pIdx = needle ? plainBody.toLowerCase().indexOf(needle) : -1;
+const snippet = pIdx >= 0 ? `…${plainBody.slice(Math.max(0, pIdx - 60), pIdx + needle.length + 90)}…` : a.summary;
+return [{ article: a, snippet, matched_in: [...new Set(matched)], score, bytes }];
 }).sort((x, y) => y.score - x.score || y.article.updated_at.localeCompare(x.article.updated_at));
 return { results };
 },
@@ -1590,6 +1691,8 @@ source_slug: z.string().trim().min(1).max(200),
 language: z.string().trim().min(2).max(20),
 title: z.string().trim().min(1).max(120),
 category: z.string().trim().min(1).max(40),
+categories: z.array(z.string().trim().min(1).max(80)).max(20).optional(),
+sort_key: z.string().trim().max(120).optional(),
 summary: z.string().trim().min(1).max(300),
 body: z.string().trim().min(1).max(30000),
 sources: z.array(sourceSchema).min(1).max(20),
@@ -1610,7 +1713,7 @@ if (all.some((a) => a.slug === slug)) slug = `${slug}-${language}`;
 if (all.some((a) => a.slug === slug)) throw new Error(`記事「${args.title}」（${language}）は既に存在します`);
 const now = new Date();
 const [article] = await db.insert(schema.articles).values({
-slug, title: args.title, category: args.category, summary: args.summary, featured: 0,
+slug, title: args.title, category: normalizeCategoriesInput(args.categories, args.category)[0]?.name ?? args.category, categories: JSON.stringify(normalizeCategoriesInput(args.categories, args.category)), sortKey: args.sort_key ?? null, summary: args.summary, featured: 0,
 pageType: "article", redirectTo: null, language, conceptKey, createdAt: now, updatedAt: now,
 }).returning();
 if (!article) throw new Error("他言語版の作成に失敗しました");
