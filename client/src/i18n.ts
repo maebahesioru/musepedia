@@ -235,3 +235,30 @@ export function fallbackNote(lang: string): string {
   if (lang.toLowerCase().startsWith("ja")) return "";
   return `${name}: the interface is not translated into this language yet, so it is shown in English. Articles in this language can still be written and read.`;
 }
+
+/* ---------- extended UI text dictionary (Japanese source -> translations) ----------
+   UI_TEXT maps a Japanese UI string to [en, zh-Hans, ko, es, fr, de, ar].
+   The 8 editions that exist get full translations; every other UI language
+   falls back to English so no Japanese remains in the chrome. */
+import { UI_TEXT } from "./uiText";
+
+const TR_LANG_INDEX: Record<string, number> = {
+  en: 0, "zh-hans": 1, zh: 1, ko: 2, es: 3, fr: 4, de: 5, ar: 6,
+};
+
+/** Translate a Japanese UI string. {0},{1}… placeholders are filled from vars. */
+export function tr(lang: string, ja: string, ...vars: unknown[]): string {
+  const code = lang.toLowerCase();
+  let out = ja;
+  if (!code.startsWith("ja")) {
+    const entry = UI_TEXT[ja];
+    if (entry) {
+      const idx = TR_LANG_INDEX[code] ?? TR_LANG_INDEX[code.split("-")[0] ?? ""] ?? 0;
+      out = entry[idx] ?? entry[0] ?? ja;
+    }
+  }
+  vars.forEach((v, i) => {
+    out = out.split(`{${i}}`).join(v == null ? "" : String(v));
+  });
+  return out;
+}

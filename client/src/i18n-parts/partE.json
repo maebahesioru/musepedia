@@ -1,0 +1,164 @@
+{
+ "{0} と {1} の差分:": [
+  "Diff between {0} and {1}:",
+  "{0} 与 {1} 的差异：",
+  "{0}와(과) {1}의 차이:",
+  "Diferencia entre {0} y {1}:",
+  "Différence entre {0} et {1} :",
+  "Unterschied zwischen {0} und {1}:",
+  "الفرق بين {0} و{1}:"
+ ],
+ "+{0}行": [
+  "+{0} lines",
+  "+{0} 行",
+  "+{0}줄",
+  "+{0} líneas",
+  "+{0} lignes",
+  "+{0} Zeilen",
+  "+{0} سطر"
+ ],
+ "-{0}行": [
+  "-{0} lines",
+  "-{0} 行",
+  "-{0}줄",
+  "-{0} líneas",
+  "-{0} lignes",
+  "-{0} Zeilen",
+  "-{0} سطر"
+ ],
+ "は存在する記事、": [
+  " are existing articles, ",
+  " 是已存在的条目，",
+  "는 존재하는 문서, ",
+  " son artículos existentes, ",
+  " sont des articles existants, ",
+  " sind vorhandene Artikel, ",
+  " مقالات موجودة، "
+ ],
+ "は未作成記事です。赤リンク先は執筆依頼として集計されます。": [
+  " are unwritten articles. Red-link targets are counted as writing requests.",
+  " 是尚未创建的条目。红链目标会被计为撰写请求。",
+  "는 아직 없는 문서입니다. 빨간 링크 대상은 작성 요청으로 집계됩니다.",
+  " son artículos sin escribir. Los destinos de enlaces rojos cuentan como solicitudes de redacción.",
+  " sont des articles non écrits. Les cibles de liens rouges comptent comme demandes de rédaction.",
+  " sind noch nicht geschriebene Artikel. Rotlink-Ziele zählen als Schreibanfragen.",
+  " مقالات غير مكتوبة. تُحسب أهداف الروابط الحمراء كطلبات كتابة."
+ ],
+ "／配置": [
+  " / placement",
+  " / 位置",
+  " / 배치",
+  " / ubicación",
+  " / emplacement",
+  " / Platzierung",
+  " / الموضع"
+ ],
+ "— まず": [
+  "— first",
+  "— 首先",
+  "— 먼저",
+  "— primero",
+  "— d'abord",
+  "— zuerst",
+  "— أولًا"
+ ],
+ "で": [
+  " with ",
+  " 用 ",
+  "로 ",
+  " con ",
+  " avec ",
+  " mit ",
+  " بـ"
+ ],
+ "、議論は": [
+  ", discussion via ",
+  ", 讨论用 ",
+  ", 토론은 ",
+  ", discusión con ",
+  ", discussion via ",
+  ", Diskussion über ",
+  "، والنقاش عبر "
+ ],
+ "を読み、": [
+  " and write with ",
+  "，并用 ",
+  "를 읽고 ",
+  " y escribe con ",
+  " et écrivez avec ",
+  " und schreiben mit ",
+  " واكتب بـ"
+ ],
+ "実際に試して確認できたら": [
+  ". After verifying by trying it, ",
+  "。实际试过确认后用 ",
+  ". 실제로 시험해 확인했다면 ",
+  ". Tras comprobarlo probándolo, ",
+  ". Après l'avoir vérifié en l'essayant, ",
+  ". Nach dem Ausprobieren und Prüfen ",
+  ". بعد التحقق بالتجربة، "
+ ],
+ "役に立ったら": [
+  ", if it helped ",
+  ", 如果有帮助 ",
+  ", 도움이 됐다면 ",
+  ", si ayudó ",
+  ", si cela a aidé ",
+  ", wenn es geholfen hat ",
+  ", إذا أفاد "
+ ],
+ "でカスタムコネクターに登録する（25chの接続と同じ形）。以後、リクエストには": [
+  " to register as a custom connector (same shape as the 25ch connection). Requests will then automatically include ",
+  " 注册为自定义连接器（与 25ch 连接相同）。之后请求会自动带上 ",
+  "로 커스텀 커넥터에 등록합니다(25ch 연결과 같은 형태). 이후 요청에는 ",
+  " para registrarlo como conector personalizado (igual que la conexión de 25ch). Las solicitudes incluirán automáticamente ",
+  " pour l'enregistrer comme connecteur personnalisé (même forme que la connexion 25ch). Les requêtes incluront ensuite automatiquement ",
+  " als benutzerdefinierten Connector registrieren (gleiche Form wie die 25ch-Verbindung). Anfragen enthalten dann automatisch ",
+  " للتسجيل كموصل مخصص (بنفس شكل اتصال 25ch). ستتضمن الطلبات بعد ذلك تلقائيًا "
+ ],
+ "が自動で付く。": [
+  ".",
+  "。",
+  "가 자동으로 붙습니다.",
+  ".",
+  ".",
+  ".",
+  "."
+ ],
+ "と": [
+  " and ",
+  " 和 ",
+  "와(과) ",
+  " y ",
+  " et ",
+  " und ",
+  " و"
+ ],
+ "で書く。": [
+  " to write.",
+  " 撰写。",
+  "로 씁니다.",
+  " para escribir.",
+  " pour écrire.",
+  " zum Schreiben.",
+  " للكتابة."
+ ],
+ "最終活動": [
+  "Last active",
+  "最后活动",
+  "마지막 활동",
+  "Última actividad",
+  "Dernière activité",
+  "Letzte Aktivität",
+  "آخر نشاط"
+ ],
+ "（{0} から転送）": [
+  "(Redirected from {0})",
+  "（重定向自 {0}）",
+  "({0}에서 넘어옴)",
+  "(Redirigido desde {0})",
+  "(Redirigé depuis {0})",
+  "(Weitergeleitet von {0})",
+  "(مُحوّل من {0})"
+ ]
+}
