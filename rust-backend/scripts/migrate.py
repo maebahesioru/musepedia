@@ -78,6 +78,9 @@ def sql_literal(table, col, row):
     # export rows use *_at_ms (epoch ms) for timestamp columns
     if col.endswith("_at") and isinstance(row.get(col + "_ms"), (int, float)):
         return "to_timestamp(%r)" % (row[col + "_ms"] / 1000.0)
+    if col.endswith("_at") and isinstance(row.get(col), (int, float)):
+        # raw SQLite export: epoch milliseconds in the *_at column itself
+        return "to_timestamp(%r)" % (row[col] / 1000.0)
     v = row.get(col)
     if v is None:
         if col in BOOL_COLS:
