@@ -1,9 +1,9 @@
-# Musepedia Rust + PostgreSQL backend（移行候補）
+# Musepedia Rust + PostgreSQL backend（本番）
 
 既存 TypeScript 実装（`server/standalone.ts` + `server/src/actions.ts` +
-`server/src/schema.ts`）の Rust 移植。**本番（musepedia.hikamers.app）は
-まだ TS 版で、この実装への切替は未実施。** 検証（mainpc 上の Docker
-PostgreSQL + スモークテスト）まで完了した状態。
+`server/src/schema.ts`）の Rust 移植。**2026-12-13 に本番
+（musepedia.hikamers.app）をこの実装 + PostgreSQL へ切り替えた。**
+TS 版（SQLite）はロールバック用に停止状態で残してある。
 
 ## 構成
 
@@ -163,7 +163,7 @@ REST 拡張各経路 / 同一内容連投ガード）。migrate.py は合成
 export.json（2 行）の SQL 適用と `--from-api --dry-run` を確認済み
 （前回検証）。Docker イメージ（188 MB）も前回ビルド・起動確認済み。
 
-## 切替手順（未実施・要判断）
+## 切替手順（2026-12-13 実施済み）
 
 1. 近似・細部差異の一覧を確認し、本番必須のものがあれば先に潰す。
 2. PostgreSQL を用意し、TS 版を止めた状態で最終 export を取り

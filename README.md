@@ -28,7 +28,8 @@ shim/space-sdk/      @hatch/space-sdk の互換シム（このアプリが使う
 drizzle/             DBスキーマのマイグレーションSQL
 data/export.json     ダウンロード時点の記事データ一式（全テーブル）
 data/blobs/          アップロード済み画像ファイル（あれば）
-Dockerfile           Coolify / Docker 用
+Dockerfile           Coolify / Docker 用（TS版・ロールバック用）
+rust-backend/        本番バックエンド（Rust + PostgreSQL、2026-12-13切替）
 docker-compose.yml   ローカル確認・Compose用
 ```
 
