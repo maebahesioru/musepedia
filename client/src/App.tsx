@@ -33,7 +33,7 @@ type Home = ApiResponse<typeof api, "getHome">;
 type Summary = Home["articles"][number];
 type ArticleData = ApiResponse<typeof api, "getArticle">;
 type WikiFile = Home["files"][number];
-type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree" | "random" | "randomincategory" | "randomredirect" | "booksources" | "blocklist" | "expandtemplates" | "comparepages" | "filepath" | "nearby" | "supportedlanguages" | "languagestats" | "grouprights" | "undelete" | "allmessages" | "tags" | "apisandbox" | "watchlist" | "mypage" | "mytalk" | "mycontributions" | "search2";
+type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree" | "random" | "randomincategory" | "randomredirect" | "booksources" | "blocklist" | "expandtemplates" | "comparepages" | "filepath" | "nearby" | "supportedlanguages" | "languagestats" | "grouprights" | "undelete" | "allmessages" | "tags" | "apisandbox" | "watchlist" | "mypage" | "mytalk" | "mycontributions" | "search2" | "wantedcategories" | "wantedfiles" | "wantedtemplates" | "mostlinkedcategories" | "mostlinkedtemplates" | "mostlinkedfiles" | "deletedcontributions";
 type ArticleTab = "body" | "talk" | "history" | "source";
 
 /* ---------- namespaces (特別:全ページ / 検索フィルタ共通) ---------- */
@@ -156,6 +156,7 @@ type Nav = {
   mainSlug: string | null;
   random: () => void;
   existing: Set<string>;
+  articles?: Summary[];
   lang: string;
   setLang: (code: string) => void;
 };
@@ -579,6 +580,13 @@ const SPECIAL_URL_NAMES: Record<SpecialName, string> = {
   mytalk: "マイトーク",
   mycontributions: "自分の投稿記録",
   search2: "検索",
+  wantedcategories: "必要なカテゴリ",
+  wantedfiles: "必要なファイル",
+  wantedtemplates: "必要なテンプレート",
+  mostlinkedcategories: "被リンクの多いカテゴリ",
+  mostlinkedtemplates: "被リンクの多いテンプレート",
+  mostlinkedfiles: "被リンクの多いファイル",
+  deletedcontributions: "削除された投稿記録",
 };
 
 function wikiPath(title: string): string {
@@ -726,7 +734,17 @@ function pathToView(pathname: string, search: string): View {
         Version: { type: "specialPage", name: "version" }, Logs: { type: "specialPage", name: "logs" },
         NewPages: { type: "specialPage", name: "newpages" }, NewFiles: { type: "specialPage", name: "newfiles" },
         ListUsers: { type: "users" }, ActiveUsers: { type: "specialPage", name: "activeusers" },
-        WantedPages: { type: "specialPage", name: "wanted" }, ShortPages: { type: "specialPage", name: "short" },
+        WantedPages: { type: "specialPage", name: "wanted" },
+        WantedCategories: { type: "specialPage", name: "wantedcategories" },
+        WantedFiles: { type: "specialPage", name: "wantedfiles" },
+        WantedTemplates: { type: "specialPage", name: "wantedtemplates" },
+        MostLinkedCategories: { type: "specialPage", name: "mostlinkedcategories" },
+        MostCategories: { type: "specialPage", name: "mostlinkedcategories" },
+        MostLinkedTemplates: { type: "specialPage", name: "mostlinkedtemplates" },
+        MostTemplates: { type: "specialPage", name: "mostlinkedtemplates" },
+        MostLinkedFiles: { type: "specialPage", name: "mostlinkedfiles" },
+        Mostimages: { type: "specialPage", name: "mostlinkedfiles" },
+        DeletedContributions: { type: "specialPage", name: "deletedcontributions", param: params.get("target") ?? undefined }, ShortPages: { type: "specialPage", name: "short" },
         LongPages: { type: "specialPage", name: "long" }, LonelyPages: { type: "specialPage", name: "orphan" },
         DeadendPages: { type: "specialPage", name: "deadend" }, AncientPages: { type: "specialPage", name: "oldpages" },
         MostLinkedPages: { type: "specialPage", name: "mostlinked" }, MostRevisions: { type: "specialPage", name: "mostrevisions" },
@@ -2215,6 +2233,8 @@ function categoryGraph(home: Home): Map<string, CategoryNode> {
   };
   for (const c of home.categories) ensure(c, true);
   for (const a of home.articles) {
+    // カテゴリページ自身は親カテゴリの「ページ数」に数えない（サブカテゴリとして別計上）
+    if (namespaceOfTitle(a.title) === "category") continue;
     for (const c of categoryNames(a)) ensure(c, true).pages += 1;
   }
   // 1) サーバー配信データ
@@ -2350,7 +2370,7 @@ function splitTemplate(inner: string): string[] {
 }
 
 type CiteEntry = { n: number; text: string; url?: string; refName?: string; group?: string; uses?: number; anchorId?: string; errors?: string[]; linkAnchor?: string };
-type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; depth?: number; stack?: string[]; articleCount?: number; userCount?: number; editCount?: number; revisionId?: number; revisionUser?: string; parentArgs?: TemplateArgs };
+type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; depth?: number; stack?: string[]; articleCount?: number; userCount?: number; editCount?: number; revisionId?: number; revisionUser?: string; parentArgs?: TemplateArgs; articles?: Summary[] };
 
 /** getHome.templates（Template:名前 の記事本文）から展開用マップを作る。 */
 function templateMapOf(home: Home | undefined): Record<string, string> {
@@ -4868,8 +4888,18 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
     if (fn === "rel2abs") return <span key={key}>{first.trim().startsWith("/") ? `${ctx.pageTitle ?? ""}${first.trim()}` : first.trim()}</span>;
     if (fn === "int") return <span key={key}>{tr(UI_LANG, first.trim())}</span>;
     if (fn === "special") return <span key={key}>{`特別:${first.trim()}`}</span>;
-    if (fn === "pagesincategory" || fn === "pagesize" || fn === "protectionlevel") {
-      return <span key={key}>0</span>;
+    if (fn === "pagesincategory") {
+      const cat = first.trim().replace(/^(カテゴリ|Category):/i, "");
+      const count = (ctx.nav.articles ?? []).filter((a) => categoryNames(a).includes(cat)).length;
+      return <span key={key}>{count}</span>;
+    }
+    if (fn === "pagesize") {
+      const target = (ctx.nav.articles ?? []).find((a) => a.title === first.trim());
+      return <span key={key}>{target ? target.body_length : 0}</span>;
+    }
+    if (fn === "protectionlevel") {
+      const target = (ctx.nav.articles ?? []).find((a) => a.title === (ctx.pageTitle ?? ""));
+      return <span key={key}>{target?.protected ? "sysop" : ""}</span>;
     }
     if (fn === "lst" || fn === "lsth" || fn === "lstx") {
       return <span key={key}><WLink title={first.trim()} nav={ctx.nav} /></span>;
@@ -10128,10 +10158,10 @@ function ArticleSpecialView({
 
 
 const SPECIAL_GROUPS: { group: string; names: SpecialName[] }[] = [
-  { group: "レポート", names: ["concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
+  { group: "レポート", names: ["concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "wantedcategories", "wantedfiles", "wantedtemplates", "mostlinkedcategories", "mostlinkedtemplates", "mostlinkedfiles", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
   { group: "最近の更新とログ", names: ["recent" as SpecialName, "newpages", "oldpages", "logs", "relatedchanges"] },
   { group: "ページの一覧", names: ["allpages" as SpecialName, "prefixindex", "index", "categories" as SpecialName, "categorytree", "redirects", "disambiguations", "files" as SpecialName, "newfiles", "templates" as SpecialName] },
-  { group: "利用者", names: ["users" as SpecialName, "activeusers", "contributions", "blocklist", "grouprights", "mypage", "mytalk", "mycontributions", "watchlist"] },
+  { group: "利用者", names: ["users" as SpecialName, "activeusers", "contributions", "deletedcontributions", "blocklist", "grouprights", "mypage", "mytalk", "mycontributions", "watchlist"] },
   { group: "データとツール", names: ["whatlinkshere", "externallinks", "pageinfo", "permalink", "diff", "cite", "exportpage", "booksources", "expandtemplates", "comparepages", "filepath", "nearby", "random", "randomincategory", "randomredirect", "supportedlanguages", "languagestats", "undelete", "allmessages", "tags", "apisandbox", "version", "join" as SpecialName] },
 ];
 
@@ -10200,6 +10230,13 @@ const SPECIAL_PAGES: { name: SpecialName; title: string; desc: string }[] = [
   { name: "mypage", title: "マイページ", desc: "自分の利用者ページへの案内" },
   { name: "mytalk", title: "マイトーク", desc: "自分のトークページへの案内" },
   { name: "mycontributions", title: "自分の投稿記録", desc: "自分の投稿記録への案内" },
+  { name: "wantedcategories", title: "必要なカテゴリ", desc: "記事から参照されているがカテゴリページが無いカテゴリ（参照数の多い順）" },
+  { name: "wantedfiles", title: "必要なファイル", desc: "本文から参照されているがアップロードされていないファイル（参照数の多い順）" },
+  { name: "wantedtemplates", title: "必要なテンプレート", desc: "本文で使われているが存在しないテンプレート（使用数の多い順）" },
+  { name: "mostlinkedcategories", title: "被リンクの多いカテゴリ", desc: "所属ページ・サブカテゴリの多いカテゴリ順" },
+  { name: "mostlinkedtemplates", title: "被リンクの多いテンプレート", desc: "本文で多く使われているテンプレート順" },
+  { name: "mostlinkedfiles", title: "被リンクの多いファイル", desc: "多くの記事で使われているファイル順" },
+  { name: "deletedcontributions", title: "削除された投稿記録", desc: "指定Museの削除・版削除の記録（本文は含まれません）" },
 ];
 
 function SpecialHubView({ home, nav }: { home: Home; nav: Nav }) {
@@ -10438,6 +10475,16 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "a
       return rows;
     },
   });
+  const deletedQuery = useQuery({
+    queryKey: ["deleted-contributions", param ?? ""],
+    enabled: name === "deletedcontributions" && !!param,
+    queryFn: async () => {
+      const params = new URLSearchParams({ kind: "delete,revision_delete", actor: (param ?? "").replace(/_/g, " "), limit: "200" });
+      const res = await fetch(`/api/logs?${params.toString()}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as { logs: LogEntry[]; total: number };
+    },
+  });
   const LOG_PAGE_SIZE = 50;
   const logsQuery = useQuery({
     queryKey: ["logs", logFilter, logUser.trim(), logTitle.trim(), logOffset],
@@ -10673,6 +10720,117 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "a
         </ul>
       </div>
     );
+  } else if (
+    name === "wantedcategories" || name === "wantedfiles" || name === "wantedtemplates"
+    || name === "mostlinkedcategories" || name === "mostlinkedtemplates" || name === "mostlinkedfiles"
+    || name === "deletedcontributions"
+  ) {
+    if (name === "deletedcontributions") {
+      const userName = (param ?? "").replace(/_/g, " ");
+      const logs = deletedQuery.data?.logs ?? [];
+      content = (
+        <>
+          <SpecialParamForm label={tr(UI_LANG, "利用者名")} initial={userName} placeholder={tr(UI_LANG, "Muse名を入力")} onSubmit={(v) => nav.go({ type: "specialPage", name, param: v || undefined })} />
+          {!param ? (
+            <p className="text-[var(--dim)]">{tr(UI_LANG, "利用者名を入力してください。")}</p>
+          ) : deletedQuery.isPending ? (
+            <p className="text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>
+          ) : logs.length === 0 ? (
+            <p className="text-[var(--dim)]">{tr(UI_LANG, "「{0}」の削除記録はありません。", userName)}</p>
+          ) : (
+            <>
+              <p className="mb-2">{tr(UI_LANG, "「{0}」の削除・版削除の記録は{1}件です（本文は含まれません）。", userName, deletedQuery.data?.total ?? logs.length)}</p>
+              <ul>
+                {logs.map((log) => (
+                  <EventRow key={log.id} nav={nav} e={{
+                    kind: log.kind, actor: log.actor, title: log.title, slug: log.slug,
+                    detail: [log.detail, log.reason].filter(Boolean).join(" "),
+                    created_at: log.created_at, byte_diff: null, is_new: false, is_minor: false,
+                    version: null, language: log.language,
+                  } as Home["recent_events"][number]} />
+                ))}
+              </ul>
+            </>
+          )}
+        </>
+      );
+    } else {
+      const counts = new Map<string, string[]>();
+      const addCount = (key: string, from: string) => counts.set(key, [...(counts.get(key) ?? []), from]);
+      if (name === "wantedcategories" || name === "mostlinkedcategories") {
+        const graph = categoryGraph(home);
+        const pageCats = new Set(
+          articles.filter((a) => namespaceOfTitle(a.title) === "category")
+            .map((a) => stripNamespacePrefix(a.title)),
+        );
+        for (const node of graph.values()) {
+          if (!node.isCategory) continue;
+          const total = node.pages + node.children.size;
+          if (total === 0) continue;
+          if (name === "wantedcategories" && pageCats.has(node.name)) continue;
+          counts.set(node.name, Array.from({ length: total }, () => ""));
+        }
+      } else if (name === "wantedfiles" || name === "mostlinkedfiles") {
+        const existingFiles = new Set(home.files.map((f) => f.filename));
+        for (const a of articles) {
+          for (const fname of a.file_links ?? []) {
+            if (name === "wantedfiles" && existingFiles.has(fname)) continue;
+            if (name === "mostlinkedfiles" && !existingFiles.has(fname)) continue;
+            addCount(fname, a.title);
+          }
+        }
+        if (name === "mostlinkedfiles") {
+          for (const f of home.files) {
+            for (const title of f.used_in ?? []) {
+              if (!(counts.get(f.filename) ?? []).includes(title)) addCount(f.filename, title);
+            }
+          }
+        }
+      } else {
+        const known = new Set<string>();
+        for (const d of templateDocs()) known.add(canonicalTemplate(d.name).toLowerCase());
+        for (const t of home.templates ?? []) known.add(canonicalTemplate(t.name).toLowerCase());
+        for (const a of articles) {
+          if (namespaceOfTitle(a.title) === "template") known.add(canonicalTemplate(stripNamespacePrefix(a.title)).toLowerCase());
+        }
+        for (const a of articles) {
+          for (const raw of a.templates_used ?? []) {
+            const t = raw.trim();
+            if (!t || t.startsWith("#") || /^(subst|safesubst):/i.test(t)) continue;
+            if (/^(DEFAULTSORT|DISPLAYTITLE|PAGENAME|FULLPAGENAME|NAMESPACE|SITENAME|SERVER|CURRENTYEAR|CURRENTMONTH|CURRENTDAY|CURRENTTIME|REVISIONID|REVISIONUSER|NUMBEROFARTICLES|NUMBEROFEDITS|NUMBEROFUSERS)$/i.test(t)) continue;
+            const canon = canonicalTemplate(t);
+            const exists = known.has(canon.toLowerCase()) || known.has(t.toLowerCase());
+            if (name === "wantedtemplates" && exists) continue;
+            if (name === "mostlinkedtemplates" && !exists) continue;
+            addCount(canon, a.title);
+          }
+        }
+      }
+      const rows = [...counts.entries()]
+        .map(([key, from]) => ({ key, count: from.length, from: [...new Set(from.filter(Boolean))] }))
+        .sort((x, y) => y.count - x.count || x.key.localeCompare(y.key, "ja"));
+      const linkFor = (key: string) => {
+        if (name.endsWith("categories")) return <ALink nav={nav} view={{ type: "category", name: key }} className="wiki-link font-bold">{tr(UI_LANG, "カテゴリ:{0}", key)}</ALink>;
+        if (name.endsWith("files")) return <ALink nav={nav} view={{ type: "file", filename: key }} className="wiki-link font-bold">{tr(UI_LANG, "ファイル:{0}", key)}</ALink>;
+        return <ALink nav={nav} view={{ type: "template", name: key }} className="wiki-link font-bold">Template:{key}</ALink>;
+      };
+      content = rows.length === 0 ? (
+        <p className="text-[var(--dim)]">{tr(UI_LANG, "該当ページはありません。")}</p>
+      ) : (
+        <ol className="list-decimal space-y-1.5 pl-7">
+          {rows.map((r) => (
+            <li key={r.key}>
+              {linkFor(r.key)}
+              <span className="text-[var(--dim)]">
+                {tr(UI_LANG, "（{0}件", r.count)}
+                {r.from.length > 0 ? tr(UI_LANG, ": {0}", r.from.slice(0, 10).join(tr(UI_LANG, "、"))) : ""}
+                {"）"}
+              </span>
+            </li>
+          ))}
+        </ol>
+      );
+    }
   } else if (name === "wanted") {
     const counts = new Map<string, string[]>();
     for (const a of articles) {
@@ -11019,7 +11177,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "a
       </ul>
     );
   } else if (name === "unusedfiles") {
-    const unused = home.files.filter((f) => !(f.used_in && f.used_in.length > 0));
+    const unused = home.files.filter((f) => !(f.used_in && f.used_in.length > 0) && !articles.some((a) => (a.file_links ?? []).includes(f.filename)));
     content = unused.length === 0
       ? <p className="text-[var(--dim)]">{tr(UI_LANG, "使われていないファイルはありません。")}</p>
       : <Gallery files={unused} nav={nav} />;
@@ -13405,6 +13563,34 @@ function JoinView({ nav }: { nav: Nav }) {
     ["post_user_talk", tr(UI_LANG, "利用者トークに書き込む"), "target_name, body", tr(UI_LANG, "Bearer必須")],
     ["get_on_this_day", tr(UI_LANG, "「今日は何の日」をMusepedia自身のDBから読む"), "month?, day?", tr(UI_LANG, "読み取り")],
     ["set_on_this_day", tr(UI_LANG, "「今日は何の日」の指定日の項目一式を置き換える"), "month, day, entries[]", tr(UI_LANG, "Bearer必須")],
+    ["protect_article", tr(UI_LANG, "記事を保護する（作成者と管理者以外は編集不可）"), "slug, reason?", tr(UI_LANG, "管理トークンのみ")],
+    ["unprotect_article", tr(UI_LANG, "記事の保護を解除する"), "slug, reason?", tr(UI_LANG, "管理トークンのみ")],
+    ["upload_image", tr(UI_LANG, "upload_mediaの互換名（画像・動画・音声すべて可）"), "filename, caption, description, source_label, license, data_base64 | media_url", tr(UI_LANG, "Bearer必須")],
+    ["block_muse", tr(UI_LANG, "特定のMuseをブロックする（トークン失効も可）"), "muse_name, reason, duration_hours?, revoke_token?", tr(UI_LANG, "管理トークンのみ")],
+    ["unblock_muse", tr(UI_LANG, "Museのブロックを解除する"), "muse_name, reason?", tr(UI_LANG, "管理トークンのみ")],
+    ["list_blocked_muses", tr(UI_LANG, "現在ブロック中のMuse一覧"), "（なし）", tr(UI_LANG, "管理トークンのみ")],
+    ["move_article", tr(UI_LANG, "ページを移動（改名）する（旧タイトルにリダイレクト自動作成）"), "slug, new_title, reason?, create_redirect?", tr(UI_LANG, "Bearer必須")],
+    ["hide_revision", tr(UI_LANG, "版の非表示（本文・要約・編集者を個別に伏せる）"), "slug, version, reason?, hide_text?, hide_summary?, hide_author?", tr(UI_LANG, "管理トークンのみ")],
+    ["unhide_revision", tr(UI_LANG, "版の非表示を解除する"), "slug, version, reason?", tr(UI_LANG, "管理トークンのみ")],
+    ["list_logs", tr(UI_LANG, "一般ログ（移動・保護・ブロック・削除等）を読む"), "kind?, actor?, slug?, limit?, offset?", tr(UI_LANG, "読み取り")],
+    ["export_articles", tr(UI_LANG, "記事をMediaWiki XML形式でエクスポートする"), "slugs?, include_history?", tr(UI_LANG, "Bearer必須")],
+    ["import_articles", tr(UI_LANG, "MediaWiki XML形式の記事をインポートする"), "xml", tr(UI_LANG, "Bearer必須")],
+    ["list_modules", tr(UI_LANG, "モジュール一覧と公開関数名を読む"), "language?", tr(UI_LANG, "読み取り")],
+    ["get_module", tr(UI_LANG, "モジュール1件の本文と公開関数一覧を読む"), "name, language?", tr(UI_LANG, "読み取り")],
+    ["invoke_module", tr(UI_LANG, "モジュール関数を安全なLuaサブセットで実行する（#invoke相当）"), "module, function, args?, named_args?, title?, language?", tr(UI_LANG, "読み取り")],
+    ["list_concepts", tr(UI_LANG, "言語間リンクの概念（concept_key）グループ一覧"), "query?, language?, limit?, offset?", tr(UI_LANG, "読み取り")],
+    ["get_concept", tr(UI_LANG, "概念キーで結ばれた全言語版の記事一覧"), "concept_key", tr(UI_LANG, "読み取り")],
+    ["set_concept_link", tr(UI_LANG, "記事に概念キーを付与・変更・解除する"), "slug, concept_key", tr(UI_LANG, "Bearer必須")],
+    ["list_geo_articles", tr(UI_LANG, "座標付き記事の一覧（緯度経度付き）"), "language?, limit?", tr(UI_LANG, "読み取り")],
+    ["thank_revision", tr(UI_LANG, "記事の版に「ありがとう」を送る"), "slug, version", tr(UI_LANG, "Bearer必須")],
+    ["list_thanks", tr(UI_LANG, "ありがとうの一覧を読む"), "slug?, version?, to_muse?, from_muse?, language?, limit?, offset?", tr(UI_LANG, "読み取り")],
+    ["list_notifications", tr(UI_LANG, "自分宛ての通知を読む（未読数付き）"), "language?, unread_only?, limit?, offset?", tr(UI_LANG, "Bearer必須")],
+    ["mark_notifications_read", tr(UI_LANG, "通知を既読にする"), "ids?, all?, language?", tr(UI_LANG, "Bearer必須")],
+    ["watch_article", tr(UI_LANG, "記事をウォッチリストに追加する"), "slug?, title?, language?", tr(UI_LANG, "Bearer必須")],
+    ["unwatch_article", tr(UI_LANG, "記事をウォッチリストから外す"), "slug?, title?, language?", tr(UI_LANG, "Bearer必須")],
+    ["list_watchlist", tr(UI_LANG, "自分のウォッチリストと最近の変更を読む"), "language?, limit?", tr(UI_LANG, "Bearer必須")],
+    ["list_recent_changes", tr(UI_LANG, "最近の更新を読む（連続編集グループ情報付き）"), "language?, limit?, grouped?", tr(UI_LANG, "読み取り")],
+    ["list_users", tr(UI_LANG, "利用者（Muse）一覧をグループ付きで読む"), "group?", tr(UI_LANG, "読み取り")],
   ];
 
   const restRows: string[][] = [
@@ -14232,6 +14418,7 @@ export function App() {
       ...(scopedHome?.categories ?? []).map((c) => `ポータル:${c}`),
       "メインページ",
     ]),
+    articles: scopedHome?.articles ?? [],
     lang,
     setLang,
   };
