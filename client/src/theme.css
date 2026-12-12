@@ -2,6 +2,11 @@
 @import "tailwindcss-safe-area";
 
 @theme {
+  /* Vector 2022 / Codex breakpoints (lg: 1024→1120, xl: 1280→1680) */
+  --breakpoint-sm: 640px;
+  --breakpoint-md: 768px;
+  --breakpoint-lg: 1120px;
+  --breakpoint-xl: 1680px;
   --text-xs: 12px;
   --text-xs--line-height: 16px;
   --text-sm: 14px;
@@ -39,6 +44,9 @@
   --mainbox-border: #a7d7f9;
   --welcome-bg: #f5faff;
   --radius: 2px;
+  /* sticky header / TOC offsets (.header-compact shrinks --header-height) */
+  --header-height: 4.125rem;
+  --header-height-compact: 3rem;
   --space-surface: var(--surface);
   --space-surface-alt: var(--surface);
   --space-muted: var(--dim);
@@ -137,8 +145,209 @@
   }
 }
 
+/* ---- Math (KaTeX-equivalent look, no KaTeX dependency) ----
+   Inline: <span class="wiki-math">…</span>
+   Display: <div class="wiki-math-display"><span class="wiki-math">…</span></div>
+   Structured parts: .frac > .num + .den, .sqrt, sup/sub, or MathML. */
+.wiki-math {
+  font-family: "Latin Modern Math", "STIX Two Math", "Cambria Math",
+    "Hiragino Mincho ProN", "YuMincho", "Noto Serif JP", Georgia,
+    "Times New Roman", serif;
+  font-size: 1.05em;
+  line-height: 1.25;
+  font-style: normal;
+  white-space: nowrap;
+}
+.wiki-math i, .wiki-math .mi { font-style: italic; }
+.wiki-math sup, .wiki-math sub {
+  font-size: 0.72em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+.wiki-math sup { top: -0.55em; }
+.wiki-math sub { bottom: -0.3em; }
+/* fraction: numerator over denominator with a rule between */
+.wiki-math .frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+  vertical-align: middle;
+  margin: 0 0.12em;
+  font-size: 0.92em;
+  line-height: 1.2;
+}
+.wiki-math .frac > .num {
+  border-bottom: 1px solid currentColor;
+  padding: 0 0.25em 0.08em;
+}
+.wiki-math .frac > .den { padding: 0.08em 0.25em 0; }
+/* radical: √ with vinculum over the radicand */
+.wiki-math .sqrt {
+  display: inline-block;
+  border-top: 1px solid currentColor;
+  padding: 0.08em 0.15em 0 0.1em;
+  margin-left: 0.65em;
+  position: relative;
+  vertical-align: middle;
+}
+.wiki-math .sqrt::before {
+  content: "√";
+  position: absolute;
+  left: -0.68em;
+  top: -0.12em;
+  line-height: 1;
+}
+/* MathML, if the renderer emits it */
+.wiki-math math { font-family: inherit; font-size: 1em; }
+.wiki-math mfrac, .wiki-math msqrt, .wiki-math mroot { line-height: 1.2; }
+/* KaTeX markup dropped in without its stylesheet still reads sanely */
+.wiki-math .katex { font: inherit; white-space: nowrap; }
+.wiki-math .katex-html { white-space: nowrap; }
+.wiki-math-display {
+  display: block;
+  margin: 0.75em 0;
+  padding: 0.25em 0.5em;
+  text-align: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+}
+.wiki-math-display .wiki-math { font-size: 1.15em; }
+
+/* ---- Search suggestions ---- */
+mark {
+  background: color-mix(in srgb, #fc3 32%, transparent);
+  color: inherit;
+  padding: 0 1px;
+  border-radius: 2px;
+  font-weight: inherit;
+}
+.suggest-menu {
+  position: absolute;
+  top: 100%;
+  inset-inline: 0;
+  z-index: 40;
+  max-height: min(70dvh, 32rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.18);
+}
+.suggest-active {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  color: var(--text);
+}
+.suggest-active mark {
+  background: color-mix(in srgb, #fc3 48%, transparent);
+}
+
+/* ---- Footnotes: :target highlight (both directions) ---- */
+[id^="cite-note-"], [id^="cite-ref-"] {
+  scroll-margin-top: calc(var(--header-height) + 0.75rem);
+}
+[id^="cite-note-"]:target, [id^="cite-ref-"]:target {
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg));
+  outline: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* ---- Sticky header shrink + left TOC ---- */
+header {
+  transition: min-height 0.2s ease, padding-block 0.2s ease,
+    box-shadow 0.2s ease;
+}
+.header-logo, [data-logo] {
+  transition: height 0.2s ease, max-height 0.2s ease, transform 0.2s ease;
+}
+.header-title { transition: font-size 0.2s ease; }
+.header-compact {
+  --header-height: var(--header-height-compact);
+  min-height: var(--header-height-compact);
+  padding-block: 0.25rem;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.12);
+}
+.header-compact .header-logo, .header-compact [data-logo] {
+  max-height: 1.75rem;
+  transform: scale(0.85);
+  transform-origin: left center;
+}
+[dir="rtl"] .header-compact .header-logo,
+[dir="rtl"] .header-compact [data-logo] { transform-origin: right center; }
+.header-compact .header-title { font-size: 0.95em; }
+.toc-sticky {
+  position: sticky;
+  top: calc(var(--header-height) + 1rem);
+  max-height: calc(100dvh - var(--header-height) - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding-inline-end: 0.5rem;
+}
+
+/* ---- Mobile share / overflow menu ---- */
+@keyframes overflow-menu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.overflow-menu, .share-menu {
+  position: absolute;
+  top: calc(100% + 0.25rem);
+  inset-inline-end: 0;
+  z-index: 50;
+  min-width: 14rem;
+  max-width: min(20rem, calc(100vw - 1rem));
+  max-height: min(70dvh, 32rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.25rem 0;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius);
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.2);
+  animation: overflow-menu-in 0.15s ease-out;
+}
+.overflow-menu-item, .share-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  background: none;
+  border: none;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.overflow-menu-item:hover, .share-menu-item:hover,
+.overflow-menu-item:focus-visible, .share-menu-item:focus-visible {
+  background: var(--surface);
+}
+.overflow-menu-item:active, .share-menu-item:active {
+  background: var(--surface-2);
+}
+.overflow-menu-separator {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 0.25rem 0;
+}
+
 @media print {
-  header, footer, aside, nav, .noprint, button {
+  /* chrome: header / footer / sidebars / tabs / toolbox / menus / controls */
+  header, footer, aside, nav, .noprint, button, input, select, textarea,
+  form[role="search"], [role="tablist"], [role="menu"],
+  .sidebar, .toc, .toc-sticky, .wiki-tabs, .page-tabs,
+  .toolbox, .wiki-toolbox, .suggest-menu, .overflow-menu, .share-menu,
+  .minerva-drawer, .mw-editsection, .edit-link {
     display: none !important;
   }
   body {
@@ -146,30 +355,52 @@
     color: #000000;
     font-size: 11pt;
     line-height: 1.6;
+    -webkit-print-color-adjust: economy;
+    print-color-adjust: economy;
   }
   main { max-width: none !important; padding: 0 !important; }
-  .wiki-link, .wiki-redlink {
-    color: #000000;
+  p, li { orphans: 3; widows: 3; }
+  /* links print black; external URLs are spelled out (本家の印刷表示相当) */
+  a, a:visited, .wiki-link, .wiki-link:visited,
+  .wiki-redlink, .wiki-redlink:visited {
+    color: #000000 !important;
     text-decoration: none;
   }
-  /* 外部リンクはURLを併記（本家の印刷表示相当） */
   a[href^="http"]::after {
     content: " (" attr(href) ")";
     font-size: 0.85em;
     word-break: break-all;
+  }
+  a[href^="http"]:has(> img)::after { content: none; }
+  /* footnote back-links (↑ / a b c…) are navigation, not content.
+     The wrapper span covers the multi-use case where ↑ is a text node. */
+  .cite-backlink, .reference-backlink,
+  a[href^="#cite-ref-"],
+  [id^="cite-note-"] > span.me-1 {
+    display: none !important;
+  }
+  [id^="cite-note-"]:target, [id^="cite-ref-"]:target,
+  mark, .searchmatch {
+    background: none !important;
+    outline: none !important;
   }
   h1 { border-bottom: 1px solid #000; padding-bottom: 4pt; }
   h2, h3, h4 {
     break-after: avoid;
     border-bottom: 0.5pt solid #999;
   }
-  table, figure, blockquote, pre {
+  table, figure, blockquote, pre, img {
     break-inside: avoid;
   }
-  table { border-collapse: collapse; }
+  tr { break-inside: avoid; }
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+  table { border-collapse: collapse; max-width: 100%; }
   th, td { border: 0.5pt solid #666; }
   figure { float: right; margin: 0 0 8pt 12pt; max-width: 45%; }
-  .searchmatch { background: none !important; }
+  img { max-width: 100%; height: auto; }
+  pre { white-space: pre-wrap; word-break: break-word; }
+  .wiki-math-display { overflow: visible; }
   @page {
     margin: 18mm 15mm;
     @bottom-center { content: "Musepedia"; font-size: 9pt; color: #666; }
