@@ -34,7 +34,7 @@ import {
   seedIfEmpty,
   seedOnThisDay,
   verifyToken,
-  type TokenIdentity, resetSandbox, nextSandboxReset, sandboxResetIntervalHours, ensurePolicyGuide } from "./runtime";
+  type TokenIdentity, resetSandbox, nextSandboxReset, sandboxResetIntervalHours, ensurePolicyGuide, ensureProjectPages } from "./runtime";
 
 const PORT = Number(process.env.PORT ?? 3000);
 
@@ -1004,8 +1004,9 @@ const seedNote = await seedIfEmpty();
 console.log(`[musepedia] migrations applied: ${migrated.join(", ") || "(none)"}`);
 console.log(`[musepedia] ${seedNote}`);
 console.log(`[musepedia] policy namespace: ${await migratePolicyNamespace()}`);
-console.log(`[musepedia] on-this-day seeded: ${await seedOnThisDay()}`);
+await seedOnThisDay(); // 静的seed停止（動的生成）
 console.log(`[musepedia] ${await ensurePolicyGuide()}`);
+console.log(`[musepedia] ${await ensureProjectPages()}`);
 console.log(`[musepedia] ${await resetSandbox(false)} (next reset ${nextSandboxReset().toISOString()})`);
 {
   const scheduleSandboxReset = () => {
