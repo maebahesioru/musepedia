@@ -5068,7 +5068,7 @@ function WikiTable({ rows, caption, sortable, aligns, nav, tctx, idPrefix }: {
   );
 }
 
-function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, parentCtx }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; parentCtx?: TemplateCtx }) {
+function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, parentCtx, showToc = false }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; parentCtx?: TemplateCtx; showToc?: boolean }) {
   const effLang = lang ?? nav.lang;
   const blocks = useMemo(() => {
     // 脚注定義 [^id]: 本文 / 参照リンク定義 [id]: URL を先に集める
@@ -5396,8 +5396,24 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
   return (
     <div className="leading-[1.65]">
       {sections.map((sec, si) => {
-        if (!sec.heading)
-          return <div key={si}>{sec.blocks.map(({ block, index }) => renderBlock(block, index))}</div>;
+        if (!sec.heading) {
+          if (!showToc)
+            return <div key={si}>{sec.blocks.map(({ block, index }) => renderBlock(block, index))}</div>;
+          // 目次は本文内（リード後・最初の見出し前）に本家旧Vector形式で置く。
+          // 左サイドバーには出さない。__TOC__ 指定時は本文中の位置が優先される。
+          const firstHeading = sec.blocks.findIndex(({ block }) => /^h[1-6]$/.test(block.kind));
+          const lead = firstHeading === -1 ? sec.blocks : sec.blocks.slice(0, firstHeading);
+          const rest = firstHeading === -1 ? [] : sec.blocks.slice(firstHeading);
+          return (
+            <div key={si}>
+              {lead.map(({ block, index }) => renderBlock(block, index))}
+              <div>
+                <Toc body={body} lang={effLang} />
+              </div>
+              {rest.map(({ block, index }) => renderBlock(block, index))}
+            </div>
+          );
+        }
         const isCollapsed = collapsed.has(si);
         return (
           <section key={si}>
@@ -5734,84 +5750,6 @@ function LanguagePicker({
             ))}
             {codes.length === 0 && (
               <li className="px-3 py-3 text-[var(--dim)]">{tr(UI_LANG, "「{0}」に一致する言語はありません。", query)}</li>
-            )}
-          </ul>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function InterlanguageMenu({
-  articleLang,
-  translations,
-  nav,
-}: {
-  articleLang: string;
-  translations: { slug: string; title: string; language: string }[];
-  nav: Nav;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="relative">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-label={`${t(nav.lang, "otherLanguages")} (${translations.length})`}
-        onClick={() => setOpen(!open)}
-        className="flex items-center gap-1.5 px-1 py-1 text-[0.92em] font-bold text-[var(--accent)]"
-      >
-        <span aria-hidden="true">{tr(UI_LANG, "文A")}</span>
-        <span lang={articleLang}>{autonym(articleLang)}</span>
-        <span className="font-normal text-[var(--dim)]">
-          {t(nav.lang, "otherLanguages")} {fmtNum(translations.length)}
-        </span>
-        <Icon d={ICONS.chevron} className={`h-4 w-4 transition-transform ${open ? "rotate-180" : ""}`} />
-      </button>
-      {open && (
-        <div className="absolute end-0 top-full z-40 mt-1 w-[min(88vw,300px)] border border-[var(--border)] bg-[var(--bg)] py-1 shadow-lg">
-          <p className="border-b border-[var(--border-subtle)] px-3 py-1.5 text-[0.85em] font-bold text-[var(--dim)]">
-            {t(nav.lang, "otherLanguages")}
-          </p>
-          <ul className="max-h-[50vh] overflow-y-auto">
-            <li className="flex items-baseline gap-2 bg-[var(--surface)] px-3 py-1.5 font-bold">
-              <span lang={articleLang} dir={isRTL(articleLang) ? "rtl" : "ltr"}>
-                {autonym(articleLang)}
-                {nav.lang === "ja" && langNameJa(articleLang) !== autonym(articleLang) && (
-                  <span className="text-[0.85em] font-normal text-[var(--dim)]">
-                    （{langNameJa(articleLang)}）
-                  </span>
-                )}
-              </span>
-              <span className="text-[0.8em] font-normal text-[var(--dim)]">{articleLang}</span>
-            </li>
-            {translations.map((tr) => (
-              <li key={tr.slug}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    nav.setLang(tr.language);
-                    nav.openArticle(tr.slug);
-                  }}
-                  className="flex w-full items-baseline gap-2 px-3 py-1.5 text-start hover:bg-[var(--surface)]"
-                >
-                  <span lang={tr.language} dir={isRTL(tr.language) ? "rtl" : "ltr"} className="shrink-0">
-                    {autonym(tr.language)}
-                    {nav.lang === "ja" && langNameJa(tr.language) !== autonym(tr.language) && (
-                      <span className="text-[0.85em] text-[var(--dim)]">
-                        （{langNameJa(tr.language)}）
-                      </span>
-                    )}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[var(--accent)]">{tr.title}</span>
-                  <span className="shrink-0 text-[0.8em] text-[var(--dim)]">{tr.language}</span>
-                </button>
-              </li>
-            ))}
-            {translations.length === 0 && (
-              <li className="px-3 py-2 text-[0.9em] leading-relaxed text-[var(--dim)]">
-                {lbl(nav.lang, "noTranslation")}
-              </li>
             )}
           </ul>
         </div>
@@ -6826,7 +6764,6 @@ function ArticleView({
             </span>
           )}
           <WatchButton slug={a.slug} title={a.title} />
-          <InterlanguageMenu articleLang={a.language} translations={data.translations} nav={nav} />
         </div>
       </div>
 
@@ -7007,14 +6944,11 @@ function ArticleView({
               <strong>{a.title}</strong>
               {a.language === "ja" ? tr(UI_LANG, "は、{0}", plainSummary(a.summary)) : ` — ${plainSummary(a.summary)}`}
             </p>
-            <div className="order-3 lg:hidden">
-              <Toc body={shownBody} lang={L} />
-            </div>
-            <div className="order-4 md:order-none">
+            <div className="order-3 md:order-none">
               {thumbs.map((f) => (
                 <ThumbFigure key={f.id} file={f} nav={nav} />
               ))}
-              <Markdown body={shownBody} nav={nav} files={home?.files ?? data.files} lang={L} pageTitle={a.title} templates={templateMapOf(home)} modules={moduleSummaries} />
+              <Markdown body={shownBody} nav={nav} files={home?.files ?? data.files} lang={L} pageTitle={a.title} templates={templateMapOf(home)} modules={moduleSummaries} showToc />
               <div className="clear-both" />
               {galleryFiles.length > 0 && (
                 <>
@@ -11888,98 +11822,6 @@ function MobileMenu({
   );
 }
 
-/* Vector 2022 article table of contents (desktop left rail) */
-function ArticleTocSidebar({ slug }: { slug: string }) {
-  const [open, setOpen] = useState(true);
-  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
-  const query = useQuery({
-    queryKey: ["article", slug],
-    queryFn: () => api.getArticle({ slug }),
-  });
-  const body = query.data?.body ?? "";
-  const items = tocEntries(body);
-  if (!query.data || tocMode(body) === "none" || items.length === 0) return null;
-  const hasChildren = (idx: number) => (items[idx + 1]?.level ?? 0) > (items[idx]?.level ?? 0);
-  const visible: { entry: TocEntry; idx: number }[] = [];
-  let hideBelow = Infinity;
-  items.forEach((entry, idx) => {
-    if (entry.level > hideBelow) return;
-    hideBelow = Infinity;
-    visible.push({ entry, idx });
-    if (collapsed.has(idx)) hideBelow = entry.level;
-  });
-  return (
-    <nav aria-label={t(UI_LANG, "contents")} className="text-[0.95em]">
-      <p className="flex items-center gap-2 border-b border-[var(--border-subtle)] pb-2 font-bold">
-        {t(UI_LANG, "contents")}
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-          className="min-h-0 bg-[var(--surface-2)] px-1.5 py-0.5 text-[0.8em] font-normal"
-        >
-          {open ? t(UI_LANG, "hide") : t(UI_LANG, "show")}
-        </button>
-      </p>
-      {open && (
-        <ul className="py-2">
-          <li>
-            <button
-              type="button"
-              className="wiki-link block py-0.5 font-bold text-[var(--text)]"
-              onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-            >
-              {tr(UI_LANG, "ページ先頭")}
-            </button>
-          </li>
-          {visible.map(({ entry, idx }) => (
-            <li
-              key={`${entry.anchor}-${idx}`}
-              className="flex items-baseline gap-1"
-              style={{ paddingInlineStart: `${Math.max(0, entry.level - 2) * 1.1}em` }}
-            >
-              {hasChildren(idx) ? (
-                <button
-                  type="button"
-                  aria-expanded={!collapsed.has(idx)}
-                  aria-label={tr(UI_LANG, collapsed.has(idx) ? "「{0}」の小節を展開する" : "「{0}」の小節を折りたたむ", entry.text)}
-                  className="shrink-0 text-[0.8em] text-[var(--dim)]"
-                  onClick={() =>
-                    setCollapsed((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(idx)) next.delete(idx);
-                      else next.add(idx);
-                      return next;
-                    })
-                  }
-                >
-                  {collapsed.has(idx) ? "▸" : "▾"}
-                </button>
-              ) : (
-                <span aria-hidden="true" className="w-[0.8em] shrink-0" />
-              )}
-              <a href={`#${entry.anchor}`} className="wiki-link block py-0.5">
-                <span className="me-1 text-[var(--dim)]">{entry.number}</span>
-                {entry.text}
-              </a>
-            </li>
-          ))}
-          <li>
-            <a href={`#${headingAnchor(t(UI_LANG, "references"))}`} className="wiki-link block py-0.5">
-              {t(UI_LANG, "references")}
-            </a>
-          </li>
-          <li>
-            <a href={`#${headingAnchor(t(UI_LANG, "seeAlso"))}`} className="wiki-link block py-0.5">
-              {t(UI_LANG, "seeAlso")}
-            </a>
-          </li>
-        </ul>
-      )}
-    </nav>
-  );
-}
-
 function SiteFooter({ nav, home }: { nav: Nav; home: Home | undefined }) {
   const link = (label: string, onClick: () => void) => (
     <button key={label} type="button" className="wiki-link" onClick={onClick}>
@@ -12607,14 +12449,10 @@ export function App() {
         {/* left sidebar (desktop) */}
         <aside
           className={`hidden w-[200px] shrink-0 py-4 pe-5 lg:block ${
-            sidebarOpen && view.type !== "article" ? "lg:hidden" : ""
+            sidebarOpen ? "lg:hidden" : ""
           }`}
         >
-          {view.type === "article" && !sidebarOpen ? (
-            <ArticleTocSidebar slug={view.slug} />
-          ) : (
-            <Sidebar nav={nav} onNavigate={() => undefined} />
-          )}
+          <Sidebar nav={nav} onNavigate={() => undefined} />
         </aside>
 
         <main id="mw-content-text" className={`min-w-0 flex-1 pt-1 pb-8 md:py-3 md:pb-16 ${contentMax}`}>
