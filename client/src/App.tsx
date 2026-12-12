@@ -4694,17 +4694,94 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       return <span key={key}>{inline(result.trim())}</span>;
     }
     const evalExpr = (expr: string): number => {
-      const cleaned = expr
-        .replace(/\bpi\b/gi, String(Math.PI)).replace(/\be\b/g, String(Math.E))
-        .replace(/\bmod\b/gi, "%").replace(/\^/g, "**")
-        .replace(/round\s+(-?[\d.]+)/gi, "Math.round($1)")
-        .replace(/\b(abs|ceil|floor|sqrt|sin|cos|tan|asin|acos|atan|exp|ln|log)\s*\(/gi, (_m, f: string) => `Math.${f === "ln" ? "log" : f}(`)
-        .replace(/<>/g, "!=").replace(/(?<![<>=!])=(?!=)/g, "==");
-      if (!/^[0-9+\-*/(). %<>=!&|?:,MathroundceilfloorsqrtincostanexpogPIE]+$/.test(cleaned)) return NaN;
-      try {
-        const v = Function(`"use strict"; return (${cleaned})`)() as unknown;
-        return typeof v === "boolean" ? (v ? 1 : 0) : Number(v);
-      } catch { return NaN; }
+      // 数値式専用パーサー（Function/evalは使わない。記事本文からの任意JS実行を防ぐ）
+      const tokens: (number | string)[] = [];
+      let i = 0;
+      while (i < expr.length) {
+        const c = expr[i] ?? "";
+        if (/\s/.test(c)) { i++; continue; }
+        const num = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(expr.slice(i));
+        if (num) { tokens.push(Number(num[0])); i += num[0].length; continue; }
+        const word = /^[A-Za-z]+/.exec(expr.slice(i));
+        if (word) { tokens.push(word[0].toLowerCase()); i += word[0].length; continue; }
+        const two = expr.slice(i, i + 2);
+        if (["<=", ">=", "<>", "!="].includes(two)) { tokens.push(two); i += 2; continue; }
+        if ("+-*/%^()<>=".includes(c)) { tokens.push(c); i++; continue; }
+        return NaN;
+      }
+      let pos = 0;
+      const peek = () => tokens[pos];
+      const next = () => tokens[pos++];
+      const FUNCS: Record<string, (x: number) => number> = {
+        abs: Math.abs, ceil: Math.ceil, floor: Math.floor, sqrt: Math.sqrt,
+        sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin,
+        acos: Math.acos, atan: Math.atan, exp: Math.exp, ln: Math.log,
+        log: Math.log10, trunc: Math.trunc,
+      };
+      const parseOr = (): number => {
+        let v = parseAnd();
+        while (peek() === "or") { next(); const r = parseAnd(); v = v !== 0 || r !== 0 ? 1 : 0; }
+        return v;
+      };
+      const parseAnd = (): number => {
+        let v = parseCmp();
+        while (peek() === "and") { next(); const r = parseCmp(); v = v !== 0 && r !== 0 ? 1 : 0; }
+        return v;
+      };
+      const parseCmp = (): number => {
+        let v = parseAdd();
+        while (["=", "<>", "!=", "<", "<=", ">", ">="].includes(String(peek()))) {
+          const op = String(next()); const r = parseAdd();
+          v = op === "=" ? (v === r ? 1 : 0) : op === "<>" || op === "!=" ? (v !== r ? 1 : 0)
+            : op === "<" ? (v < r ? 1 : 0) : op === "<=" ? (v <= r ? 1 : 0)
+            : op === ">" ? (v > r ? 1 : 0) : (v >= r ? 1 : 0);
+        }
+        return v;
+      };
+      const parseAdd = (): number => {
+        let v = parseMul();
+        while (peek() === "+" || peek() === "-") { const op = next(); const r = parseMul(); v = op === "+" ? v + r : v - r; }
+        return v;
+      };
+      const parseMul = (): number => {
+        let v = parsePow();
+        for (;;) {
+          const op = peek();
+          if (op === "*" || op === "/" || op === "%" || op === "mod" || op === "div" || op === "round") {
+            next(); const r = parsePow();
+            v = op === "*" ? v * r : op === "/" ? v / r : op === "%" || op === "mod" ? v % r
+              : op === "div" ? Math.trunc(v / r)
+              : Math.round(v * 10 ** r) / 10 ** r;
+          } else return v;
+        }
+      };
+      const parsePow = (): number => {
+        const base = parseUnary();
+        if (peek() === "^") { next(); return base ** parsePow(); }
+        return base;
+      };
+      const parseUnary = (): number => {
+        if (peek() === "-") { next(); return -parseUnary(); }
+        if (peek() === "+") { next(); return parseUnary(); }
+        if (peek() === "not") { next(); return parseUnary() === 0 ? 1 : 0; }
+        return parseAtom();
+      };
+      const parseAtom = (): number => {
+        const t = next();
+        if (typeof t === "number") return t;
+        if (t === "(") { const v = parseOr(); if (next() !== ")") return NaN; return v; }
+        if (t === "pi") return Math.PI;
+        if (t === "e") return Math.E;
+        if (typeof t === "string" && FUNCS[t]) {
+          if (next() !== "(") return NaN;
+          const v = parseOr();
+          if (next() !== ")") return NaN;
+          return FUNCS[t]!(v);
+        }
+        return NaN;
+      };
+      const value = parseOr();
+      return pos === tokens.length ? value : NaN;
     };
     if (fn === "expr") {
       const expr = [first, ...p].join("|");
