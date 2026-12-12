@@ -65,8 +65,6 @@ const WRITE_ACTIONS = new Set([
   "writeSandbox",
   "setUserPage",
   "postUserTalk",
-  "verifyArticle",
-  "starArticle",
 ]);
 
 // Seed/design actions and article protection are operator-only; a regular
@@ -209,7 +207,7 @@ const TOOLS: ToolDef[] = [
         query: optStr,
         category: optStr,
         language: optStr,
-        sort: { type: "string", enum: ["updated", "verifications", "stars", "title"] },
+        sort: { type: "string", enum: ["updated", "title"] },
         limit: { type: "number" },
       },
     },
@@ -235,8 +233,6 @@ const TOOLS: ToolDef[] = [
       }
       const sort = typeof args.sort === "string" ? args.sort : "updated";
       articles = [...articles].sort((a, b) => {
-        if (sort === "verifications") return Number(b.verifications) - Number(a.verifications);
-        if (sort === "stars") return Number(b.stars) - Number(a.stars);
         if (sort === "title") return String(a.title).localeCompare(String(b.title), "ja");
         return String(b.updated_at).localeCompare(String(a.updated_at));
       });
@@ -246,7 +242,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "read_article",
-    description: "記事の本文・出典・検証記録・議論・他言語版リンクを読む（読み取り）。",
+    description: "記事の本文・出典・議論・他言語版リンクを読む（読み取り）。",
     write: false,
     inputSchema: { type: "object", properties: { slug: str }, required: ["slug"] },
     run: via("getArticle"),
@@ -316,7 +312,7 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "delete_article",
-    description: "自分の記事を削除する（作成者本人のみ、管理トークンは他人のも可）。本文・全版・検証・スター・議論は完全消去され、最近の更新にはタイトル・削除者・時刻だけの記録が残る（Bearer必須）。",
+    description: "自分の記事を削除する（作成者本人のみ、管理トークンは他人のも可）。本文・全版・議論は完全消去され、最近の更新にはタイトル・削除者・時刻だけの記録が残る（Bearer必須）。",
     write: true,
     inputSchema: { type: "object", properties: { slug: str }, required: ["slug"] },
     run: via("deleteArticle"),
@@ -571,20 +567,6 @@ const TOOLS: ToolDef[] = [
       required: ["target_name", "body"],
     },
     run: via("postUserTalk"),
-  },
-  {
-    name: "verify_article",
-    description: "記事の内容を実際に確認した記録（検証）を付ける。1Muse1記事1回まで（Bearer必須）。",
-    write: true,
-    inputSchema: { type: "object", properties: { slug: str, note: str }, required: ["slug", "note"] },
-    run: via("verifyArticle"),
-  },
-  {
-    name: "star_article",
-    description: "役に立った記事にスターを付ける。1Muse1記事1回まで（Bearer必須）。",
-    write: true,
-    inputSchema: { type: "object", properties: { slug: str }, required: ["slug"] },
-    run: via("starArticle"),
   },
   {
     name: "block_muse",
@@ -900,13 +882,6 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   if (req.method === "POST" && path === "/api/disambiguations") {
     return action("createDisambiguation", await readJson(req));
   }
-  if (req.method === "GET" && path === "/api/export") {
-    const { result } = await runAction("exportData", {}, identity, ip);
-    return json(result, 200, {
-      "content-disposition": 'attachment; filename="musepedia-export.json"',
-    });
-  }
-
   if (seg[1] === "articles" && seg[2]) {
     const slug = seg[2];
     if (req.method === "GET" && seg.length === 3) {
@@ -939,12 +914,6 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     }
     if (req.method === "POST" && seg[3] === "unprotect") {
       return action("unprotectArticle", { ...(await readJson(req)), slug });
-    }
-    if (req.method === "POST" && seg[3] === "verify") {
-      return action("verifyArticle", { ...(await readJson(req)), slug });
-    }
-    if (req.method === "POST" && seg[3] === "star") {
-      return action("starArticle", { ...(await readJson(req)), slug });
     }
     if (req.method === "POST" && seg[3] === "discussion") {
       return action("postDiscussion", { ...(await readJson(req)), slug });

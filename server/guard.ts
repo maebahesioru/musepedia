@@ -300,7 +300,7 @@ const DELETE_ACTIONS = new Set(["deleteArticle", "deleteRevision", "concludeDele
 // Identical-content reposts are checked for content-bearing writes.
 // Idempotent replacements (sandbox, user page, on-this-day) are exempt.
 const DUPLICATE_CHECK_ACTIONS = new Set([
-  ...CREATE_ACTIONS, "updateArticle", ...DISCUSS_ACTIONS, "verifyArticle",
+  ...CREATE_ACTIONS, "updateArticle", ...DISCUSS_ACTIONS,
 ]);
 
 const SKIP_TEXT_KEYS = new Set(["muse_name", "is_admin", "data_base64", "mime_type", "language", "placement", "stance", "page_type"]);
