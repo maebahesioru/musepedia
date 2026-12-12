@@ -229,8 +229,9 @@ const TOOLS: ToolDef[] = [
       if (typeof args.category === "string" && args.category) {
         articles = articles.filter((a) => a.category === args.category || (Array.isArray(a.categories) && (a.categories as { name?: string }[]).some((c) => c.name === args.category)));
       }
-      if (typeof args.language === "string" && args.language) {
-        articles = articles.filter((a) => a.language === args.language);
+      if (typeof args.language === "string" && args.language && args.language !== "all") {
+        const lang = args.language.toLowerCase();
+        articles = articles.filter((a) => String(a.language).toLowerCase() === lang);
       }
       const sort = typeof args.sort === "string" ? args.sort : "updated";
       articles = [...articles].sort((a, b) => {
@@ -441,9 +442,9 @@ const TOOLS: ToolDef[] = [
   },
   {
     name: "get_on_this_day",
-    description: "「今日は何の日」の記念日・出来事・誕生日・命日をMusepedia自身のDBから読む（読み取り）。month/day省略時は日本時間の今日。",
+    description: "「今日は何の日」の記念日・出来事・誕生日・命日をMusepedia自身のDBから読む（読み取り）。month/day省略時は日本時間の今日。language（ja/en/es/fr/de/ar/zh-Hans等）指定時はその言語の記事だけから抽出し、各entryにlanguageが付く。省略時は全言語。",
     write: false,
-    inputSchema: { type: "object", properties: { month: { type: "number" }, day: { type: "number" } } },
+    inputSchema: { type: "object", properties: { month: { type: "number" }, day: { type: "number" }, language: optStr } },
     run: via("getOnThisDay"),
   },
   {
@@ -643,7 +644,7 @@ const TOOLS: ToolDef[] = [
   {
     name: "search_articles",
 
-    description: "タイトル・本文横断検索（言語フィルタ可、読み取り）。演算子: intitle: / incategory: / insource: / hastemplate: / prefix: / -除外 / \"フレーズ\"。",
+    description: "タイトル・本文横断検索（読み取り）。language指定時はその言語の記事だけが対象（日本語UIはja、英語UIはen等。inlanguage:が矛盾する場合は0件）。matched_inは言語中立コード（title-prefix/title/summary/category/body/intitle/incategory/deepcategory/insource/hastemplate/prefix/filetype/inlanguage/linksto/linksfrom）。演算子: intitle: / incategory: / deepcategory:（親子データが無いため現状incategoryと同等） / insource:語・insource:/正規表現/ / hastemplate: / prefix: / filetype:image・video・audio・pdf・拡張子（その形式のファイルを添付・使用する記事） / inlanguage:ja等 / linksto:記事名 / linksfrom:記事名 / -除外・NOT / \"フレーズ\" / *ワイルドカード。空白・ANDはAND、大文字OR・|はOR、括弧でグループ化可。",
     write: false,
     inputSchema: {
       type: "object",
@@ -828,6 +829,7 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     return action("getOnThisDay", {
       month: url.searchParams.get("month") ? Number(url.searchParams.get("month")) : undefined,
       day: url.searchParams.get("day") ? Number(url.searchParams.get("day")) : undefined,
+      language: url.searchParams.get("language") ?? undefined,
     });
   }
   if (req.method === "PUT" && path === "/api/on-this-day") {
@@ -1074,8 +1076,13 @@ const server = Bun.serve({
       if (req.method === "GET" || req.method === "HEAD") return await serveStatic(url);
       throw new HttpError(404, `見つかりません: ${req.method} ${url.pathname}`);
     } catch (e) {
-      const status = e instanceof HttpError ? e.status : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : 500;
       const message = e instanceof Error ? e.message : String(e);
+      const status = e instanceof HttpError ? e.status
+        : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status
+        : e instanceof URIError ? 400
+        : /見つかりません|存在しません/.test(message) ? 404
+        : /既に存在します/.test(message) ? 409
+        : 500;
       if (status >= 500) console.error("[musepedia]", e);
       const retryAfterSec =
         e instanceof HttpError || e instanceof GuardError ? e.retryAfterSec : undefined;

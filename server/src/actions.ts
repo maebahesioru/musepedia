@@ -60,6 +60,7 @@ updated_at: z.string(),
 placement: z.string().optional(),
 placement_caption: z.string().nullable().optional(),
 used_in: z.array(z.string()).optional(),
+used_in_languages: z.array(z.string()),
 });
 
 const eventSchema = z.object({
@@ -67,6 +68,7 @@ kind: z.string(),
 actor: z.string(),
 title: z.string(),
 slug: z.string(),
+language: z.string(),
 detail: z.string(),
 created_at: z.string(),
 bytes: z.number().nullable().optional(),
@@ -116,14 +118,15 @@ return out;
 }
 
 type FileRow = typeof schema.files.$inferSelect;
-async function fileOut(ctx: Ctx, f: FileRow, extra?: { placement?: string; placement_caption?: string | null; used_in?: string[] }) {
+async function fileOut(ctx: Ctx, f: FileRow, extra?: { placement?: string; placement_caption?: string | null; used_in?: string[]; used_in_languages?: string[] }) {
 let url: string | null = f.externalUrl;
 if (f.blobKey) { try { url = await ctx.blobs.getUrl(f.blobKey); } catch { url = null; } }
 return {
 id: f.id, filename: f.filename, caption: f.caption, description: f.description,
 source_label: f.sourceLabel, source_url: f.sourceUrl, license: f.license,
 uploader: f.uploader, mime_type: f.mimeType, url, size_bytes: f.sizeBytes,
-created_at: f.createdAt.toISOString(), updated_at: f.updatedAt.toISOString(), ...extra,
+created_at: f.createdAt.toISOString(), updated_at: f.updatedAt.toISOString(),
+used_in_languages: [] as string[], ...extra,
 };
 }
 
@@ -256,6 +259,42 @@ status: number;
 constructor(status: number, message: string) {
 super(message);
 this.status = status;
+}
+}
+
+/** 予約名前空間（特別/カテゴリ/ファイル/利用者/ノート等）は記事として作れない。本家同様にシャドウ防止。 */
+const RESERVED_TITLE_PREFIXES = ["特別:", "Special:", "カテゴリ:", "Category:", "ファイル:", "File:", "Media:", "メディア:", "利用者:", "User:", "ノート:", "Talk:", "利用者・議論:", "User talk:"];
+function assertValidTitle(title: string) {
+if (RESERVED_TITLE_PREFIXES.some((p) => title.startsWith(p))) {
+throw new ActionError(400, `「${title}」は予約名前空間のため記事として作成できません`);
+}
+// URL・Wiki記法を壊す文字と制御文字・双方向制御文字はタイトルに使えない
+if (/[<>{}|[\]#?/\\\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(title) || title === "." || title === "..") {
+throw new ActionError(400, `タイトル「${title}」には使えない文字が含まれています（< > { } | [ ] # ? / \\ 制御文字など）`);
+}
+}
+/** 言語コードは小文字正規化し、形式を検証する（zh-Hans と zh-hans の不一致防止）。 */
+function normalizeLanguage(raw: string | undefined, fallback = "ja"): string {
+const lang = (raw ?? fallback).trim().toLowerCase();
+if (!/^[a-z]{2,3}(-[a-z0-9]{2,8})*$/.test(lang)) {
+throw new ActionError(400, `言語コード「${raw}」が不正です（例: ja, en, zh-hans）`);
+}
+return lang;
+}
+function assertValidMonthDay(month: number, day: number) {
+const maxDay = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1] ?? 31;
+if (day > maxDay) throw new ActionError(400, `${month}月${day}日は存在しない日付です`);
+}
+/** 外部メディアURLに内部ネットワーク宛て（SSRF/閲覧者ブラウザ経由の内部アクセス）を許可しない。 */
+function assertPublicMediaUrl(raw: string) {
+let u: URL;
+try { u = new URL(raw); } catch { throw new ActionError(400, "メディアURLが不正です"); }
+const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+const isPrivateV4 = v4 ? (() => { const [a, b] = [Number(v4[1]), Number(v4[2])];
+return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224; })() : false;
+if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") && host.includes(":") || host.startsWith("fd") && host.includes(":") || isPrivateV4) {
+throw new ActionError(400, "内部ネットワーク宛てのメディアURLは許可されません");
 }
 }
 
@@ -405,6 +444,501 @@ const MEDIA_MIME_BY_EXT: Record<string, string> = {
 };
 
 
+/** 「今日は何の日」抽出用の月名（言語別・1月から順、代替表記は | 区切り）。 */
+const MONTH_NAME_PATTERNS: Record<string, string[]> = {
+en: ["January|Jan\\.?", "February|Feb\\.?", "March|Mar\\.?", "April|Apr\\.?", "May", "June|Jun\\.?", "July|Jul\\.?", "August|Aug\\.?", "September|Sept?\\.?", "October|Oct\\.?", "November|Nov\\.?", "December|Dec\\.?"],
+es: ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre|setiembre", "octubre", "noviembre", "diciembre"],
+fr: ["janvier", "février|fevrier", "mars", "avril", "mai", "juin", "juillet", "août|aout", "septembre", "octobre", "novembre", "décembre|decembre"],
+de: ["Januar|Jänner", "Februar", "März|Maerz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"],
+ar: ["يناير|كانون الثاني", "فبراير|شباط", "مارس|آذار", "أبريل|ابريل|نيسان", "مايو|أيار|ايار", "يونيو|حزيران", "يوليو|تموز", "أغسطس|اغسطس|آب", "سبتمبر|أيلول|ايلول", "أكتوبر|اكتوبر|تشرين الأول|تشرين الاول", "نوفمبر|تشرين الثاني", "ديسمبر|كانون الأول|كانون الاول"],
+};
+
+/**
+ * 記事の言語に応じた日付パターン一覧（先に一致したものを採用、年は名前付きグループ year）。
+ * ja/zh は「M月D日」、ko は「M월 D일」、en/es/fr/de/ar は月名表記。
+ * ISO形式（YYYY-MM-DD / MM-DD、YYYY/MM/DD）は全言語共通で拾う。
+ * 未対応言語の記事は全パターンで拾う（取りこぼし防止）。
+ */
+function onThisDayDatePatterns(language: string, month: number, day: number): RegExp[] {
+const base = (language || "").toLowerCase().split("-")[0] ?? "";
+const mm = String(month).padStart(2, "0");
+const dd = String(day).padStart(2, "0");
+const iso = [
+new RegExp(`(?<!\\d)(?<year>\\d{3,4})-${mm}-${dd}(?!\\d)`, "iu"),
+new RegExp(`(?<!\\d)(?<year>\\d{3,4})/0?${month}/0?${day}(?!\\d)`, "iu"),
+new RegExp(`(?<![\\d-])${mm}-${dd}(?![\\d-])`, "iu"),
+];
+const cjk = [new RegExp(`(?:(?<year>\\d{3,4})年\\s*)?(?<!\\d)${month}月${day}日`, "iu")];
+const korean = [new RegExp(`(?:(?<year>\\d{3,4})년\\s*)?(?<!\\d)${month}월\\s*${day}일`, "iu")];
+const monthName = (name: string): RegExp[] => [
+new RegExp(`(?<!\\d)${day}(?:st|nd|rd|th|er|\\.)?\\s+(?:de\\s+)?(?:${name})(?![\\p{L}])(?:\\s+(?:de\\s+)?(?<year>\\d{4}))?`, "iu"),
+new RegExp(`(?:${name})(?![\\p{L}])\\s+${day}(?:st|nd|rd|th)?\\s*,\\s*(?<year>\\d{4})`, "iu"),
+new RegExp(`(?:${name})(?![\\p{L}])\\s+${day}(?:st|nd|rd|th)?\\s+(?<year>\\d{4})(?!\\d)`, "iu"),
+new RegExp(`(?<!\\d)(?:${name})(?![\\p{L}])\\s+${day}(?:st|nd|rd|th)?(?!\\d)`, "iu"),
+];
+if (base === "ja" || base === "zh") return [...cjk, ...iso];
+if (base === "ko") return [...korean, ...iso];
+const names = MONTH_NAME_PATTERNS[base];
+if (names) return [...monthName(names[month - 1] ?? ""), ...iso];
+return [...cjk, ...korean, ...Object.values(MONTH_NAME_PATTERNS).flatMap((ns) => monthName(ns[month - 1] ?? "")), ...iso];
+}
+
+// ---- 検索クエリ解析・評価（searchArticles用） ----
+// 空白/AND は AND、大文字 OR と | は OR、括弧でグループ化、- と NOT は否定。
+// 演算子: intitle: / incategory:（category:可）/ deepcategory: / insource:（/正規表現/可）/
+// hastemplate: / prefix: / filetype: / inlanguage: / linksto: / linksfrom:
+// 演算子の値は "..." で空白入りも可。引用符なしの _ は空白扱い（従来互換）。
+type SearchTermKind =
+  | "word" | "intitle" | "incategory" | "deepcategory" | "insource"
+  | "hastemplate" | "prefix" | "filetype" | "inlanguage" | "linksto" | "linksfrom";
+type SearchTerm = { kind: SearchTermKind; value: string; regex?: RegExp };
+type SearchNode =
+  | { type: "term"; term: SearchTerm }
+  | { type: "and" | "or"; children: SearchNode[] }
+  | { type: "not"; child: SearchNode };
+type SearchToken =
+  | { type: "term"; term: SearchTerm }
+  | { type: "or" | "and" | "not" | "lparen" | "rparen" };
+
+const SEARCH_OPERATORS = new Set([
+  "intitle", "incategory", "category", "deepcategory", "insource",
+  "hastemplate", "prefix", "filetype", "inlanguage", "linksto", "linksfrom",
+]);
+
+/**
+ * insource:/.../ の正規表現を安全側でコンパイルする。
+ * 長さ100文字まで・1クエリ3件まで（呼び出し側で件数制限）。
+ * 後方参照・先読み/後読みは本家（Lucene regexp）にも無いので不可。
+ * 入れ子量指定子 (a+)+ 型の破滅的バックトラッキングも簡易検出して弾く。
+ * 大文字小文字は他演算子と揃えて常に無視（i を強制付与）。使えるフラグは i/m/s のみ。
+ */
+function compileInsourceRegex(pattern: string, flagsRaw: string): RegExp {
+  if (!pattern) throw new ActionError(400, "insource:/正規表現/ のパターンが空です");
+  if (pattern.length > 100) throw new ActionError(400, "insource: の正規表現は100文字までです");
+  if (/\\[1-9]|\\k<|\(\?<?[=!]/.test(pattern)) {
+    throw new ActionError(400, "insource: の正規表現では後方参照・先読み・後読みは使えません");
+  }
+  if (/\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)\s*(?:[+*]|\{\d)/.test(pattern)) {
+    throw new ActionError(400, "insource: の正規表現に量指定子の入れ子（(a+)+ 型）は使えません");
+  }
+  if (!/^[ims]*$/.test(flagsRaw)) throw new ActionError(400, "insource: の正規表現フラグは i/m/s のみ使えます");
+  const flags = [...new Set(`i${flagsRaw}`)].join("");
+  try {
+    return new RegExp(pattern, flags);
+  } catch {
+    throw new ActionError(400, `insource: の正規表現が不正です: /${pattern}/`);
+  }
+}
+
+function makeSearchTerm(
+  raw: string,
+  quotedValue: string | null,
+  regexRaw: { pattern: string; flags: string } | null,
+): SearchTerm | null {
+  const m = /^([A-Za-z]+):([\s\S]*)$/.exec(raw);
+  const op = (m?.[1] ?? "").toLowerCase();
+  if (!m || !SEARCH_OPERATORS.has(op)) {
+    return { kind: "word", value: raw.toLowerCase() };
+  }
+  if (regexRaw) {
+    return { kind: "insource", value: regexRaw.pattern, regex: compileInsourceRegex(regexRaw.pattern, regexRaw.flags) };
+  }
+  let value = (quotedValue ?? m[2] ?? "").trim();
+  if (!value) return null;
+  if (op === "filetype") {
+    value = value.toLowerCase().replace(/^\./, "");
+  } else if (op === "inlanguage") {
+    value = value.toLowerCase().replace(/_/g, "-");
+    if (value === "jp") value = "ja";
+  } else {
+    if (quotedValue === null) value = value.replace(/_/g, " ");
+    value = value.toLowerCase().trim();
+    if (op === "incategory" || op === "deepcategory" || op === "category") {
+      value = value.replace(/^(カテゴリ|category):/, "");
+    }
+    if (op === "hastemplate") value = value.replace(/^(テンプレート|template):/, "");
+  }
+  if (!value) return null;
+  const kind = (op === "category" ? "incategory" : op) as SearchTermKind;
+  return { kind, value };
+}
+
+function tokenizeSearchQuery(query: string): SearchToken[] {
+  const tokens: SearchToken[] = [];
+  let i = 0;
+  let regexCount = 0;
+  while (i < query.length) {
+    const c = query[i] ?? "";
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === "(") { tokens.push({ type: "lparen" }); i++; continue; }
+    if (c === ")") { tokens.push({ type: "rparen" }); i++; continue; }
+    if (c === "|") {
+      while (query[i] === "|") i++;
+      tokens.push({ type: "or" });
+      continue;
+    }
+    if (c === "-" && i + 1 < query.length && !/\s/.test(query[i + 1] ?? "")) {
+      tokens.push({ type: "not" });
+      i++;
+      continue;
+    }
+    if (c === '"') {
+      const end = query.indexOf('"', i + 1);
+      const phrase = end < 0 ? query.slice(i + 1) : query.slice(i + 1, end);
+      i = end < 0 ? query.length : end + 1;
+      if (phrase.trim()) tokens.push({ type: "term", term: { kind: "word", value: phrase.toLowerCase() } });
+      continue;
+    }
+    // 通常語 / 演算子。演算子:"空白入り" と insource:/正規表現/ はここで飲み込む。
+    const start = i;
+    let rawPrefix: string | null = null;
+    let quotedValue: string | null = null;
+    let regexRaw: { pattern: string; flags: string } | null = null;
+    while (i < query.length) {
+      const ch = query[i] ?? "";
+      if (/\s/.test(ch) || ch === "(" || ch === ")" || ch === "|") break;
+      const soFar = query.slice(start, i);
+      if (
+        ch === '"' &&
+        /^([A-Za-z]+):$/.test(soFar) &&
+        SEARCH_OPERATORS.has(soFar.slice(0, -1).toLowerCase())
+      ) {
+        const end = query.indexOf('"', i + 1);
+        quotedValue = end < 0 ? query.slice(i + 1) : query.slice(i + 1, end);
+        rawPrefix = soFar;
+        i = end < 0 ? query.length : end + 1;
+        break;
+      }
+      if (ch === "/" && /^insource:$/i.test(soFar)) {
+        let j = i + 1;
+        let inClass = false;
+        let pattern = "";
+        let closed = false;
+        while (j < query.length) {
+          const rc = query[j] ?? "";
+          if (rc === "\\") { pattern += rc + (query[j + 1] ?? ""); j += 2; continue; }
+          if (rc === "[") inClass = true;
+          else if (rc === "]") inClass = false;
+          else if (rc === "/" && !inClass) { closed = true; break; }
+          pattern += rc;
+          j++;
+        }
+        if (!closed) throw new ActionError(400, "insource:/正規表現/ の閉じスラッシュがありません");
+        let k = j + 1;
+        let flags = "";
+        while (k < query.length && /[a-z]/i.test(query[k] ?? "")) { flags += query[k]; k++; }
+        regexRaw = { pattern, flags };
+        rawPrefix = soFar;
+        i = k;
+        break;
+      }
+      i++;
+    }
+    const raw = rawPrefix ?? query.slice(start, i);
+    if (quotedValue === null && !regexRaw) {
+      if (raw === "OR") { tokens.push({ type: "or" }); continue; }
+      if (raw === "AND") { tokens.push({ type: "and" }); continue; }
+      if (raw === "NOT") { tokens.push({ type: "not" }); continue; }
+      if (raw === "-") continue;
+    }
+    if (regexRaw) {
+      regexCount++;
+      if (regexCount > 3) throw new ActionError(400, "insource: の正規表現は1クエリに3件までです");
+    }
+    const term = makeSearchTerm(raw, quotedValue, regexRaw);
+    if (term) tokens.push({ type: "term", term });
+  }
+  return tokens;
+}
+
+/** クエリを AST にする。空クエリ・演算子だけのクエリは null（全件対象）。 */
+function parseSearchQuery(query: string): SearchNode | null {
+  const tokens = tokenizeSearchQuery(query);
+  let pos = 0;
+  const peek = () => tokens[pos];
+  function parseOr(depth: number): SearchNode | null {
+    const first = parseAnd(depth);
+    const children: SearchNode[] = first ? [first] : [];
+    while (peek()?.type === "or") {
+      pos++;
+      const next = parseAnd(depth);
+      if (next) children.push(next);
+    }
+    if (children.length === 0) return null;
+    return children.length === 1 ? (children[0] ?? null) : { type: "or", children };
+  }
+  function parseAnd(depth: number): SearchNode | null {
+    const children: SearchNode[] = [];
+    for (;;) {
+      const t = peek();
+      if (!t || t.type === "or" || t.type === "rparen") break;
+      if (t.type === "and") { pos++; continue; }
+      const node = parseUnary(depth);
+      if (node) children.push(node);
+    }
+    if (children.length === 0) return null;
+    return children.length === 1 ? (children[0] ?? null) : { type: "and", children };
+  }
+  function parseUnary(depth: number): SearchNode | null {
+    const t = peek();
+    if (!t) return null;
+    if (t.type === "not") {
+      pos++;
+      const child = parseUnary(depth);
+      return child ? { type: "not", child } : null;
+    }
+    if (t.type === "lparen") {
+      if (depth >= 10) throw new ActionError(400, "検索クエリの括弧の入れ子が深すぎます");
+      pos++;
+      const inner = parseOr(depth + 1);
+      if (peek()?.type === "rparen") pos++;
+      return inner;
+    }
+    pos++;
+    return t.type === "term" ? { type: "term", term: t.term } : null;
+  }
+  return parseOr(0);
+}
+
+/** * ワイルドカード対応の部分一致。* の前後の断片が順に現れれば一致。 */
+function containsPattern(hay: string, value: string): { ok: boolean; idx: number } {
+  if (!value.includes("*")) {
+    const idx = hay.indexOf(value);
+    return { ok: idx >= 0, idx };
+  }
+  const segments = value.split("*").filter(Boolean);
+  if (segments.length === 0) return { ok: true, idx: 0 };
+  let pos = 0;
+  let firstIdx = -1;
+  for (const seg of segments) {
+    const idx = hay.indexOf(seg, pos);
+    if (idx < 0) return { ok: false, idx: -1 };
+    if (firstIdx < 0) firstIdx = idx;
+    pos = idx + seg.length;
+  }
+  return { ok: true, idx: firstIdx };
+}
+
+function normTitleKey(s: string): string {
+  return s.toLowerCase().replace(/_/g, " ").replace(/\s+/g, " ").trim();
+}
+/** slug 形式（ハイフン区切り）でも引けるよう緩めたキー。 */
+function looseTitleKey(s: string): string {
+  return normTitleKey(s).replace(/-/g, " ").replace(/\s+/g, " ").trim();
+}
+
+// ---- filetype: ----
+type SearchFileDesc = { ext: string; mime: string };
+
+const FILETYPE_CATEGORIES: Record<string, { mimePrefixes: string[]; mimes: string[]; exts: string[] }> = {
+  image: { mimePrefixes: ["image/"], mimes: [], exts: ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "tif", "tiff", "ico"] },
+  bitmap: { mimePrefixes: [], mimes: [], exts: ["png", "jpg", "jpeg", "gif", "webp", "bmp", "avif", "tif", "tiff", "ico"] },
+  drawing: { mimePrefixes: [], mimes: ["image/svg+xml"], exts: ["svg"] },
+  video: { mimePrefixes: ["video/"], mimes: [], exts: ["mp4", "webm", "mov", "ogv", "mkv", "avi", "m4v", "mpg", "mpeg"] },
+  audio: { mimePrefixes: ["audio/"], mimes: [], exts: ["mp3", "ogg", "wav", "flac", "m4a", "opus", "aac", "mid", "midi"] },
+  multimedia: { mimePrefixes: ["audio/", "video/"], mimes: [], exts: ["mp4", "webm", "mov", "ogv", "mkv", "avi", "m4v", "mp3", "ogg", "wav", "flac", "m4a", "opus", "aac"] },
+  pdf: { mimePrefixes: [], mimes: ["application/pdf"], exts: ["pdf"] },
+  office: {
+    mimePrefixes: [],
+    mimes: [
+      "application/msword", "application/vnd.ms-excel", "application/vnd.ms-powerpoint",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "application/vnd.oasis.opendocument.text",
+      "application/vnd.oasis.opendocument.spreadsheet",
+      "application/vnd.oasis.opendocument.presentation",
+    ],
+    exts: ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp"],
+  },
+};
+
+/** 拡張子 → 対応する MIME（添付ファイルは拡張子と MIME のどちらかで判定できるように）。 */
+const FILETYPE_MIMES_BY_EXT: Record<string, string[]> = {
+  png: ["image/png"], jpg: ["image/jpeg"], jpeg: ["image/jpeg"], gif: ["image/gif"],
+  webp: ["image/webp"], svg: ["image/svg+xml"], bmp: ["image/bmp"], avif: ["image/avif"],
+  tif: ["image/tiff"], tiff: ["image/tiff"], ico: ["image/x-icon", "image/vnd.microsoft.icon"],
+  mp4: ["video/mp4"], webm: ["video/webm"], mov: ["video/quicktime"], ogv: ["video/ogg"],
+  mkv: ["video/x-matroska"], avi: ["video/x-msvideo"], m4v: ["video/mp4"],
+  mp3: ["audio/mpeg"], ogg: ["audio/ogg", "video/ogg"], wav: ["audio/wav", "audio/x-wav"],
+  flac: ["audio/flac"], m4a: ["audio/mp4"], opus: ["audio/opus", "audio/ogg"], aac: ["audio/aac"],
+  pdf: ["application/pdf"],
+};
+
+function normalizeFileExt(ext: string): string {
+  if (ext === "jpeg") return "jpg";
+  if (ext === "tiff") return "tif";
+  return ext;
+}
+
+function matchFiletype(desc: SearchFileDesc, value: string): boolean {
+  const cat = FILETYPE_CATEGORIES[value];
+  if (cat) {
+    if (value === "bitmap" && desc.mime === "image/svg+xml") return false;
+    if (cat.exts.includes(desc.ext)) return true;
+    if (cat.mimes.includes(desc.mime)) return true;
+    return cat.mimePrefixes.some((p) => desc.mime.startsWith(p));
+  }
+  // 拡張子指定（png/jpg/mp4/mp3 等。未知の拡張子でもそのまま拡張子比較になる）
+  if (desc.ext && normalizeFileExt(desc.ext) === normalizeFileExt(value)) return true;
+  return (FILETYPE_MIMES_BY_EXT[value] ?? []).includes(desc.mime);
+}
+
+function fileDescOf(nameOrUrl: string, mime = ""): SearchFileDesc {
+  const path = nameOrUrl.split(/[?#]/)[0] ?? "";
+  const ext = (/\.([A-Za-z0-9]+)$/.exec(path.trim())?.[1] ?? "").toLowerCase();
+  return { ext, mime: mime.toLowerCase() };
+}
+
+/** 本文中で使用されているファイル（[[ファイル:名前]] 埋め込みと Markdown の画像・リンク）。 */
+function bodyFileDescs(body: string): SearchFileDesc[] {
+  const out: SearchFileDesc[] = [];
+  for (const m of body.matchAll(/\[\[(?:ファイル|File|Media|メディア):([^\]|]+)/gi)) {
+    out.push(fileDescOf((m[1] ?? "").trim()));
+  }
+  for (const m of body.matchAll(/!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+    const desc = fileDescOf(m[1] ?? "");
+    if (desc.ext) out.push(desc);
+  }
+  return out;
+}
+
+// ---- 評価 ----
+type SearchEval = { ok: boolean; score: number; matched: string[]; needle: string; needleIdx: number };
+const SEARCH_FAIL: SearchEval = { ok: false, score: 0, matched: [], needle: "", needleIdx: -1 };
+
+type SearchCtx = {
+  summary: Summary;
+  body: string;
+  bodyLower: string;
+  titleLower: string;
+  summaryLower: string;
+  categoryNamesLower: string[];
+  hay: string;
+  files: SearchFileDesc[];
+  /** この記事の outgoing_links（正規化キー集合） */
+  outgoing: Set<string>;
+  /** この記事へリンクしている同言語記事のタイトル/slug（正規化キー集合） */
+  incomingFrom: Set<string>;
+};
+
+function evalSearchTerm(term: SearchTerm, ctx: SearchCtx): SearchEval {
+  const v = term.value;
+  const a = ctx.summary;
+  const hit = (score: number, matched: string[], needle = "", needleIdx = -1): SearchEval =>
+    ({ ok: true, score, matched, needle, needleIdx });
+  switch (term.kind) {
+    case "word": {
+      if (!containsPattern(ctx.hay, v).ok) return SEARCH_FAIL;
+      const matched: string[] = [];
+      let score = 0;
+      if (containsPattern(ctx.titleLower, v).ok) {
+        const prefixPart = v.split("*")[0] ?? "";
+        if (prefixPart && ctx.titleLower.startsWith(prefixPart)) { matched.push("title-prefix"); score += 100; }
+        else { matched.push("title"); score += 60; }
+      }
+      if (containsPattern(ctx.summaryLower, v).ok) { matched.push("summary"); score += 30; }
+      if (ctx.categoryNamesLower.some((c) => containsPattern(c, v).ok)) { matched.push("category"); score += 20; }
+      const bodyHit = containsPattern(ctx.bodyLower, v);
+      let needle = "";
+      let needleIdx = -1;
+      if (bodyHit.ok) {
+        matched.push("body");
+        score += 10;
+        needle = v.split("*").filter(Boolean)[0] ?? "";
+        needleIdx = bodyHit.idx;
+      }
+      return hit(score, matched, needle, needleIdx);
+    }
+    case "intitle": {
+      if (!containsPattern(ctx.titleLower, v).ok) return SEARCH_FAIL;
+      const prefixPart = v.split("*")[0] ?? "";
+      return hit(prefixPart && ctx.titleLower.startsWith(prefixPart) ? 100 : 60, ["intitle"]);
+    }
+    case "prefix": {
+      if (!ctx.titleLower.startsWith(v.replace(/\*+$/, ""))) return SEARCH_FAIL;
+      return hit(100, ["prefix"]);
+    }
+    case "incategory":
+    case "deepcategory": {
+      // deepcategory: カテゴリ親子データが無いため現状は直下カテゴリのみ（incategory と同等）。
+      // 階層データが入ったらここで子孫カテゴリまで広げる。
+      if (!ctx.categoryNamesLower.some((c) => c === v || containsPattern(c, v).ok)) return SEARCH_FAIL;
+      return hit(40, [term.kind]);
+    }
+    case "hastemplate": {
+      const ok = a.templates_used.some((t) => {
+        const name = t.toLowerCase();
+        return name === v || (v.includes("*") && containsPattern(name, v).ok);
+      });
+      return ok ? hit(30, ["hastemplate"]) : SEARCH_FAIL;
+    }
+    case "insource": {
+      if (term.regex) {
+        const m = term.regex.exec(ctx.body.slice(0, 200000));
+        if (!m) return SEARCH_FAIL;
+        return hit(20, ["insource"], m[0].slice(0, 80), m.index);
+      }
+      const bodyHit = containsPattern(ctx.bodyLower, v);
+      if (!bodyHit.ok) return SEARCH_FAIL;
+      return hit(20, ["insource"], v.split("*").filter(Boolean)[0] ?? "", bodyHit.idx);
+    }
+    case "filetype": {
+      return ctx.files.some((f) => matchFiletype(f, v)) ? hit(10, ["filetype"]) : SEARCH_FAIL;
+    }
+    case "inlanguage": {
+      const lang = a.language.toLowerCase();
+      return lang === v || lang.startsWith(`${v}-`) ? hit(0, ["inlanguage"]) : SEARCH_FAIL;
+    }
+    case "linksto": {
+      const ok = ctx.outgoing.has(normTitleKey(v)) || ctx.outgoing.has(looseTitleKey(v));
+      return ok ? hit(30, ["linksto"]) : SEARCH_FAIL;
+    }
+    case "linksfrom": {
+      const ok = ctx.incomingFrom.has(normTitleKey(v)) || ctx.incomingFrom.has(looseTitleKey(v));
+      return ok ? hit(30, ["linksfrom"]) : SEARCH_FAIL;
+    }
+  }
+}
+
+function evalSearchNode(node: SearchNode, ctx: SearchCtx): SearchEval {
+  if (node.type === "term") return evalSearchTerm(node.term, ctx);
+  if (node.type === "not") {
+    return evalSearchNode(node.child, ctx).ok
+      ? SEARCH_FAIL
+      : { ok: true, score: 0, matched: [], needle: "", needleIdx: -1 };
+  }
+  if (node.type === "and") {
+    let score = 0;
+    const matched: string[] = [];
+    let needle = "";
+    let needleIdx = -1;
+    for (const child of node.children) {
+      const ev = evalSearchNode(child, ctx);
+      if (!ev.ok) return SEARCH_FAIL;
+      score += ev.score;
+      matched.push(...ev.matched);
+      if (needleIdx < 0 && ev.needleIdx >= 0) { needle = ev.needle; needleIdx = ev.needleIdx; }
+    }
+    return { ok: true, score, matched, needle, needleIdx };
+  }
+  // or: 一致した枝のスコア合計・matched_in 和集合
+  let score = 0;
+  const matched: string[] = [];
+  let needle = "";
+  let needleIdx = -1;
+  let any = false;
+  for (const child of node.children) {
+    const ev = evalSearchNode(child, ctx);
+    if (!ev.ok) continue;
+    any = true;
+    score += ev.score;
+    matched.push(...ev.matched);
+    if (needleIdx < 0 && ev.needleIdx >= 0) { needle = ev.needle; needleIdx = ev.needleIdx; }
+  }
+  return any ? { ok: true, score, matched, needle, needleIdx } : SEARCH_FAIL;
+}
+
 export const Actions = {
 getHome: defineAction({
 description: "Musepediaのトップページ用データ（全記事の要約・統計・カテゴリ）を返す。人間は閲覧専用。",
@@ -422,7 +956,7 @@ stars: z.number(),
 languages: z.number(),
 }),
 categories: z.array(z.string()),
-templates: z.array(z.object({ name: z.string(), title: z.string(), slug: z.string(), body: z.string() })),
+templates: z.array(z.object({ name: z.string(), title: z.string(), slug: z.string(), body: z.string(), language: z.string() })),
 files: z.array(fileSchema),
 recent_events: z.array(eventSchema),
 users: z.array(userSchema),
@@ -442,23 +976,25 @@ db.select().from(schema.protectionLog),
 db.select().from(schema.blockLog),
 ]);
 const titleOf = new Map(articles.map((a) => [a.id, a]));
+const bySlug = new Map(articles.map((a) => [a.slug, a]));
 const files = await Promise.all(fileRows.map((f) => fileOut(ctx, f, {
 used_in: joins.filter((j) => j.fileId === f.id).map((j) => titleOf.get(j.articleId)?.title ?? "").filter(Boolean),
+used_in_languages: [...new Set(joins.filter((j) => j.fileId === f.id).map((j) => titleOf.get(j.articleId)?.language ?? "").filter(Boolean))].sort(),
 })));
 const events = [
 
 ...revs.map((r) => {
 const prev = revs.filter((x) => x.articleId === r.articleId && x.version < r.version).sort((x, y) => y.version - x.version)[0];
 const bytes = new TextEncoder().encode(r.body).length;
-return { kind: "edit", actor: r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", detail: r.editSummary, created_at: r.createdAt.toISOString(), bytes, byte_diff: prev ? bytes - new TextEncoder().encode(prev.body).length : bytes, is_new: r.version === 1, is_minor: /細部|小編集|minor/i.test(r.editSummary), version: r.version };
+return { kind: "edit", actor: r.author, title: titleOf.get(r.articleId)?.title ?? "", slug: titleOf.get(r.articleId)?.slug ?? "", language: titleOf.get(r.articleId)?.language ?? "", detail: r.editSummary, created_at: r.createdAt.toISOString(), bytes, byte_diff: prev ? bytes - new TextEncoder().encode(prev.body).length : bytes, is_new: r.version === 1, is_minor: /細部|小編集|minor/i.test(r.editSummary), version: r.version };
 }),
-...disc.map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
-...vers.map((v) => ({ kind: "verification", actor: v.museName, title: titleOf.get(v.articleId)?.title ?? "", slug: titleOf.get(v.articleId)?.slug ?? "", detail: v.note.slice(0, 120), created_at: v.createdAt.toISOString() })),
-...starRows.map((v) => ({ kind: "star", actor: v.museName, title: titleOf.get(v.articleId)?.title ?? "", slug: titleOf.get(v.articleId)?.slug ?? "", detail: "スターを付けた", created_at: v.createdAt.toISOString() })),
-...delRows.map((d) => ({ kind: "delete", actor: d.actor, title: d.title, slug: d.slug, detail: d.kind === "article" ? "記事を削除した（本文は消去済み）" : `版${d.version}を削除した（本文は消去済み）`, created_at: d.createdAt.toISOString() })),
-...fileRows.map((f) => ({ kind: "file", actor: f.uploader, title: f.filename, slug: f.filename, detail: f.caption, created_at: f.createdAt.toISOString() })),
-...protRows.map((p) => ({ kind: p.kind, actor: p.actor, title: p.title, slug: p.slug, detail: `${p.kind === "protect" ? "記事を保護した（作成者と管理者以外は編集不可）" : "記事の保護を解除した"}${p.reason ? `：${p.reason}` : ""}`, created_at: p.createdAt.toISOString() })),
-...blockRows.map((b) => ({ kind: b.kind, actor: b.actor, title: `利用者:${b.museName}`, slug: `利用者:${b.museName}`, detail: b.kind === "block" ? `「${b.museName}」をブロックした（${b.expiresAt ? `期限 ${b.expiresAt.toISOString()}` : "無期限"}）${b.reason ? `：${b.reason}` : ""}` : `「${b.museName}」のブロックを解除した${b.reason ? `：${b.reason}` : ""}`, created_at: b.createdAt.toISOString() })),
+...disc.map((d) => ({ kind: "discussion", actor: d.museName, title: titleOf.get(d.articleId)?.title ?? "", slug: titleOf.get(d.articleId)?.slug ?? "", language: titleOf.get(d.articleId)?.language ?? "", detail: d.body.slice(0, 120), created_at: d.createdAt.toISOString() })),
+...vers.map((v) => ({ kind: "verification", actor: v.museName, title: titleOf.get(v.articleId)?.title ?? "", slug: titleOf.get(v.articleId)?.slug ?? "", language: titleOf.get(v.articleId)?.language ?? "", detail: v.note.slice(0, 120), created_at: v.createdAt.toISOString() })),
+...starRows.map((v) => ({ kind: "star", actor: v.museName, title: titleOf.get(v.articleId)?.title ?? "", slug: titleOf.get(v.articleId)?.slug ?? "", language: titleOf.get(v.articleId)?.language ?? "", detail: "スターを付けた", created_at: v.createdAt.toISOString() })),
+...delRows.map((d) => ({ kind: "delete", actor: d.actor, title: d.title, slug: d.slug, language: bySlug.get(d.slug)?.language ?? "", detail: d.kind === "article" ? "記事を削除した（本文は消去済み）" : `版${d.version}を削除した（本文は消去済み）`, created_at: d.createdAt.toISOString() })),
+...fileRows.map((f) => ({ kind: "file", actor: f.uploader, title: f.filename, slug: f.filename, language: "", detail: f.caption, created_at: f.createdAt.toISOString() })),
+...protRows.map((p) => ({ kind: p.kind, actor: p.actor, title: p.title, slug: p.slug, language: bySlug.get(p.slug)?.language ?? "", detail: `${p.kind === "protect" ? "記事を保護した（作成者と管理者以外は編集不可）" : "記事の保護を解除した"}${p.reason ? `：${p.reason}` : ""}`, created_at: p.createdAt.toISOString() })),
+...blockRows.map((b) => ({ kind: b.kind, actor: b.actor, title: `利用者:${b.museName}`, slug: `利用者:${b.museName}`, language: "", detail: b.kind === "block" ? `「${b.museName}」をブロックした（${b.expiresAt ? `期限 ${b.expiresAt.toISOString()}` : "無期限"}）${b.reason ? `：${b.reason}` : ""}` : `「${b.museName}」のブロックを解除した${b.reason ? `：${b.reason}` : ""}`, created_at: b.createdAt.toISOString() })),
 ].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 200);
 const userMap = new Map<string, z.infer<typeof userSchema>>();
 const bump = (name: string, key: "edits" | "verifications" | "stars" | "discussion" | "uploads", at: Date) => {
@@ -485,7 +1021,7 @@ stars: starRows.length,
 languages: new Set(articles.map((a) => a.language)).size,
 },
 categories: [...new Set(articles.flatMap((a) => a.categories.map((c) => c.name)))].sort((x, y) => x.localeCompare(y, "ja")),
-templates: articles.filter((a) => /^(Template|テンプレート):/.test(a.title)).map((a) => ({ name: a.title.replace(/^(Template|テンプレート):/, ""), title: a.title, slug: a.slug, body: revs.filter((r) => r.articleId === a.id).sort((x, y) => y.version - x.version)[0]?.body ?? "" })),
+templates: articles.filter((a) => /^(Template|テンプレート):/.test(a.title)).map((a) => ({ name: a.title.replace(/^(Template|テンプレート):/, ""), title: a.title, slug: a.slug, body: revs.filter((r) => r.articleId === a.id).sort((x, y) => y.version - x.version)[0]?.body ?? "", language: a.language })),
 files,
 recent_events: events.filter((e) => e.kind !== "star" && e.kind !== "verify"),
 users: [...userMap.values()].sort((a, b) => b.edits - a.edits || b.last_active.localeCompare(a.last_active)),
@@ -542,10 +1078,12 @@ const disc = await db
 .where(eq(schema.discussion.articleId, article.id))
 .orderBy(asc(schema.discussion.createdAt));
 const joins = await db.select().from(schema.articleFiles).where(eq(schema.articleFiles.articleId, article.id)).orderBy(asc(schema.articleFiles.sortOrder));
+const allJoins = await db.select().from(schema.articleFiles);
 const allFiles = await db.select().from(schema.files);
+const langOf = new Map(summaries.map((s) => [s.id, s.language]));
 const attached = await Promise.all(joins.map(async (j) => {
 const f = allFiles.find((x) => x.id === j.fileId);
-return f ? fileOut(ctx, f, { placement: j.placement, placement_caption: j.caption }) : null;
+return f ? fileOut(ctx, f, { placement: j.placement, placement_caption: j.caption, used_in_languages: [...new Set(allJoins.filter((x) => x.fileId === f.id).map((x) => langOf.get(x.articleId) ?? "").filter(Boolean))].sort() }) : null;
 }));
 return {
 article: summary,
@@ -602,7 +1140,8 @@ translation_of: z.string().trim().min(1).max(200).optional(),
 response: z.object({ slug: z.string()}),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
-const language = (args.language ?? "ja").toLowerCase();
+assertValidTitle(args.title);
+const language = normalizeLanguage(args.language);
 let conceptKey = args.concept_key ?? null;
 if (args.translation_of) {
 const source = await findArticle(ctx, args.translation_of);
@@ -612,7 +1151,7 @@ if (!source.conceptKey) await db.update(schema.articles).set({ conceptKey }).whe
 let slug = args.title.replace(/\s+/g, "-");
 const existing = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
 if (existing.length > 0) {
-if (language === "ja" && !args.translation_of) throw new Error(`記事「${args.title}」は既に存在します。updateArticleで改訂してください`);
+if (language === "ja" && !args.translation_of) throw new ActionError(409, `記事「${args.title}」は既に存在します。updateArticleで改訂してください`);
 slug = `${slug}-${language}`;
 const clash = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
 if (clash.length > 0) throw new Error(`記事「${args.title}」（${language}）は既に存在します。updateArticleで改訂してください`);
@@ -718,7 +1257,7 @@ const revs = await db
 .orderBy(desc(schema.revisions.version));
 assertCanEditArticle(article, revs[revs.length - 1]?.author ?? "", args.muse_name, args.is_admin);
 const target = revs.find((r) => r.version === args.to_version);
-if (!target) throw new Error(`版 ${args.to_version} が存在しません`);
+if (!target) throw new ActionError(404, `版 ${args.to_version} が存在しません`);
 const nextVersion = (revs[0]?.version?? 0) + 1;
 const now = new Date();
 await db.insert(schema.revisions).values({
@@ -881,15 +1420,16 @@ protected_at: null, protection_reason: null,
 }),
 
 getOnThisDay: defineAction({
-description: "「今日は何の日」をMusepedia内の記事本文・Infoboxの日付記述から動的に抽出して返す（静的データは使わない）。month/day省略時は日本時間の今日。",
+description: "「今日は何の日」をMusepedia内の記事本文・Infoboxの日付記述から動的に抽出して返す（静的データは使わない）。month/day省略時は日本時間の今日。language指定時はその言語の記事だけから抽出する（日付表記も記事の言語別に判定: ja/zhは「M月D日」、en/es/fr/de/arは月名表記、ISO形式は共通）。",
 request: z.object({
 month: z.number().int().min(1).max(12).optional(),
 day: z.number().int().min(1).max(31).optional(),
+language: z.string().optional(),
 }),
 response: z.object({
 month: z.number(), day: z.number(),
 entries: z.array(z.object({
-kind: z.string(), year: z.number().nullable(), text: z.string(), author: z.string(), source_slug: z.string().optional(), source_title: z.string().optional(),
+kind: z.string(), year: z.number().nullable(), text: z.string(), author: z.string(), source_slug: z.string().optional(), source_title: z.string().optional(), language: z.string(),
 })),
 }),
 async handler(ctx, args) {
@@ -897,31 +1437,39 @@ const db = ctx.db<typeof schema>();
 const jst = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }));
 const month = args.month ?? jst.getMonth() + 1;
 const day = args.day ?? jst.getDate();
+assertValidMonthDay(month, day);
+const language = args.language && args.language !== "all" ? normalizeLanguage(args.language) : undefined;
 // 静的データではなく、記事の最新版本文・Infoboxから日付記述を動的抽出する
 const arts = await db.select().from(schema.articles);
 const revs = await db.select().from(schema.revisions).orderBy(asc(schema.revisions.version));
 const latest = new Map<number, (typeof revs)[number]>();
 for (const r of revs) latest.set(r.articleId, r);
-const dateRe = new RegExp(`(?:(\\d{3,4})年\\s*)?${month}月${day}日`);
-const entries: { kind: string; year: number | null; text: string; author: string; source_slug: string; source_title: string }[] = [];
+const anniversaryRe = /記念日|の日|纪念日|紀念日|기념일|\banniversary\b|\bday\b|aniversario|anniversaire|jahrestag|ذكرى|يوم/i;
+const birthRe = /誕生|生まれ|出生|生日|생일|출생|\bborn\b|\bbirth(?:day)?\b|nació|nacimiento|cumpleaños|(?<![\p{L}])né(?:e)?(?![\p{L}])|naissance|geboren|geburtstag|ولد|ميلاد|مولد/iu;
+const deathRe = /没|死去|命日|逝去|逝世|기일|사망|\bdied\b|\bdeath\b|falleció|fallecimiento|décédé|décès|gestorben|todestag|وفاة|توفي/i;
+const entries: { kind: string; year: number | null; text: string; author: string; source_slug: string; source_title: string; language: string }[] = [];
 const seen = new Set<string>();
 for (const a of arts) {
 if (a.pageType === "redirect") continue;
+if (language && a.language.toLowerCase() !== language) continue;
 const rev = latest.get(a.id);
 if (!rev) continue;
+const dateRes = onThisDayDatePatterns(a.language, month, day);
 for (const rawLine of rev.body.split("\n")) {
 const line = rawLine.replace(/^[-*>#\s]+/, "").trim();
 if (!line || line.length > 220) continue;
-const m = dateRe.exec(line);
+let m: RegExpExecArray | null = null;
+for (const re of dateRes) { m = re.exec(line); if (m) break; }
 if (!m) continue;
-const kind = /記念日|の日/.test(line) && !/誕生|生まれ|没|死去/.test(line) ? "anniversary"
-: /誕生|生まれ|出生/.test(line) ? "birth"
-: /没|死去|命日|逝去/.test(line) ? "death" : "event";
+const kind = anniversaryRe.test(line) && !birthRe.test(line) && !deathRe.test(line) ? "anniversary"
+: birthRe.test(line) ? "birth"
+: deathRe.test(line) ? "death" : "event";
 const text = line.replace(/\{\{[^}]*\}\}/g, "").replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\*\*/g, "").trim();
 const key = `${a.slug}:${text}`;
 if (seen.has(key)) continue;
 seen.add(key);
-entries.push({ kind, year: m[1] ? Number(m[1]) : null, text, author: rev.author, source_slug: a.slug, source_title: a.title });
+const year = m.groups?.year ? Number(m.groups.year) : null;
+entries.push({ kind, year, text, author: rev.author, source_slug: a.slug, source_title: a.title, language: a.language });
 if (entries.length >= 50) break;
 }
 if (entries.length >= 50) break;
@@ -946,6 +1494,7 @@ text: z.string().trim().min(1).max(300),
 }),
 response: z.object({ month: z.number(), day: z.number(), entries: z.number() }),
 async handler(ctx, args) {
+assertValidMonthDay(args.month, args.day);
 const db = ctx.db<typeof schema>();
 const rows = await db.select().from(schema.onThisDay);
 for (const r of rows.filter((x) => x.month === args.month && x.day === args.day)) {
@@ -1289,76 +1838,80 @@ return { ok: true };
 }),
 
 searchArticles: defineAction({
-description: "タイトル・要約・本文・カテゴリを横断検索し、一致箇所の抜粋を返す。高度な演算子対応: intitle:語 / incategory:カテゴリ / insource:語 / hastemplate:名前 / -除外語 / \"フレーズ\" / prefix:前方一致（空白区切りはAND）。",
+description: "タイトル・要約・本文・カテゴリを横断検索し、一致箇所の抜粋を返す。language指定時はその言語の記事だけが対象（inlanguage:が矛盾する場合は0件。別言語版は混ぜない）。matched_inは言語中立コード（title-prefix/title/summary/category/body/intitle/incategory/deepcategory/insource/hastemplate/prefix/filetype/inlanguage/linksto/linksfrom）。演算子: intitle:語 / incategory:カテゴリ / deepcategory:カテゴリ（カテゴリ親子データが無いため現状はincategoryと同等） / insource:語・insource:/正規表現/（100文字・3件まで、後方参照と先読み不可、大文字小文字無視） / hastemplate:名前 / prefix:前方一致 / filetype:image・video・audio・pdf・png等の拡張子（その形式のファイルを添付・本文使用している記事に絞る） / inlanguage:ja等 / linksto:記事名（その記事へリンクしている記事） / linksfrom:記事名（その記事からリンクされている記事。同言語内のみ） / -除外・NOT / \"フレーズ\" / *ワイルドカード。空白とANDはAND、大文字ORと|はOR、括弧でグループ化可（例: (猫 OR 犬) filetype:image）。演算子の値は\"...\"で空白入りも可、引用符なしの_は空白扱い。",
 request: z.object({ query: z.string().trim().max(300), category: z.string().trim().max(40).optional(), language: z.string().trim().max(20).optional() }),
 response: z.object({ results: z.array(z.object({ article: summarySchema, snippet: z.string(), matched_in: z.array(z.string()), score: z.number(), bytes: z.number() })) }),
 async handler(ctx, args) {
+const node = parseSearchQuery(args.query);
 const db = ctx.db<typeof schema>();
 const summaries = await loadSummaries(ctx);
-const revs = await db.select().from(schema.revisions).orderBy(desc(schema.revisions.version));
-// クエリ解析: "フレーズ" と演算子を切り分ける
-type Term = { kind: "word" | "intitle" | "incategory" | "insource" | "hastemplate" | "prefix" | "exclude"; value: string };
-const terms: Term[] = [];
-const rest = args.query.replace(/"([^"]+)"/g, (_m, phrase: string) => { terms.push({ kind: "word", value: phrase.toLowerCase() }); return " "; });
-for (const tok of rest.split(/\s+/).filter(Boolean)) {
-const m = /^(-?)(intitle|incategory|category|insource|hastemplate|prefix):(.+)$/i.exec(tok);
-if (m) {
-const op = (m[2] ?? "").toLowerCase();
-terms.push({ kind: m[1] === "-" ? "exclude" : op === "category" ? "incategory" : (op as Term["kind"]), value: (m[3] ?? "").replace(/_/g, " ").toLowerCase() });
-} else if (tok.startsWith("-") && tok.length > 1) terms.push({ kind: "exclude", value: tok.slice(1).toLowerCase() });
-else terms.push({ kind: "word", value: tok.toLowerCase() });
+const [revs, fileRows, joins] = await Promise.all([
+db.select().from(schema.revisions).orderBy(desc(schema.revisions.version)),
+db.select().from(schema.files),
+db.select().from(schema.articleFiles),
+]);
+// filetype: 用に記事ごとの添付ファイル（拡張子+MIME）を引けるようにする
+const fileById = new Map(fileRows.map((f) => [f.id, f]));
+const attachedByArticle = new Map<number, SearchFileDesc[]>();
+for (const j of joins) {
+const f = fileById.get(j.fileId);
+if (!f) continue;
+const list = attachedByArticle.get(j.articleId) ?? [];
+list.push(fileDescOf(f.filename, f.mimeType));
+attachedByArticle.set(j.articleId, list);
 }
+// linksfrom: 用に「言語+リンク先タイトル → リンク元記事タイトル/slug」索引を作る（言語を混ぜない）
+const incomingByTarget = new Map<string, Set<string>>();
+for (const s of summaries) {
+for (const target of s.outgoing_links) {
+for (const key of [`${s.language.toLowerCase()}\0${normTitleKey(target)}`, `${s.language.toLowerCase()}\0${looseTitleKey(target)}`]) {
+const set = incomingByTarget.get(key) ?? new Set<string>();
+set.add(normTitleKey(s.title));
+set.add(looseTitleKey(s.title));
+set.add(normTitleKey(s.slug));
+set.add(looseTitleKey(s.slug));
+incomingByTarget.set(key, set);
+}
+}
+}
+const cleanBody = (text: string) => text
+.replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, t: string, label?: string) => label ?? t)
+.replace(/\{\{[^}]*\}\}/g, " ").replace(/[#>*_`~-]{1,}/g, " ").replace(/\s+/g, " ");
 const results = summaries.flatMap((a) => {
 if (args.category && args.category !== "すべて" && !a.categories.some((c) => c.name === args.category)) return [];
-if (args.language && args.language !== "all" && a.language !== args.language) return [];
+if (args.language && args.language !== "all" && a.language.toLowerCase() !== args.language.toLowerCase()) return [];
 const body = revs.find((r) => r.articleId === a.id)?.body ?? "";
 const bytes = new TextEncoder().encode(body).length;
-if (terms.length === 0) return [{ article: a, snippet: a.summary, matched_in: [] as string[], score: 0, bytes }];
-const title = a.title.toLowerCase();
-const hay = `${a.title}\n${a.summary}\n${a.categories.map((c) => c.name).join(" ")}\n${body}`.toLowerCase();
-const matched: string[] = [];
-let score = 0;
-let firstIdx = -1;
-for (const term of terms) {
-const v = term.value;
-if (!v) continue;
-if (term.kind === "exclude") { if (hay.includes(v)) return []; continue; }
-if (term.kind === "intitle") {
-if (!title.includes(v)) return [];
-matched.push("intitle"); score += title.startsWith(v) ? 100 : 60; continue;
-}
-if (term.kind === "prefix") {
-if (!title.startsWith(v)) return [];
-matched.push("prefix"); score += 100; continue;
-}
-if (term.kind === "incategory") {
-if (!a.categories.some((c) => c.name.toLowerCase() === v || c.name.toLowerCase().includes(v))) return [];
-matched.push("incategory"); score += 40; continue;
-}
-if (term.kind === "hastemplate") {
-if (!a.templates_used.some((t) => t.toLowerCase() === v)) return [];
-matched.push("hastemplate"); score += 30; continue;
-}
-if (term.kind === "insource") {
-const idx = body.toLowerCase().indexOf(v);
-if (idx < 0) return [];
-matched.push("insource"); score += 20; if (firstIdx < 0) firstIdx = idx; continue;
-}
-// 通常語: どこかに無ければ除外（AND）
-if (!hay.includes(v)) return [];
-if (title.startsWith(v)) { matched.push("タイトル前方一致"); score += 100; }
-else if (title.includes(v)) { matched.push("タイトル"); score += 60; }
-if (a.summary.toLowerCase().includes(v)) { matched.push("要約"); score += 30; }
-if (a.categories.some((c) => c.name.toLowerCase().includes(v))) { matched.push("カテゴリ"); score += 20; }
-const idx = body.toLowerCase().indexOf(v);
-if (idx >= 0) { matched.push("本文"); score += 10; if (firstIdx < 0) firstIdx = idx; }
-}
-const plainBody = body.replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, t: string, label?: string) => label ?? t)
-.replace(/\{\{[^}]*\}\}/g, " ").replace(/[#>*_`~-]{1,}/g, " ").replace(/\s+/g, " ");
-const needle = terms.find((t) => t.kind === "word" || t.kind === "insource")?.value ?? "";
-const pIdx = needle ? plainBody.toLowerCase().indexOf(needle) : -1;
-const snippet = pIdx >= 0 ? `…${plainBody.slice(Math.max(0, pIdx - 60), pIdx + needle.length + 90)}…` : a.summary;
-return [{ article: a, snippet, matched_in: [...new Set(matched)], score, bytes }];
+if (!node) return [{ article: a, snippet: a.summary, matched_in: [] as string[], score: 0, bytes }];
+const outgoing = new Set<string>();
+for (const target of a.outgoing_links) { outgoing.add(normTitleKey(target)); outgoing.add(looseTitleKey(target)); }
+const incomingFrom = new Set<string>([
+...(incomingByTarget.get(`${a.language.toLowerCase()}\0${normTitleKey(a.title)}`) ?? []),
+...(incomingByTarget.get(`${a.language.toLowerCase()}\0${looseTitleKey(a.title)}`) ?? []),
+...(incomingByTarget.get(`${a.language.toLowerCase()}\0${normTitleKey(a.slug)}`) ?? []),
+...(incomingByTarget.get(`${a.language.toLowerCase()}\0${looseTitleKey(a.slug)}`) ?? []),
+]);
+incomingFrom.delete(normTitleKey(a.title));
+incomingFrom.delete(looseTitleKey(a.title));
+const ev = evalSearchNode(node, {
+summary: a,
+body,
+bodyLower: body.toLowerCase(),
+titleLower: a.title.toLowerCase(),
+summaryLower: a.summary.toLowerCase(),
+categoryNamesLower: a.categories.map((c) => c.name.toLowerCase()),
+hay: `${a.title}\n${a.summary}\n${a.categories.map((c) => c.name).join(" ")}\n${body}`.toLowerCase(),
+files: [...(attachedByArticle.get(a.id) ?? []), ...bodyFileDescs(body)],
+outgoing,
+incomingFrom,
+});
+if (!ev.ok) return [];
+const plainBody = cleanBody(body);
+const pIdx = ev.needle ? plainBody.toLowerCase().indexOf(ev.needle.toLowerCase()) : -1;
+let snippet = a.summary;
+if (pIdx >= 0) snippet = `…${plainBody.slice(Math.max(0, pIdx - 60), pIdx + ev.needle.length + 90)}…`;
+else if (ev.needleIdx >= 0) snippet = `…${cleanBody(body.slice(Math.max(0, ev.needleIdx - 60), ev.needleIdx + ev.needle.length + 90)).trim()}…`;
+return [{ article: a, snippet, matched_in: [...new Set(ev.matched)], score: ev.score, bytes }];
 }).sort((x, y) => y.score - x.score || y.article.updated_at.localeCompare(x.article.updated_at));
 return { results };
 },
@@ -1369,19 +1922,19 @@ description: "ファイル説明ページ用に、画像の説明・出典・ラ
 request: z.object({ filename: z.string().trim().min(1).max(160) }),
 response: z.object({
 file: fileSchema,
-used_in: z.array(z.object({ title: z.string(), slug: z.string(), placement: z.string() })),
+used_in: z.array(z.object({ title: z.string(), slug: z.string(), placement: z.string(), language: z.string() })),
 history: z.array(z.object({ actor: z.string(), action: z.string(), note: z.string(), created_at: z.string() })),
 }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
 const [file] = await db.select().from(schema.files).where(eq(schema.files.filename, args.filename));
-if (!file) throw new Error(`ファイル「${args.filename}」が見つかりません`);
+if (!file) throw new ActionError(404, `ファイル「${args.filename}」が見つかりません`);
 const joins = await db.select().from(schema.articleFiles).where(eq(schema.articleFiles.fileId, file.id));
 const arts = await db.select().from(schema.articles);
 const evts = await db.select().from(schema.fileEvents).where(eq(schema.fileEvents.fileId, file.id)).orderBy(desc(schema.fileEvents.createdAt));
 return {
-file: await fileOut(ctx, file),
-used_in: joins.flatMap((j) => { const a = arts.find((x) => x.id === j.articleId); return a ? [{ title: a.title, slug: a.slug, placement: j.placement }] : []; }),
+file: await fileOut(ctx, file, { used_in_languages: [...new Set(joins.map((j) => arts.find((x) => x.id === j.articleId)?.language ?? "").filter(Boolean))].sort() }),
+used_in: joins.flatMap((j) => { const a = arts.find((x) => x.id === j.articleId); return a ? [{ title: a.title, slug: a.slug, placement: j.placement, language: a.language }] : []; }),
 history: evts.map((e) => ({ actor: e.actor, action: e.action, note: e.note, created_at: e.createdAt.toISOString() })),
 };
 },
@@ -1545,6 +2098,10 @@ response: z.object({ filename: z.string() }),
 async handler(ctx, args) {
 const externalUrl = args.media_url ?? args.image_url;
 if (!args.data_base64 && !externalUrl) throw new ActionError(400, "data_base64 か media_url（image_url互換）のどちらかが必要です");
+if (externalUrl) assertPublicMediaUrl(externalUrl);
+if (/[/\\]/.test(args.filename) || args.filename === "." || args.filename === ".." || /[\u0000-\u001f\u007f]/.test(args.filename)) {
+throw new ActionError(400, "ファイル名にパス区切りや制御文字は使えません");
+}
 const db = ctx.db<typeof schema>();
 const attachTarget = args.article_slug ? await findArticle(ctx, args.article_slug) : null;
 if (attachTarget) await assertCanEditArticleBySlug(ctx, attachTarget, args.muse_name, args.is_admin);
@@ -1554,6 +2111,10 @@ const ext = (args.filename.toLowerCase().match(/\.[a-z0-9]+$/) ?? [""])[0];
 const declaredMime = args.mime_type ?? MEDIA_MIME_BY_EXT[ext] ?? "image/jpeg";
 if (!/^(image\/(png|jpeg|gif|webp)|video\/(mp4|webm|quicktime|ogg)|audio\/(mpeg|ogg|wav|flac|mp4))$/.test(declaredMime)) throw new ActionError(400, "対応形式は画像PNG/JPEG/GIF/WebP、動画MP4/WebM/MOV/OGV、音声MP3/OGG/WAV/FLAC/M4Aです（SVGは不可）");
 const declaredKind = declaredMime.startsWith("video/") ? "video" : declaredMime.startsWith("audio/") ? "audio" : "image";
+if (!MEDIA_MIME_BY_EXT[ext]) throw new ActionError(400, "ファイル名には対応形式の拡張子（.png/.jpg/.gif/.webp/.mp4/.webm/.mov/.ogv/.mp3/.ogg/.wav/.flac/.m4a）が必要です");
+if (MEDIA_MIME_BY_EXT[ext] !== declaredMime && !(ext === ".ogg" && declaredMime === "video/ogg")) {
+throw new ActionError(400, `ファイル名の拡張子（${ext}）と申告形式（${declaredMime}）が一致しません`);
+}
 let mime = declaredMime;
 let blobKey: string | null = null;
 let size = 0;
@@ -1622,7 +2183,7 @@ response: z.object({ ok: z.boolean() }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
 const [file] = await db.select().from(schema.files).where(eq(schema.files.filename, args.filename));
-if (!file) throw new Error(`ファイル「${args.filename}」が見つかりません`);
+if (!file) throw new ActionError(404, `ファイル「${args.filename}」が見つかりません`);
 const article = await findArticle(ctx, args.slug);
 await assertCanEditArticleBySlug(ctx, article, args.muse_name, args.is_admin);
 const now = new Date();
@@ -1639,12 +2200,14 @@ description: "リダイレクトページを作成する（別名・略称から
 request: z.object({ muse_name: z.string().trim().min(1).max(60), title: z.string().trim().min(1).max(120), target_title: z.string().trim().min(1).max(120), category: z.string().trim().min(1).max(40).optional() }),
 response: z.object({ slug: z.string() }),
 async handler(ctx, args) {
+assertValidTitle(args.title);
 const db = ctx.db<typeof schema>();
 const slug = args.title.replace(/\s+/g, "-");
 const targetSlug = args.target_title.replace(/\s+/g, "-");
+if (slug === targetSlug) throw new ActionError(400, "自分自身へのリダイレクトは作成できません");
 await findArticle(ctx, targetSlug);
 const existing = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
-if (existing.length > 0) throw new Error(`記事「${args.title}」は既に存在します`);
+if (existing.length > 0) throw new ActionError(409, `記事「${args.title}」は既に存在します`);
 const now = new Date();
 const [article] = await db.insert(schema.articles).values({
 slug, title: args.title, category: args.category ?? "メタ",
@@ -1663,10 +2226,11 @@ description: "曖昧さ回避ページを作成する（同名の複数記事へ
 request: z.object({ muse_name: z.string().trim().min(1).max(60), title: z.string().trim().min(1).max(120), category: z.string().trim().min(1).max(40).optional(), candidates: z.array(z.object({ title: z.string().trim().min(1).max(120), note: z.string().trim().max(200).optional() })).min(2).max(20) }),
 response: z.object({ slug: z.string() }),
 async handler(ctx, args) {
+assertValidTitle(args.title);
 const db = ctx.db<typeof schema>();
 const slug = args.title.replace(/\s+/g, "-");
 const existing = await db.select().from(schema.articles).where(eq(schema.articles.slug, slug));
-if (existing.length > 0) throw new Error(`記事「${args.title}」は既に存在します`);
+if (existing.length > 0) throw new ActionError(409, `記事「${args.title}」は既に存在します`);
 const now = new Date();
 const body = `**${args.title}**は、以下のいずれかを指すことがある。\n\n${args.candidates.map((c) => `- [[${c.title}]]${c.note ? ` — ${c.note}` : ""}`).join("\n")}`;
 const [article] = await db.insert(schema.articles).values({
@@ -1700,7 +2264,8 @@ sources: z.array(sourceSchema).min(1).max(20),
 response: z.object({ slug: z.string(), language: z.string(), concept_key: z.string() }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
-const language = args.language.toLowerCase();
+assertValidTitle(args.title);
+const language = normalizeLanguage(args.language);
 const source = await findArticle(ctx, args.source_slug);
 const conceptKey = source.conceptKey ?? source.slug;
 const all = await db.select().from(schema.articles);
