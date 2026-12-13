@@ -655,7 +655,18 @@ function pathToView(pathname: string, search: string): View {
   const tab: ArticleTab | undefined =
     action === "history" ? "history" : action === "source" || action === "raw" || action === "edit" || action === "submit" ? "source" : undefined;
   if (action === "info") return { type: "specialPage", name: "pageinfo", param: title };
-  if (params.get("oldid") || params.get("diff")) return { type: "specialPage", name: "diff", param: title };
+  // 固定リンク/差分: ?oldid=N は版N表示、?diff=M&oldid=N は版N→Mの差分、
+  // ?diff=M のみは版M-1→M、diff=cur/prev/next は相対指定（本家準拠）
+  const oldidParam = params.get("oldid");
+  const diffParam = params.get("diff");
+  if (diffParam) {
+    const oldV = oldidParam && /^\d+$/.test(oldidParam) ? oldidParam
+      : /^\d+$/.test(diffParam) ? String(Math.max(1, Number(diffParam) - 1)) : "1";
+    return { type: "specialPage", name: "diff", param: `${title}/${oldV}/${diffParam}` };
+  }
+  if (oldidParam && /^\d+$/.test(oldidParam)) {
+    return { type: "specialPage", name: "permalink", param: `${title}/${oldidParam}` };
+  }
   const redirectNo = params.get("redirect") === "no";
   const ns = title.match(/^([^:：]+)[:：](.+)$/);
   if (ns) {
@@ -10136,7 +10147,11 @@ function ArticleSpecialView({
   if (name === "diff") {
     const parts = (param ?? "").split("/");
     const oldV = Number(parts[1] ?? Math.max(1, target.version - 1));
-    const newV = Number(parts[2] ?? target.version);
+    const newRaw = parts[2] ?? String(target.version);
+    const newV = newRaw === "cur" ? target.version
+      : newRaw === "prev" ? Math.max(1, oldV - 1)
+      : newRaw === "next" ? oldV + 1
+      : Number(newRaw);
     const oldRev = data.revisions.find((r) => r.version === oldV);
     const newRev = data.revisions.find((r) => r.version === newV);
     if (!oldRev || !newRev) return <p>{tr(UI_LANG, "指定された版がありません。")}</p>;
