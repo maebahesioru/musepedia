@@ -5183,13 +5183,31 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
     case "birth date and age":
     case "death date and age":
     case "start date": {
+      // 本家準拠:
+      //  Age|y1|m1|d1|y2|m2|d2 … 2つの日付の間の年齢（第2日付省略時は今日）
+      //  Birth date and age|y|m|d … 生年月日（現在の年齢）
+      //  Death date and age|dy|dm|dd|by|bm|bd … 没年月日（没年齢=出生→死亡）
+      //  Birth date / Death date / Start date|y|m|d … 日付のみ
       const [y, mo, d] = [Number(p[0]), Number(p[1] ?? 1), Number(p[2] ?? 1)];
       if (!y) return <span key={key}>{p.join("/")}</span>;
-      const birth = new Date(y, mo - 1, d);
-      const ageYears = Math.floor((Date.now() - birth.getTime()) / (365.2425 * 86400000));
       const dateText = tr(UI_LANG, "{0}年{1}月{2}日", y, mo, d);
-      if (name === "age") return <span key={key}>{ageYears}</span>;
+      const ageBetween = (y1: number, m1: number, d1: number, y2: number, m2: number, d2: number) => {
+        let a = y2 - y1;
+        if (m2 < m1 || (m2 === m1 && d2 < d1)) a -= 1;
+        return a;
+      };
       if (name === "start date") return <span key={key}>{dateText}</span>;
+      if (name === "death date and age") {
+        const [by, bm, bd] = [Number(p[3]), Number(p[4] ?? 1), Number(p[5] ?? 1)];
+        if (!by) return <span key={key}>{dateText}</span>;
+        return <span key={key}>{dateText}（{ageBetween(by, bm, bd, y, mo, d)}歳没）</span>;
+      }
+      const now = new Date();
+      const [y2, m2, d2] = name === "age" && Number(p[3])
+        ? [Number(p[3]), Number(p[4] ?? 1), Number(p[5] ?? 1)]
+        : [now.getFullYear(), now.getMonth() + 1, now.getDate()];
+      const ageYears = ageBetween(y, mo, d, y2, m2, d2);
+      if (name === "age") return <span key={key}>{ageYears}</span>;
       return <span key={key}>{dateText}（{ageYears}歳）</span>;
     }
     case "val": {
