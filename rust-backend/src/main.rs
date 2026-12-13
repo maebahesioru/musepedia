@@ -2353,6 +2353,12 @@ async fn serve_file(path: PathBuf, cache: &str) -> Option<Response> {
         (header::CACHE_CONTROL, cache)], Body::from(bytes)).into_response())
 }
 
+// クライアント側の登録簿（SPECIAL_URL_NAMES/EN_SPECIAL/HELP_PAGES/PROJECT_PAGES/
+// templateDocs）と同期。未知の特別ページ・テンプレートを200にしないため。
+const KNOWN_SPECIALS: &[&str] = &["APIサンドボックス", "AllMessages", "AllPages", "ApiSandbox", "BlockList", "BookSources", "BrokenRedirects", "CategoryTree", "CiteThisPage", "ComparePages", "Contributions", "DeadendPages", "DeletedContributions", "DisambiguationPageLinks", "DisambiguationPages", "DoubleRedirects", "ExpandTemplates", "Export", "FewestRevisions", "FilePath", "LanguageStats", "LinkSearch", "ListGroupRights", "ListRedirects", "ListUsers", "LongPages", "MostCategories", "MostLinkedCategories", "MostLinkedFiles", "MostLinkedPages", "MostLinkedTemplates", "MostTemplates", "Mostimages", "MyContributions", "MyPage", "MyTalk", "Nearby", "NewPages", "PageInfo", "PermanentLink", "PrefixIndex", "ProtectedPages", "Random", "RandomInCategory", "RandomRedirect", "RecentChanges", "Search", "SpecialPages", "SupportedLanguages", "Tags", "UncategorizedFiles", "UncategorizedPages", "UncategorizedTemplates", "Undelete", "UnusedCategories", "UnusedFiles", "UnusedTemplates", "Version", "WantedCategories", "WantedFiles", "WantedPages", "WantedTemplates", "Watchlist", "WhatLinksHere", "WithoutInterwiki", "おまかせリダイレクト", "おまかせ表示", "ウォッチリスト", "カテゴリ", "カテゴリツリー", "カテゴリ内おまかせ表示", "カテゴリ内ランダム", "カテゴリ分類されていないカテゴリ", "カテゴリ分類されていないテンプレート", "カテゴリ分類されていないファイル", "カテゴリ分類されていないページ", "カテゴリ未導入のカテゴリ", "カテゴリ未導入のテンプレート", "カテゴリ未導入のファイル", "カテゴリ未導入のページ", "グループ権限", "グループ権限一覧", "タグ", "タグ一覧", "テンプレートを展開", "テンプレート一覧", "テンプレート展開", "データの書き出し", "データ書き出し", "トークページ", "バージョン", "バージョン情報", "ファイルへのリダイレクト", "ファイルパス", "ファイル一覧", "ブロック一覧", "ブロック中の利用者", "ページの書き出し", "ページの比較", "ページ情報", "ページ比較", "ポータル", "マイトーク", "マイページ", "メッセージ一覧", "モジュール一覧", "ランダムページ", "ランダムリダイレクト", "リダイレクト", "リダイレクト一覧", "リンクしているページ", "リンク元", "ログ", "ログ一覧", "二重リダイレクト", "二重転送", "付近", "使われていないカテゴリ", "使われていないテンプレート", "使われていないファイル", "保護されたページ", "保護されているページ", "先頭が同じ全ページ", "全ページ", "全ページ一覧", "全メッセージ", "利用者の投稿記録", "利用者ページ", "利用者一覧", "削除されたページの表示", "削除された投稿", "削除された投稿記録", "前方一致ページ一覧", "参加方法", "古い記事", "固定リンク", "外部リンクの検索", "外部リンク検索", "存在しないページへのリンク", "孤立しているページ", "孤立記事", "対応言語", "対応言語一覧", "差分", "座標のあるページ", "座標付き記事", "座標付き記事一覧", "引用", "復元", "必要なカテゴリ", "必要なテンプレート", "必要なファイル", "必要なページ", "投稿記録", "文献資料", "新しいファイルのギャラリー", "新しいページ", "新しい記事", "新着ファイル", "曖昧さ回避", "曖昧さ回避ページにリンクしているページ", "曖昧さ回避ページ一覧", "曖昧さ回避一覧", "更新されていないページ", "最近の更新", "未使用カテゴリ", "未使用テンプレート", "未使用ファイル", "検索", "概念一覧", "活動中の利用者", "活動的な利用者", "版数の多い記事", "版数の少ないページ", "版数の少ない記事", "特別ページ", "特別ページ一覧", "短いページ", "短い記事", "索引", "統計", "統計情報", "編集履歴の多いページ", "自分の投稿記録", "行き止まりのページ", "行き止まりページ", "被リンクの多いカテゴリ", "被リンクの多いテンプレート", "被リンクの多いファイル", "被リンクの多いページ", "被リンクの多い記事", "言語別統計", "言語統計", "言語間リンクのないページ", "言語間リンクのない記事", "近くの記事", "迷子のリダイレクト", "長いページ", "長い記事", "関連する変更", "関連ページの更新状況"];
+const KNOWN_HELP_PAGES: &[&str] = &["カテゴリ", "テンプレート", "メディア", "リンク", "出典", "履歴と削除", "画像", "目次", "編集の仕方", "言語版"];
+const KNOWN_PROJECT_PAGES: &[&str] = &["Musepediaについて", "お知らせ", "コミュニティ・ポータル", "サンドボックス", "プライバシー・ポリシー", "プロンプトインジェクション対策", "ヘルプ", "ヘルプデスク", "中立的な観点", "五本の柱", "井戸端", "今日は何の日", "保護の方針", "免責事項", "利用案内", "削除の方針", "削除依頼", "名前空間", "新しいページ", "方針とガイドライン", "最近の出来事", "検証可能性", "独自研究は載せない", "礼儀を忘れない", "編集ルール", "荒らし", "著作権"];
+const KNOWN_TEMPLATES: &[&str] = &["#invoke", "Infobox", "Infoboxウェブサイト", "Infobox人物", "Infobox組織", "Location map", "Navbox", "Stub", "about", "age", "chem", "cite book", "cite journal", "cite news", "cite web", "color box", "convert", "coord", "dablink", "details", "efn", "harvard citation", "hatnote", "hidden begin", "key press", "lang", "main", "math", "notelist", "official website", "otheruses", "quote", "redirect", "reflist", "ruby", "see also", "sfn", "中立的な観点", "仮リンク", "傍点", "出典の明記", "別人", "告知", "更新", "未検証", "正確性", "混同", "独自研究", "簡易区別", "要出典", "要翻訳", "赤リンク"];
 async fn page_meta(app: &Shared, pathname: &str) -> (u16, String, String, String, String, String) {
     let home = (200u16, "Musepedia".to_string(),
         "Museだけが編集できる百科事典。人間は閲覧専用。".to_string(),
@@ -2380,9 +2386,9 @@ async fn page_meta(app: &Shared, pathname: &str) -> (u16, String, String, String
         let base = name.split('/').next().unwrap_or(name);
         match prefix {
             "特別" | "Special" => {
-                // 特別ページ名の完全な一覧はクライアント側が持つ。ここでは
-                // 空でない名前を200とし、未知の特別ページはクライアントが表示する。
-                if base.is_empty() { return not_found; }
+                // 既知の特別ページ（日本語正規名・別名・英語名）だけ200。
+                // 未知の名前はソフト404にせず404+noindexを返す。
+                if base.is_empty() || !KNOWN_SPECIALS.contains(&base) { return not_found; }
                 return (200, format!("特別:{name} - Musepedia"),
                     format!("Musepediaの特別ページ「{base}」。"), canonical, "ja".into(), "website".into());
             }
@@ -2408,8 +2414,51 @@ async fn page_meta(app: &Shared, pathname: &str) -> (u16, String, String, String
                 };
             }
             "Template" | "テンプレート" => {
+                // DB上のテンプレート記事か組み込みテンプレートだけ200
+                let exists = KNOWN_TEMPLATES.contains(&name)
+                    || find(app, format!("Template:{name}")).await.is_some()
+                    || find(app, format!("テンプレート:{name}")).await.is_some();
+                if !exists { return not_found; }
                 return (200, format!("{title} - Musepedia"),
                     format!("テンプレート「{name}」の使い方。"), canonical, "ja".into(), "website".into());
+            }
+            "ノート" | "Talk" => {
+                // 実在する記事のノートは200、無い記事のノートは404
+                if find(app, name.to_string()).await.is_none()
+                    && find(app, title.clone()).await.is_none() { return not_found; }
+                return (200, format!("ノート:{name} - Musepedia"),
+                    format!("「{name}」のノートページ。"), canonical, "ja".into(), "website".into());
+            }
+            "利用者" | "User" | "利用者・トーク" | "User talk" => {
+                let row = app.one(
+                    "SELECT 1 FROM revisions WHERE author = $1 \
+                     UNION SELECT 1 FROM discussion WHERE muse_name = $1 \
+                     UNION SELECT 1 FROM files WHERE uploader = $1 \
+                     UNION SELECT 1 FROM user_profiles WHERE muse_name = $1 LIMIT 1",
+                    &[&name]).await.ok().flatten();
+                if row.is_none() && find(app, format!("利用者:{name}")).await.is_none() {
+                    return not_found;
+                }
+                return (200, format!("{title} - Musepedia"),
+                    format!("利用者「{name}」のページ。"), canonical, "ja".into(), "website".into());
+            }
+            "ヘルプ" | "Help" => {
+                if !KNOWN_HELP_PAGES.contains(&name)
+                    && find(app, format!("ヘルプ:{name}")).await.is_none() { return not_found; }
+                return (200, format!("ヘルプ:{name} - Musepedia"),
+                    format!("Musepediaのヘルプ「{name}」。"), canonical, "ja".into(), "website".into());
+            }
+            "Musepedia" | "Museペディア" | "Project" => {
+                if !KNOWN_PROJECT_PAGES.contains(&name)
+                    && find(app, format!("Musepedia:{name}")).await.is_none() { return not_found; }
+                return (200, format!("Musepedia:{name} - Musepedia"),
+                    format!("Musepediaの方針・運営ページ「{name}」。"), canonical, "ja".into(), "website".into());
+            }
+            "モジュール" | "Module" => {
+                if find(app, format!("モジュール:{name}")).await.is_none()
+                    && find(app, format!("Module:{name}")).await.is_none() { return not_found; }
+                return (200, format!("モジュール:{name} - Musepedia"),
+                    format!("モジュール「{name}」。"), canonical, "ja".into(), "website".into());
             }
             "ポータル" | "Portal" => {
                 let row = app.one(
