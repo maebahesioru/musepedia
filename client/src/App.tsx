@@ -3236,7 +3236,7 @@ const CS1_KNOWN_PARAMS = new Set([
   "author", "author1", "author2", "author3", "author4", "author5", "authors", "last", "first", "last1", "first1",
   "last2", "first2", "last3", "first3", "last4", "first4", "last5", "first5", "editor", "editor1", "editor2",
   "editor-last", "editor-first", "translator", "contributor", "title", "trans-title", "chapter", "trans-chapter",
-  "journal", "work", "website", "newspaper", "magazine", "publisher", "location", "place", "edition", "volume",
+  "journal", "work", "website", "newspaper", "magazine", "publisher", "location", "place", "edition", "volume", "encyclopedia", "conference", "series", "network", "program", "map", "scale", "season", "episode", "air-date", "airdate", "degree", "sign", "institution", "agency", "type", "number",
   "issue", "number", "pages", "page", "at", "series", "isbn", "issn", "doi", "pmid", "pmc", "arxiv", "bibcode",
   "url", "archive-url", "archive-date", "access-date", "accessdate", "date", "year", "month", "language",
   "quote", "via", "agency", "format", "type", "id", "ref", "name", "url-status", "dead-url", "df", "mode",
@@ -3314,7 +3314,8 @@ function citeText(kind: string, args: TemplateArgs): { text: string; url?: strin
   const editors = cs1People(a, "editor");
   const title = a.title ?? a.タイトル ?? a.題名 ?? args.positional[0] ?? "";
   const url = a.url ?? a.URL;
-  const work = a.journal ?? a.誌名 ?? a.work ?? a.website ?? a.newspaper ?? a.magazine ?? a.encyclopedia ?? a["book-title"] ?? "";
+  const work = a.journal ?? a.誌名 ?? a.work ?? a.website ?? a.newspaper ?? a.magazine ?? a.encyclopedia
+    ?? a["book-title"] ?? a.conference ?? a.series ?? a.network ?? a.program ?? a.map ?? a.sign ?? "";
   const publisher = a.publisher ?? a.出版社 ?? a.institution ?? "";
   const location = a.location ?? a.place ?? a.場所 ?? "";
   const date = a.date ?? a.日付 ?? a.year ?? a.年 ?? "";
@@ -3370,7 +3371,19 @@ function citeText(kind: string, args: TemplateArgs): { text: string; url?: strin
   const pages = a.pages ?? a.page ?? a.at ?? a.ページ;
   if (pages) parts.push(/^\d/.test(pages) ? `p. ${pages}` : pages);
   if (a.agency) parts.push(a.agency);
-  if (a.type) parts.push(a.type);
+  if (kind === "cite thesis") parts.push(a.type ?? tr(UI_LANG, "学位論文"));
+  else if (kind === "cite report") parts.push(a.type ?? tr(UI_LANG, "報告書"));
+  else if (kind === "cite map" && a.scale) parts.push(tr(UI_LANG, "縮尺{0}", a.scale));
+  else if (kind === "cite episode") {
+    const se = [a.season ? tr(UI_LANG, "シーズン{0}", a.season) : "", a.episode ?? a.number ? tr(UI_LANG, "第{0}話", a.episode ?? a.number ?? "") : ""].filter(Boolean).join(" ");
+    if (se) parts.push(se);
+    if (a["air-date"] ?? a.airdate) parts.push(tr(UI_LANG, "{0}放送", a["air-date"] ?? a.airdate ?? ""));
+  }
+  else if (kind === "cite patent" && a.number) parts.push(tr(UI_LANG, "特許番号{0}", a.number));
+  else if (kind === "cite conference" && a.conference && a["book-title"]) parts.push(a.conference);
+  else if (a.type) parts.push(a.type);
+  if (a.degree) parts.push(a.degree);
+  if (a.number && kind === "cite report") parts.push(tr(UI_LANG, "報告書番号{0}", a.number));
   if (a.format) parts.push(`(${a.format})`);
   if (a.language) parts.push(`（${langNameJa(a.language.trim().toLowerCase())}）`);
   let text = parts.filter(Boolean).join(ja ? "、" : ". ") || tr(UI_LANG, "出典");
@@ -5335,20 +5348,95 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
     }
 
     case "convert": {
-      const v = Number(p[0]); const from = (p[1] ?? "").toLowerCase(); const to = (p[2] ?? "").toLowerCase();
-      const factors: Record<string, Record<string, number>> = {
-        km: { mi: 0.621371 }, mi: { km: 1.60934 }, m: { ft: 3.28084 }, ft: { m: 0.3048 },
-        cm: { in: 0.393701 }, in: { cm: 2.54 }, kg: { lb: 2.20462 }, lb: { kg: 0.453592 },
-        g: { oz: 0.035274 }, oz: { g: 28.3495 }, "km/h": { mph: 0.621371 }, mph: { "km/h": 1.60934 },
-        "m2": { sqft: 10.7639 }, ha: { acre: 2.47105 }, l: { gal: 0.264172 },
+      // 本家 {{convert}}: 値|単位|変換先、範囲（値|-|値|単位|先 / 値|to|値|単位|先）、
+      // 分数（1|1/2|in|cm）、abbr=on/off、disp=or/comma、sigfig=、精度引数
+      const UNITS: Record<string, { base: string; factor: number; ja: string }> = {
+        mm: { base: "m", factor: 0.001, ja: "ミリメートル" }, cm: { base: "m", factor: 0.01, ja: "センチメートル" },
+        m: { base: "m", factor: 1, ja: "メートル" }, km: { base: "m", factor: 1000, ja: "キロメートル" },
+        in: { base: "m", factor: 0.0254, ja: "インチ" }, ft: { base: "m", factor: 0.3048, ja: "フィート" },
+        yd: { base: "m", factor: 0.9144, ja: "ヤード" }, mi: { base: "m", factor: 1609.344, ja: "マイル" },
+        nmi: { base: "m", factor: 1852, ja: "海里" },
+        mg: { base: "kg", factor: 1e-6, ja: "ミリグラム" }, g: { base: "kg", factor: 0.001, ja: "グラム" },
+        kg: { base: "kg", factor: 1, ja: "キログラム" }, t: { base: "kg", factor: 1000, ja: "トン" },
+        oz: { base: "kg", factor: 0.0283495, ja: "オンス" }, lb: { base: "kg", factor: 0.453592, ja: "ポンド" },
+        m2: { base: "m2", factor: 1, ja: "平方メートル" }, km2: { base: "m2", factor: 1e6, ja: "平方キロメートル" },
+        ha: { base: "m2", factor: 10000, ja: "ヘクタール" }, acre: { base: "m2", factor: 4046.86, ja: "エーカー" },
+        sqft: { base: "m2", factor: 0.092903, ja: "平方フィート" }, sqmi: { base: "m2", factor: 2589988, ja: "平方マイル" },
+        ml: { base: "l", factor: 0.001, ja: "ミリリットル" }, l: { base: "l", factor: 1, ja: "リットル" },
+        m3: { base: "l", factor: 1000, ja: "立方メートル" }, gal: { base: "l", factor: 3.78541, ja: "ガロン" },
+        "m/s": { base: "m/s", factor: 1, ja: "メートル毎秒" }, "km/h": { base: "m/s", factor: 1 / 3.6, ja: "キロメートル毎時" },
+        mph: { base: "m/s", factor: 0.44704, ja: "マイル毎時" }, kn: { base: "m/s", factor: 0.514444, ja: "ノット" },
+        pa: { base: "pa", factor: 1, ja: "パスカル" }, kpa: { base: "pa", factor: 1000, ja: "キロパスカル" },
+        mpa: { base: "pa", factor: 1e6, ja: "メガパスカル" }, bar: { base: "pa", factor: 100000, ja: "バール" },
+        atm: { base: "pa", factor: 101325, ja: "気圧" }, psi: { base: "pa", factor: 6894.76, ja: "psi" },
+        j: { base: "j", factor: 1, ja: "ジュール" }, kj: { base: "j", factor: 1000, ja: "キロジュール" },
+        kcal: { base: "j", factor: 4184, ja: "キロカロリー" }, wh: { base: "j", factor: 3600, ja: "ワット時" },
+        kwh: { base: "j", factor: 3.6e6, ja: "キロワット時" },
+        w: { base: "w", factor: 1, ja: "ワット" }, kw: { base: "w", factor: 1000, ja: "キロワット" },
+        mw: { base: "w", factor: 1e6, ja: "メガワット" }, hp: { base: "w", factor: 745.7, ja: "馬力" },
+        s: { base: "s", factor: 1, ja: "秒" }, min: { base: "s", factor: 60, ja: "分" },
+        h: { base: "s", factor: 3600, ja: "時間" }, day: { base: "s", factor: 86400, ja: "日" },
+        year: { base: "s", factor: 31557600, ja: "年" },
+        c: { base: "temp", factor: 1, ja: "摂氏" }, f: { base: "temp", factor: 1, ja: "華氏" },
+        k: { base: "temp", factor: 1, ja: "ケルビン" },
       };
-      let converted: string | null = null;
-      if (Number.isFinite(v)) {
-        if ((from === "c" || from === "°c") && (to === "f" || to === "°f")) converted = `${Math.round((v * 9 / 5 + 32) * 10) / 10} °F`;
-        else if ((from === "f" || from === "°f") && (to === "c" || to === "°c")) converted = `${Math.round(((v - 32) * 5 / 9) * 10) / 10} °C`;
-        else if (factors[from]?.[to]) converted = `${Math.round(v * (factors[from]?.[to] ?? 0) * 100) / 100} ${p[2]}`;
+      const normUnit = (u: string) => u.trim().toLowerCase().replace("°", "").replace("sq ft", "sqft").replace("sq mi", "sqmi");
+      const parseVal = (x: string): number => {
+        const t = x.trim().replace(/,/g, "");
+        const frac = /^(-?\d+)\s+(\d+)\/(\d+)$/.exec(t) ?? /^(-?\d+)\/(\d+)$/.exec(t);
+        if (frac && frac.length === 4) return Number(frac[1]) + Number(frac[2]) / Number(frac[3]);
+        if (frac) return Number(frac[1]) / Number(frac[2]);
+        return Number(t);
+      };
+      let vals: number[] = [], from = "", to = "", rangeSep = "–";
+      const pp = p.map((x) => x.trim());
+      if ((pp[1] === "-" || pp[1] === "to" || pp[1] === "and" || pp[1] === "–") && pp.length >= 5) {
+        vals = [parseVal(pp[0] ?? ""), parseVal(pp[2] ?? "")];
+        rangeSep = pp[1] === "and" ? (ctx.lang === "ja" ? "と" : " and ") : pp[1] === "to" ? (ctx.lang === "ja" ? "から" : " to ") : "–";
+        from = normUnit(pp[3] ?? ""); to = normUnit(pp[4] ?? "");
+      } else if (pp[1] && /^\d+\/\d+$/.test(pp[1]) && pp.length >= 4) {
+        vals = [parseVal(`${pp[0]} ${pp[1]}`)]; from = normUnit(pp[2] ?? ""); to = normUnit(pp[3] ?? "");
+      } else {
+        vals = [parseVal(pp[0] ?? "")]; from = normUnit(pp[1] ?? ""); to = normUnit(pp[2] ?? "");
       }
-      return <span key={key}>{p[0]} {p[1]}{converted ? `（${converted}）` : ""}</span>;
+      const precision = Number(args.named.sigfig ? NaN : (pp[vals.length === 2 ? 5 : 3] ?? NaN));
+      const sigfig = Number(args.named.sigfig ?? NaN);
+      const fmt = (v: number): string => {
+        if (!Number.isFinite(v)) return String(v);
+        let out: string;
+        if (Number.isFinite(sigfig) && sigfig > 0) out = String(Number(v.toPrecision(sigfig)));
+        else if (Number.isFinite(precision)) out = v.toFixed(Math.max(0, Math.min(10, precision)));
+        else out = String(Math.round(v * 100) / 100);
+        return out.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      };
+      const convertOne = (v: number): number | null => {
+        const fu = UNITS[from], tu = UNITS[to];
+        if (!fu || !tu || fu.base !== tu.base) return null;
+        if (fu.base === "temp") {
+          const c = from === "c" ? v : from === "f" ? (v - 32) * 5 / 9 : v - 273.15;
+          return to === "c" ? c : to === "f" ? c * 9 / 5 + 32 : c + 273.15;
+        }
+        return v * fu.factor / tu.factor;
+      };
+      const abbr = (args.named.abbr ?? "").toLowerCase();
+      const unitLabel = (u: string) => {
+        const info = UNITS[u];
+        if (!info) return u;
+        if (u === "c") return abbr === "off" ? "°C" : "°C";
+        if (u === "f") return "°F";
+        if (u === "k") return "K";
+        return abbr === "off" && ctx.lang === "ja" ? info.ja : u;
+      };
+      const disp = (args.named.disp ?? "").toLowerCase();
+      const origText = `${vals.map(fmt).join(rangeSep)} ${unitLabel(from)}`;
+      const converted = vals.map(convertOne);
+      if (converted.some((v) => v === null)) return <span key={key}>{origText}</span>;
+      const convText = `${converted.map((v) => fmt(v as number)).join(rangeSep)} ${unitLabel(to)}`;
+      if (disp === "or") return <span key={key}>{origText}{ctx.lang === "ja" ? "または" : " or "}{convText}</span>;
+      if (disp === "comma") return <span key={key}>{origText}, {convText}</span>;
+      if (disp === "x") return <span key={key}>{origText} × {convText}</span>;
+      if (disp === "output only" || disp === "out") return <span key={key}>{convText}</span>;
+      return <span key={key}>{origText}（{convText}）</span>;
     }
     case "coord": {
       const c = parseCoordArgs(args);
@@ -5805,7 +5893,24 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
     case "cite web":
     case "cite book":
     case "cite news":
-    case "cite journal": {
+    case "cite journal":
+    case "cite encyclopedia":
+    case "cite conference":
+    case "cite thesis":
+    case "cite report":
+    case "cite map":
+    case "cite episode":
+    case "cite av media":
+    case "cite magazine":
+    case "cite press release":
+    case "cite arxiv":
+    case "cite patent":
+    case "cite podcast":
+    case "cite mailing list":
+    case "cite newsgroup":
+    case "cite sign":
+    case "cite speech":
+    case "cite interview": {
       const c = citeText(name, args);
       const anchorId = args.named.ref
         ? (args.named.ref.startsWith("CITEREF") ? args.named.ref : `CITEREF${args.named.ref.replace(/\s+/g, "")}`)
