@@ -3043,7 +3043,7 @@ function decomposeMilitary(named: Record<string, string>): Record<string, string
       else if (c === "）" || c === ")" || c === "]") depth--;
       else if (c === "と" && depth === 0) idx = i;
     }
-    if (idx < 2 || idx >= v.length - 2) return null;
+    if (idx < 2 || idx >= v.length - 1) return null;
     return [v.slice(0, idx).trim(), v.slice(idx + 1).trim()];
   };
   for (const ja of ["交戦勢力", "交戦国"]) {
