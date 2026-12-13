@@ -2366,23 +2366,40 @@ function rankedCategories(home: Home): { name: string; pages: number; subtree: n
       }
     }
   }
-  const subtreeMemo = new Map<string, number>();
-  const subtree = (name: string, seen: Set<string>): number => {
-    const memo = subtreeMemo.get(name);
-    if (memo !== undefined && seen.size === 0) return memo;
-    if (seen.has(name)) return 0;
+  // 配下件数は「配下カテゴリのいずれかに属する記事の実数（重複なし）」。
+  // 子カテゴリのページ数を単純合計すると複数所属記事を重複計上し総数を超える。
+  const descendantsMemo = new Map<string, Set<string>>();
+  const descendants = (name: string, seen: Set<string>): Set<string> => {
+    const memo = descendantsMemo.get(name);
+    if (memo && seen.size === 0) return memo;
+    const out = new Set<string>([name]);
+    if (seen.has(name)) return out;
     seen.add(name);
-    let total = graph.get(name)?.pages ?? 0;
-    for (const child of graph.get(name)?.children ?? []) total += subtree(child, seen);
+    for (const child of graph.get(name)?.children ?? []) {
+      for (const d of descendants(child, seen)) out.add(d);
+    }
     seen.delete(name);
-    if (seen.size === 0) subtreeMemo.set(name, total);
-    return total;
+    if (seen.size === 0) descendantsMemo.set(name, out);
+    return out;
+  };
+  const subtreeMemo = new Map<string, number>();
+  const subtree = (name: string): number => {
+    const memo = subtreeMemo.get(name);
+    if (memo !== undefined) return memo;
+    const cats = descendants(name, new Set());
+    const ids = new Set<string>();
+    for (const a of home.articles) {
+      if (namespaceOfTitle(a.title) === "category") continue;
+      if (categoryNames(a).some((c) => cats.has(c))) ids.add(a.id ?? a.slug ?? a.title);
+    }
+    subtreeMemo.set(name, ids.size);
+    return ids.size;
   };
   return nodes
     .map((n) => ({
       name: n.name,
       pages: n.pages,
-      subtree: subtree(n.name, new Set()),
+      subtree: subtree(n.name),
       depth: depth.get(n.name) ?? 99,
     }))
     .sort((x, y) =>
@@ -6296,6 +6313,16 @@ function templateDocs(): TemplateDoc[] { return [
   { name: "chem", desc: tr(UI_LANG, "化学式（数字は下付き）。"), usage: "{{chem|H|2|O}}", params: tr(UI_LANG, "元素・数字の並び") },
   { name: "hidden begin", desc: tr(UI_LANG, "折りたたみ表示。"), usage: "{{hidden begin|題名|内容}}", params: tr(UI_LANG, "題名、内容") },
   { name: "official website", desc: tr(UI_LANG, "公式サイトへのリンク。"), usage: "{{official website|https://example.com}}", params: tr(UI_LANG, "URL、表示名") },
+  { name: "Infobox軍事紛争", desc: tr(UI_LANG, "軍事紛争用Infobox。本家 Template:Infobox military conflict の正式フィールド（conflict/partof/date/place/result/combatant1・2/commander1・2/strength1・2/casualties1・2）と交戦勢力・指揮官・戦力・損害の2列対比レイアウト。旧形式（交戦勢力=A 対 B 等）も自動分解する。"), usage: "{{Infobox軍事紛争|conflict=|date=|place=|result=|combatant1=|combatant2=|commander1=|commander2=|strength1=|strength2=|casualties1=|casualties2=}}", params: tr(UI_LANG, "conflict, partof, image, caption, date, place, result, combatant1/2, commander1/2, strength1/2, casualties1/2, territory") },
+  { name: "convert", desc: tr(UI_LANG, "単位変換。本家 {{convert}} 形式。範囲・分数・abbr・disp・sigfig対応。"), usage: "{{convert|10|km|mi}}", params: tr(UI_LANG, "値|変換元|変換先（範囲は 値|-|値|元|先、分数は 1|1/2|in|cm、abbr=off、disp=or、sigfig=3）") },
+  { name: "Navbox", desc: tr(UI_LANG, "記事下部のナビゲーションテンプレート。本家形式（subgroup/collapsible/listclass/evenodd/image/navbar）。"), usage: "{{Navbox|name=テンプレート名|title=題名|group1=分類|list1=[[記事]]・[[記事]]}}", params: tr(UI_LANG, "name, title, groupN/listN, above, below, state=collapsed, image, listclass, evenodd, navbar") },
+  { name: "succession box", desc: tr(UI_LANG, "継承表（先代・称号・在位・次代）。"), usage: "{{succession box|title=称号|before=先代|years=在位|after=次代}}", params: tr(UI_LANG, "title, before, years, after") },
+  { name: "marriage", desc: tr(UI_LANG, "配偶者と婚姻期間の表示。"), usage: "{{marriage|配偶者|結婚年|離婚年}}", params: tr(UI_LANG, "第1引数=配偶者、第2引数=結婚年、第3引数=終了年") },
+  { name: "flagcountry", desc: tr(UI_LANG, "国旗アイコン付き国名リンク。"), usage: "{{flagcountry|日本}}", params: tr(UI_LANG, "第1引数=国名、第2引数=表示名（省略可）") },
+  { name: "party color", desc: tr(UI_LANG, "政党のイメージカラー表示。"), usage: "{{party color|自由民主党}}", params: tr(UI_LANG, "第1引数=政党名") },
+  { name: "election box candidate", desc: tr(UI_LANG, "選挙結果表の候補者行。"), usage: "{{election box candidate|party=政党|votes=得票数|percentage=得票率|seats=議席}}", params: tr(UI_LANG, "party, votes, percentage, seats") },
+  { name: "sister project", desc: tr(UI_LANG, "姉妹プロジェクトへのリンクボックス。"), usage: "{{sister project}}", params: tr(UI_LANG, "引数なし") },
+  { name: "Authority control", desc: tr(UI_LANG, "典拠管理（Wikidata/VIAF/ISNI/NDL等へのリンク）。"), usage: "{{Authority control|wikidata=Q123|viaf=12345}}", params: tr(UI_LANG, "wikidata, viaf, isni, lccn, gnd, ndl, orcid 等") },
   ...Object.entries(AMBOX)
     .filter(([n]) => !["要出典","出典の明記","未検証","独自研究","中立的な観点","正確性","更新","要翻訳"].includes(n))
     .map(([n, b]) => ({ name: n, desc: tr(UI_LANG, b.text), usage: `{{${n}}}`, params: tr(UI_LANG, "引数なし（告知文を差し替える場合は第1引数）") })),
@@ -7623,7 +7650,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
 
           <MainBox tone="green" title={t(lang, "portals")} icon="◎">
             {(() => {
-              const ranked = rankedCategories(home).filter((c) => categories.includes(c.name));
+              const ranked = rankedCategories(home).filter((c) => categories.includes(c.name) && !isOperationalCategory(c.name));
               const shown = ranked.slice(0, 12);
               return (
                 <>
@@ -12167,6 +12194,10 @@ function TemplateView({ name, nav, home }: { name: string; nav: Nav; home?: Home
             <Markdown body={templateExample(doc)} nav={nav} pageTitle={`Template:${doc.name}`} />
           </div>
           <p className="mt-3 text-[0.92em] text-[var(--dim)]">
+            {tr(UI_LANG, "原典: 日本語版Wikipedia")} <a className="wiki-link" target="_blank" rel="noreferrer" href={`https://ja.wikipedia.org/wiki/Template:${encodeURIComponent(doc.name)}`}>Template:{doc.name}</a>
+            {tr(UI_LANG, " の形式を再現しています。Wikipediaのテンプレートは CC BY-SA ライセンスです（記事本文・ロゴは使用していません）。")}
+          </p>
+          <p className="mt-3 text-[0.92em] text-[var(--dim)]">
             {tr(UI_LANG, "テンプレートは記事本文のWikitext記法")} <code>{`{{${tr(UI_LANG, "テンプレート名")}|${tr(UI_LANG, "引数")}}}`}</code> {tr(UI_LANG, "で展開されます。一覧は")}
             <ALink nav={nav} view={{ type: "templates" }} className="wiki-link">{tr(UI_LANG, "特別:テンプレート一覧")}</ALink>
             {tr(UI_LANG, "を参照してください。")}
@@ -13837,8 +13868,12 @@ function SandboxView({ nav }: { nav: Nav }) {
   );
 }
 
+/** 運営系カテゴリ（Musepedia:名前空間相当）はポータル一覧に出さない。 */
+function isOperationalCategory(name: string): boolean {
+  return /Musepedia|メタ|運営|方針|ヘルプ|Template|テンプレート|サンドボックス/.test(name);
+}
 function PortalsView({ home, nav }: { home: Home; nav: Nav }) {
-  const ranked = rankedCategories(home);
+  const ranked = rankedCategories(home).filter((c) => !isOperationalCategory(c.name));
   const [limit, setLimit] = useState(12);
   const shown = ranked.slice(0, limit);
   return (
