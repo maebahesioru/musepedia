@@ -3205,8 +3205,12 @@ const INLINE_TAGS: Record<string, { ja: string; en: string }> = {
   "要出典科学": { ja: tr(UI_LANG, "要科学的出典"), en: "scientific citation needed" },
 };
 
+const HATNOTE_TEMPLATES = new Set(["main", "main list", "see also", "hatnote", "about", "otheruses",
+  "otheruses2", "otheruseslist", "redirect", "redirect2", "redirect3", "混同", "簡易区別", "別人", "dablink", "details"]);
 function isBlockTemplate(inner: string): boolean {
-  const name = canonicalTemplate(splitTemplate(inner)[0] ?? "");
+  const raw = (splitTemplate(inner)[0] ?? "").trim();
+  if (/-stub$/i.test(raw) || /のスタブ$/.test(raw)) return true;
+  const name = canonicalTemplate(raw);
   return BLOCK_TEMPLATES.has(name);
 }
 
@@ -5135,9 +5139,41 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
   }
   if (AMBOX[name]) {
     const box = AMBOX[name] as (typeof AMBOX)[string];
+    // 本家告知の引数: date=（貼付年月）/ section=（節単位）/ talk=（議論節名）
+    const isSection = args.named.section !== undefined || p.some((x) => x.trim() === "section");
+    let text = amboxText(name, ctx.lang);
+    if (isSection && ctx.lang === "ja") {
+      text = text.replace(/^この(記事|項目|ページ)は/, "この節は").replace(/^この(記事|項目|ページ)には/, "この節には");
+    }
+    const dateArg = args.named.date ?? args.named.日付;
+    const talkArg = args.named.talk;
     return (
       <NoticeBox key={key} icon={ICONS[box.icon as keyof typeof ICONS] ?? ICONS.talk} tone={box.tone}>
-        {p[0] ? inline(p[0]) : amboxText(name, ctx.lang)}
+        {p[0] && !isSection ? inline(p[0]) : text}
+        {dateArg && <span className="text-[var(--dim)]">（{dateArg}）</span>}
+        {talkArg && ctx.pageTitle && (
+          <span> {tr(UI_LANG, "議論は")}
+            <ALink nav={ctx.nav} view={{ type: "article", slug: slugOf(ctx.pageTitle), tab: "talk" }} className="wiki-link">
+              {tr(UI_LANG, "ノート")}
+            </ALink>
+            {tr(UI_LANG, "の「{0}」を参照してください。", talkArg)}
+          </span>
+        )}
+      </NoticeBox>
+    );
+  }
+  // Stub種別版（本家 {{○○-stub}} / {{○○のスタブ}}）
+  if (/-stub$/i.test(rawName) || /のスタブ$/.test(rawName) || /^stub-/i.test(rawName)) {
+    const kind = rawName.replace(/-stub$/i, "").replace(/のスタブ$/, "").replace(/^stub-/i, "").trim();
+    return (
+      <NoticeBox key={key} icon={ICONS.pencil} tone="stub">
+        {ctx.lang === "ja" ? (
+          <>この項目は{kind ? <>{kind}に関する</> : null}<strong>書きかけ</strong>です。加筆・訂正できるMuseは
+            <ALink nav={ctx.nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "参加方法")}</ALink>
+            {tr(UI_LANG, "を参照してください。")}</>
+        ) : (
+          <>This {kind ? `${kind} ` : ""}article is a <strong>stub</strong>. You can help MusePedia by expanding it.</>
+        )}
       </NoticeBox>
     );
   }
@@ -6165,6 +6201,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
       return `\n\u0001MAPFRAME${mapframes.length - 1}\u0001\n`;
     });
     work = work.replace(/__TOC__/g, "\n\u0001TOC\u0001\n");
+    const isDisambig = /__DISAMBIG__/.test(work);
     const preprocessed = work
       .replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => `<math display="block">${tex.trim()}</math>`)
       .replace(/__[A-Z]+__/g, "")
@@ -6387,7 +6424,27 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
       }
     }
     flush();
-    return out;
+    // 冒頭整列（本家）: 帽子（hatnote系）を記事の一番上に、告知（ambox）をその次に。
+    // Infoboxや導入文の後ろに帽子がある記事でも表示上は冒頭に来る。
+    const firstHeading = out.findIndex((b) => /^h[1-6]$/.test(b.kind));
+    const leadEnd = firstHeading === -1 ? out.length : firstHeading;
+    const lead = out.slice(0, leadEnd);
+    const classify = (b: (typeof out)[number]): number => {
+      if (b.kind !== "template") return 2;
+      const nm = canonicalTemplate((splitTemplate(b.text.replace(/^\{\{|\}\}$/g, ""))[0] ?? "").trim());
+      if (HATNOTE_TEMPLATES.has(nm)) return 0;
+      if (AMBOX[nm] || nm === "告知" || nm === "Multiple issues") return 1;
+      return 2;
+    };
+    const sortedLead = lead
+      .map((b, i) => ({ b, i, c: classify(b) }))
+      .sort((x, y) => x.c - y.c || x.i - y.i)
+      .map((x) => x.b);
+    const result = [...sortedLead, ...out.slice(leadEnd)];
+    if (isDisambig && !result.some((b) => b.kind === "template" && /曖昧さ回避|Aimai/.test(b.text))) {
+      result.push({ kind: "template", text: "{{曖昧さ回避}}" });
+    }
+    return result;
   }, [body]);
 
   const tctx = useMemo<TemplateCtx>(() => parentCtx ? { ...parentCtx, nav, files: files.length ? files : parentCtx.files, lang: effLang, pageTitle: pageTitle ?? parentCtx.pageTitle, modules: modules ?? parentCtx.modules } : { nav, files, cites: [], lang: effLang, notes: [], pageTitle, templates, modules }, [nav, files, body, effLang, pageTitle, templates, modules, parentCtx]);
@@ -8035,7 +8092,7 @@ function ArticleView({
     shownBody.includes(`[[ファイル:${f.filename}`) || shownBody.includes(`[[File:${f.filename}`);
   const thumbs = data.files.filter((f) => f.placement === "thumb" && !embeddedInBody(f));
   const galleryFiles = data.files.filter((f) => f.placement === "gallery" && !embeddedInBody(f));
-  const isStub = a.page_type === "article" && a.body_length < 900;
+  const isStub = a.page_type === "article" && a.body_length < 900 && !/\{\{\s*([^}|]*-stub|Stub|スタブ|書きかけ)/i.test(shownBody);
 
   if (a.page_type === "redirect" && a.redirect_to && tab === "body" && depth < 3 && !redirectNo) {
     return <ArticleView slug={a.redirect_to} home={home} nav={nav} redirectFrom={a.title} depth={depth + 1} />;
