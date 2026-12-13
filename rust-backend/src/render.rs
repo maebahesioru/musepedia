@@ -1592,7 +1592,7 @@ fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
             let x = tx as f64 * 256.0 - left;
             let y = ty as f64 * 256.0 - top;
             tiles.push_str(&format!(
-                "<img src=\"https://basemaps.cartocdn.com/rastertiles/voyager/{zoom}/{wrapped}/{ty}.png\" alt=\"\" width=\"256\" height=\"256\" loading=\"lazy\" style=\"position:absolute;left:{x:.0}px;top:{y:.0}px\" />"));
+                "<img src=\"https://tile.openstreetmap.de/{zoom}/{wrapped}/{ty}.png\" alt=\"\" width=\"256\" height=\"256\" loading=\"lazy\" style=\"position:absolute;left:{x:.0}px;top:{y:.0}px\" />"));
         }
     }
     let label_html = if label.is_empty() { String::new() } else {
@@ -1612,7 +1612,7 @@ fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
          <svg width=\"28\" height=\"40\" viewBox=\"0 0 28 40\" aria-hidden=\"true\">\
          <path d=\"M14 39C14 39 2 24 2 14a12 12 0 1 1 24 0c0 10-12 25-12 25z\" fill=\"#d33\" stroke=\"#fff\" stroke-width=\"2\"/>\
          <circle cx=\"14\" cy=\"14\" r=\"5\" fill=\"#fff\"/></svg>{label_html}</span>\
-         <span class=\"map-attribution\">© OpenStreetMap contributors © CARTO</span></div>\
+         <span class=\"map-attribution\">© OpenStreetMap contributors</span></div>\
          <figcaption>{} <a href=\"https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map={zoom}/{lat}/{lon}\" class=\"external\" rel=\"noopener noreferrer\" target=\"_blank\">OpenStreetMapで開く</a></figcaption></figure>",
         width + 8, render_inline(ctx, caption))
 }
@@ -2577,7 +2577,7 @@ mod render_tests {
         assert!(html.contains("infobox-title"), "{html}");
         assert!(html.contains("timeline-when"), "{html}");
         assert!(html.contains("<svg"), "{html}");
-        assert!(html.contains("basemaps.cartocdn.com"), "{html}");
+        assert!(html.contains("tile.openstreetmap.de"), "{html}");
         assert!(html.contains("OpenStreetMap contributors"), "{html}");
     }
 
