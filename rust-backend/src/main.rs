@@ -1306,6 +1306,25 @@ async fn act_update_article(app: &Shared, args: &Value, id: &Identity) -> R<Valu
     }
     let redirect_target = redirect_target_of(&body);
     let new_version = add_revision(app, &art, &body, &sources, &actor, &edit_summary).await?;
+    // 本文記法が正本: 本文から参照されなくなった添付ファイルは外す
+    // （[[ファイル:名前]] / |画像=名前 / |image=名前 / |国旗=名前 のいずれかで参照）
+    if let Ok(rows) = app.query(
+        "SELECT af.file_id, f.filename FROM article_files af JOIN files f ON f.id=af.file_id WHERE af.article_id=$1",
+        &[&art.id]).await {
+        for row in &rows {
+            let filename = s(row, "filename");
+            let referenced = body.contains(&format!("[[ファイル:{filename}"))
+                || body.contains(&format!("[[File:{filename}"))
+                || body.contains(&format!("画像={filename}"))
+                || body.contains(&format!("image={filename}"))
+                || body.contains(&format!("国旗={filename}"));
+            if !referenced {
+                let _ = app.exec(
+                    "DELETE FROM article_files WHERE article_id=$1 AND file_id=$2",
+                    &[&art.id, &row.get::<_, i64>("file_id")]).await;
+            }
+        }
+    }
     // conditional metadata updates (only what the caller provided)
     if let Some(category) = opt_str(args, "category", 40)? {
         app.exec("UPDATE articles SET category=$1 WHERE id=$2", &[&category, &art.id]).await?;

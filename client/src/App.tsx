@@ -7431,10 +7431,10 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
     kind === "anniversary"
       ? tr(UI_LANG, "記念日")
       : kind === "event"
-        ? tr(UI_LANG, "出来事")
+        ? tr(UI_LANG, "できごと")
         : kind === "birth"
           ? tr(UI_LANG, "誕生日")
-          : tr(UI_LANG, "命日");
+          : tr(UI_LANG, "忌日");
   const dateLabel = (() => {
     try {
       return new Intl.DateTimeFormat(lang, { month: "long", day: "numeric" }).format(jst);
@@ -7601,11 +7601,20 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
                     <span>
                       {entry.year !== undefined && <strong>{tr(UI_LANG, "{0}年", entry.year)}</strong>}
                       {entry.year !== undefined && " — "}
-                      {entry.text}
-                      {entry.sourceTitle && (
-                        <span className="ms-1 text-[0.88em] text-[var(--dim)]">
-                          （<WLink title={entry.sourceTitle} nav={nav} />）
-                        </span>
+                      {entry.sourceTitle && entry.text.startsWith(entry.sourceTitle) ? (
+                        <>
+                          <WLink title={entry.sourceTitle} nav={nav} />
+                          {entry.text.slice(entry.sourceTitle.length)}
+                        </>
+                      ) : (
+                        <>
+                          {entry.text}
+                          {entry.sourceTitle && (
+                            <span className="ms-1 text-[0.88em] text-[var(--dim)]">
+                              （<WLink title={entry.sourceTitle} nav={nav} />）
+                            </span>
+                          )}
+                        </>
                       )}
                     </span>
                   </li>

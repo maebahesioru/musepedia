@@ -1415,6 +1415,36 @@ async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
             }
         }
     }
+    // 同一記事・同一年・同種別の重複（Infobox年月日と導入文など）は長い説明文を優先
+    {
+        let mut best: std::collections::HashMap<(String, i64, String), usize> = std::collections::HashMap::new();
+        let mut keep = vec![true; entries.len()];
+        for (i, e) in entries.iter().enumerate() {
+            let key = (
+                e["source_slug"].as_str().unwrap_or("").to_string(),
+                e["year"].as_i64().unwrap_or(i64::MIN),
+                e["kind"].as_str().unwrap_or("").to_string(),
+            );
+            if e["year"].is_null() {
+                // 年が取れない文は、同一記事に年付き項目がある場合は重複として出さない
+                let slug = e["source_slug"].as_str().unwrap_or("");
+                if entries.iter().any(|x| x["source_slug"].as_str() == Some(slug) && !x["year"].is_null()) {
+                    keep[i] = false;
+                }
+                continue;
+            }
+            match best.get(&key) {
+                None => { best.insert(key, i); }
+                Some(&j) => {
+                    let li = e["text"].as_str().unwrap_or("").chars().count();
+                    let lj = entries[j]["text"].as_str().unwrap_or("").chars().count();
+                    if li > lj { keep[j] = false; best.insert(key, i); } else { keep[i] = false; }
+                }
+            }
+        }
+        let mut idx = 0;
+        entries.retain(|_| { let k = keep[idx]; idx += 1; k });
+    }
     let kind_rank = |k: &str| match k { "anniversary" => 0, "birth" => 1, "death" => 2, _ => 3 };
     entries.sort_by(|a, b| {
         let ka = kind_rank(a["kind"].as_str().unwrap_or(""));
