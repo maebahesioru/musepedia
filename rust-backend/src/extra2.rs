@@ -81,7 +81,7 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                 }
             } else if seg(1) == "page" && seg(2) == "summary" {
                 let title = segments[3..].join("/");
-                match load_arts(app).await {
+                match load_arts_cached(app).await {
                     Ok(arts) => {
                         let found = arts.iter().find(|a| a.title == title)
                             .or_else(|| arts.first());
@@ -375,7 +375,7 @@ async fn rest_article_subroute(app: &Shared, id: &Option<Identity>, ip: &str,
     }
 }
 async fn random_article(app: &Shared, language: &str) -> R<Option<Art>> {
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let pool: Vec<&Art> = arts.iter()
         .filter(|a| a.language == language && a.page_type == "article").collect();
     if pool.is_empty() { return Ok(None); }
@@ -500,7 +500,7 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
         ip: client_ip(headers, Some(addr)),
         origin,
     };
-    let arts_all = match load_arts(app).await {
+    let arts_all = match load_arts_cached(app).await {
         Ok(v) => v,
         Err(e) => return mw_map_error(e),
     };

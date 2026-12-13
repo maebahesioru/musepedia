@@ -1312,9 +1312,9 @@ async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
         return Err(Err::bad("month（1〜12）と day（1〜31）を指定してください"));
     }
     let language = opt_language(args)?;
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let mut entries: Vec<Value> = Vec::new();
-    for art in &arts {
+    for art in arts.iter() {
         if art.redirect_to.is_some() { continue; }
         if let Some(lang) = &language {
             if &art.language != lang { continue; }
@@ -1966,7 +1966,7 @@ async fn act_search_full(app: &Shared, args: &Value) -> R<Value> {
     let language = arg_str(args, "language").map(|l| l.to_lowercase());
     let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
     let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let filtered: Vec<&Art> = arts.iter().filter(|a| {
         if let Some(cat) = &category {
             if cat != "すべて" && !a.categories.iter().any(|(n, _)| n == cat) && &a.category != cat { return false; }
@@ -2002,7 +2002,7 @@ async fn act_search_full(app: &Shared, args: &Value) -> R<Value> {
     }
     let parents_of = category_parents_map(&arts);
     let mut incoming: HashMap<String, HashSet<String>> = HashMap::new();
-    for a in &arts {
+    for a in arts.iter() {
         for link in extract_links(&a.body) {
             incoming.entry(format!("{}|{}", a.language.to_lowercase(), norm_title_key(&link)))
                 .or_default().insert(a.slug.clone());
@@ -2775,9 +2775,9 @@ async fn act_list_concepts(app: &Shared, args: &Value) -> R<Value> {
     let language = opt_language(args)?;
     let limit = arg_i64(args, "limit").unwrap_or(200).clamp(1, 500) as usize;
     let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let mut map: HashMap<String, Vec<&Art>> = HashMap::new();
-    for a in &arts {
+    for a in arts.iter() {
         if let Some(key) = &a.concept_key {
             if key.is_empty() { continue; }
             map.entry(key.clone()).or_default().push(a);
@@ -2805,7 +2805,7 @@ async fn act_list_concepts(app: &Shared, args: &Value) -> R<Value> {
 async fn act_get_concept(app: &Shared, args: &Value) -> R<Value> {
     let key = arg_str(args, "concept_key").or_else(|| arg_str(args, "key"))
         .ok_or_else(|| Err::bad("concept_key が必要です"))?;
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let mut list: Vec<&Art> = arts.iter()
         .filter(|a| a.concept_key.as_deref() == Some(key.as_str())).collect();
     if list.is_empty() {
@@ -3027,7 +3027,7 @@ async fn act_list_watchlist(app: &Shared, args: &Value, id: &Identity) -> R<Valu
     let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
     let rows = app.query(
         "SELECT * FROM watchlist WHERE muse_name=$1 ORDER BY created_at DESC", &[&actor]).await?;
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let by_slug: HashMap<&str, &Art> = arts.iter().map(|a| (a.slug.as_str(), a)).collect();
     let watchlist: Vec<Value> = rows.iter()
         .filter(|r| language.as_ref().map(|l| &s(r, "language") == l).unwrap_or(true))

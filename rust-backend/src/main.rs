@@ -89,6 +89,8 @@ struct App {
     recent_content: Mutex<HashMap<String, Vec<(String, Instant)>>>,
     home_cache: Mutex<Option<(Instant, Arc<Value>, Arc<String>)>>,
     home_lock: tokio::sync::Mutex<()>,
+    arts_cache: Mutex<Option<(Instant, Arc<Vec<Art>>)>>,
+    arts_lock: tokio::sync::Mutex<()>,
 }
 type Shared = Arc<App>;
 impl App {
@@ -160,7 +162,10 @@ impl App {
         if map.len() > 10_000 { map.retain(|_, v| v.iter().any(|t| now.duration_since(*t) < Duration::from_secs(86_400))); }
         Ok(())
     }
-    fn invalidate_home(&self) { *self.home_cache.lock().unwrap() = None; }
+    fn invalidate_home(&self) {
+        *self.home_cache.lock().unwrap() = None;
+        *self.arts_cache.lock().unwrap() = None;
+    }
 }
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
@@ -583,6 +588,20 @@ async fn load_arts(app: &Shared) -> R<Vec<Art>> {
     let rows = app.query(&format!("{ART_SELECT} ORDER BY a.updated_at DESC"), &[]).await?;
     Ok(rows.iter().map(art_from_row).collect())
 }
+/// 読み取り経路用の30秒キャッシュ版（書き込み時のinvalidate_homeで消える）。
+/// 検索・MW API・一覧など全件取得が重い経路で共有し、単一フライト化する。
+async fn load_arts_cached(app: &Shared) -> R<Arc<Vec<Art>>> {
+    if let Some((at, arts)) = app.arts_cache.lock().unwrap().clone() {
+        if at.elapsed() < Duration::from_secs(30) { return Ok(arts); }
+    }
+    let _guard = app.arts_lock.lock().await;
+    if let Some((at, arts)) = app.arts_cache.lock().unwrap().clone() {
+        if at.elapsed() < Duration::from_secs(30) { return Ok(arts); }
+    }
+    let arts = Arc::new(load_arts(app).await?);
+    *app.arts_cache.lock().unwrap() = Some((Instant::now(), arts.clone()));
+    Ok(arts)
+}
 async fn load_art(app: &Shared, slug: &str) -> R<Art> {
     let row = app.one(&format!("{ART_SELECT} WHERE a.slug=$1"), &[&slug]).await?
         .ok_or_else(|| Err::not_found(format!("記事「{slug}」が見つかりません")))?;
@@ -926,7 +945,7 @@ fn category_tree(arts: &[Art]) -> Vec<Value> {
 // ---------------- actions ----------------
 /// getHome本体（重い）。通常は act_get_home_cached 経由で呼ぶこと。
 async fn act_get_home_uncached(app: &Shared) -> R<Value> {
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     // 独立した取得は並列化する（プール4接続）
     let (stats_row, files, recent_events, users) = tokio::join!(
         app.one(
@@ -997,7 +1016,7 @@ async fn act_get_home(app: &Shared) -> R<Value> {
 async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R<Value> {
     let slug = req_str(args, "slug", 1, 500)?;
     let art = load_art(app, &slug).await?;
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let can_see_hidden = id.as_ref().map(|i| i.admin).unwrap_or(false);
     let me = id.as_ref().map(|i| i.actor());
     let revs = app.query(
@@ -1554,7 +1573,7 @@ fn module_functions(body: &str) -> Vec<String> {
 }
 async fn act_list_modules(app: &Shared, args: &Value) -> R<Value> {
     let language = opt_language(args)?;
-    let arts = load_arts(app).await?;
+    let arts = load_arts_cached(app).await?;
     let modules: Vec<Value> = arts.iter()
         .filter(|a| module_name_of_title(&a.title).is_some() || a.page_type == "module")
         .filter(|a| language.as_ref().map(|l| &a.language == l).unwrap_or(true))
@@ -1671,7 +1690,7 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
             let language = opt_language(args)?;
             let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
             let grouped = args.get("grouped").and_then(|v| v.as_bool()).unwrap_or(false);
-            let arts = load_arts(app).await?;
+            let arts = load_arts_cached(app).await?;
             let mut events = load_events(app, &arts, usize::MAX).await?;
             if let Some(lang) = &language {
                 events.retain(|e| e["language"].as_str() == Some(lang.as_str())
@@ -1688,7 +1707,7 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
             let filename = req_str(args, "filename", 1, 160)?;
             let row = app.one("SELECT * FROM files WHERE filename=$1", &[&filename]).await?
                 .ok_or_else(|| Err::not_found(format!("ファイル「{filename}」が見つかりません")))?;
-            let arts = load_arts(app).await?;
+            let arts = load_arts_cached(app).await?;
             let joins = app.query(
                 "SELECT article_id, placement FROM article_files WHERE file_id=$1",
                 &[&row.get::<_, i64>("id")]).await?;
@@ -1886,7 +1905,7 @@ async fn me(State(app): State<Shared>, headers: HeaderMap) -> R<Json<Value>> {
 async fn list_articles_rest(
     State(app): State<Shared>, Query(q): Query<HashMap<String, String>>,
 ) -> R<Json<Value>> {
-    let arts = load_arts(&app).await?;
+    let arts = load_arts_cached(&app).await?;
     let mut filtered: Vec<&Art> = arts.iter().collect();
     if let Some(query) = q.get("q").filter(|v| !v.is_empty()) {
         let needle = query.to_lowercase();
@@ -2097,7 +2116,7 @@ async fn mcp_handler(
                     if arg_str(&args, "filename").is_some() {
                         run_action(&app, "getFile", &args, &identity, &ip).await
                     } else {
-                        match load_arts(&app).await {
+                        match load_arts_cached(&app).await {
                             Ok(arts) => load_files(&app, &arts).await.map(|files| json!({ "files": files })),
                             Err(e) => Err(e),
                         }
@@ -2634,6 +2653,8 @@ async fn main() {
         recent_content: Mutex::new(HashMap::new()),
         home_cache: Mutex::new(None),
         home_lock: tokio::sync::Mutex::new(()),
+        arts_cache: Mutex::new(None),
+        arts_lock: tokio::sync::Mutex::new(()),
     });
     boot_jobs(&app).await;
     let cors = CorsLayer::new()
@@ -2745,9 +2766,9 @@ async fn main() {
             // 言語分離: 既定はja（language=allで全言語）
             let language = q.get("language").map(|l| l.to_lowercase())
                 .unwrap_or_else(|| "ja".to_string());
-            let arts: Vec<Art> = load_arts(&app).await?.into_iter()
+            let arts: Vec<Art> = load_arts_cached(&app).await?.iter()
                 .filter(|a| language == "all" || a.language.to_lowercase() == language)
-                .collect();
+                .cloned().collect();
             let mut categories: Vec<String> = arts.iter()
                 .flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
             categories.sort(); categories.dedup();
@@ -2766,7 +2787,7 @@ async fn main() {
                 })).await
             }))
         .route("/api/files", get(|State(app): State<Shared>| async move {
-            let arts = load_arts(&app).await?;
+            let arts = load_arts_cached(&app).await?;
             Ok::<_, Err>(Json(json!({ "files": load_files(&app, &arts).await? })))
         }))
         .route("/api/files/{filename}", get(
