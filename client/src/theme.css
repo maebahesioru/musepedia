@@ -41,6 +41,7 @@
   --redlink: #bf3c2d;
   --on-accent: #ffffff;
   --infobox-head: #ccccff;
+  --home-head-mix: 55%;
   --mainbox-border: #a7d7f9;
   --welcome-bg: #f5faff;
   --radius: 2px;
@@ -70,6 +71,7 @@
     --redlink: #ff6e6e;
     --on-accent: #101418;
     --infobox-head: #35395e;
+    --home-head-mix: 20%;
     --mainbox-border: #2a4a6b;
     --welcome-bg: #141d29;
   }
@@ -90,6 +92,7 @@
   --redlink: #ff6e6e;
   --on-accent: #101418;
   --infobox-head: #35395e;
+  --home-head-mix: 20%;
   --mainbox-border: #2a4a6b;
   --welcome-bg: #141d29;
 }
@@ -801,6 +804,28 @@ header {
   background: var(--infobox-head); text-align: center; font-size: 1.12em;
   padding: 0.35em 0.5em; width: auto;
 }
+/* 種別色付き見出し（政治家・戦争等）。ライトは本家の淡色そのまま、
+   ダークは同じ色相を暗く混ぜて明るい文字が読めるようにする */
+.mw-parser-output.ssr-body table.infobox .infobox-title-tinted {
+  background: var(--infobox-tint, var(--infobox-head));
+  color: #202122;
+}
+.mw-parser-output.ssr-body table.infobox .infobox-title-tinted a { color: #0645ad; }
+.mw-parser-output.ssr-body table.infobox .infobox-title-tinted a:visited { color: #0b0080; }
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox .infobox-title-tinted {
+  background: color-mix(in srgb, var(--infobox-tint, var(--infobox-head)) 32%, var(--bg));
+  color: var(--text);
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox .infobox-title-tinted a { color: var(--accent); }
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox .infobox-title-tinted a:visited { color: var(--accent-visited); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox .infobox-title-tinted {
+    background: color-mix(in srgb, var(--infobox-tint, var(--infobox-head)) 32%, var(--bg));
+    color: var(--text);
+  }
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox .infobox-title-tinted a { color: var(--accent); }
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox .infobox-title-tinted a:visited { color: var(--accent-visited); }
+}
 .mw-parser-output.ssr-body table.infobox .infobox-header {
   background: var(--surface-2); text-align: center; width: auto;
 }
@@ -1023,10 +1048,10 @@ header {
 @media (min-width: 1024px) { .home-grid { grid-template-columns: 1fr 1fr; } }
 .home-box { margin-bottom: 0.5rem; padding: 0.75rem 0; border-bottom: 1px solid var(--border-subtle); }
 @media (min-width: 768px) { .home-box { margin-bottom: 1rem; border: 1px solid; border-radius: 2px; padding: 0.75rem 1rem; } }
-.home-box-blue { border-color: #a7d7f9; } .home-box-blue .home-box-head { background: color-mix(in srgb, #cedff2 55%, var(--bg)); border-color: #a7d7f9; }
-.home-box-green { border-color: #a3bfb1; } .home-box-green .home-box-head { background: color-mix(in srgb, #cef2e0 55%, var(--bg)); border-color: #a3bfb1; }
-.home-box-purple { border-color: #ddcef2; } .home-box-purple .home-box-head { background: color-mix(in srgb, #e8ddf2 55%, var(--bg)); border-color: #ddcef2; }
-.home-box-gray { border-color: #c8ccd1; } .home-box-gray .home-box-head { background: color-mix(in srgb, #eaecf0 55%, var(--bg)); border-color: #c8ccd1; }
+.home-box-blue { border-color: #a7d7f9; } .home-box-blue .home-box-head { background: color-mix(in srgb, #cedff2 var(--home-head-mix), var(--bg)); border-color: #a7d7f9; }
+.home-box-green { border-color: #a3bfb1; } .home-box-green .home-box-head { background: color-mix(in srgb, #cef2e0 var(--home-head-mix), var(--bg)); border-color: #a3bfb1; }
+.home-box-purple { border-color: #ddcef2; } .home-box-purple .home-box-head { background: color-mix(in srgb, #e8ddf2 var(--home-head-mix), var(--bg)); border-color: #ddcef2; }
+.home-box-gray { border-color: #c8ccd1; } .home-box-gray .home-box-head { background: color-mix(in srgb, #eaecf0 var(--home-head-mix), var(--bg)); border-color: #c8ccd1; }
 .home-box-head { display: flex; align-items: center; gap: 0.5rem; font-size: 20px; font-weight: 400; padding: 0 0.25rem 0.25rem; border-bottom: 1px solid var(--border-light); margin: 0; }
 @media (min-width: 768px) { .home-box-head { margin: -0.75rem -1rem 0.5rem; padding: 0.375rem 1rem; font-size: 1.15em; font-weight: 700; } }
 .home-box-icon { display: flex; width: 1.5rem; height: 1.5rem; flex-shrink: 0; align-items: center; justify-content: center; border-radius: 9999px; background: var(--surface-2); color: var(--dim); }

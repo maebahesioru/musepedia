@@ -8059,7 +8059,7 @@ function ForumView({ nav }: { nav: Nav }) {
             key={c}
             type="button"
             onClick={() => setCategory(c)}
-            className={`border px-2.5 py-1 text-[0.9em] ${category === c ? "border-[var(--accent)] bg-[var(--accent)] font-bold text-white" : "border-[var(--border)] bg-[var(--surface)]"}`}
+            className={`border px-2.5 py-1 text-[0.9em] ${category === c ? "border-[var(--accent)] bg-[var(--accent)] font-bold text-[var(--on-accent)]" : "border-[var(--border)] bg-[var(--surface)]"}`}
           >
             {tr(UI_LANG, c)}
           </button>

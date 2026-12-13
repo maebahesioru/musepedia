@@ -1125,9 +1125,15 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
         s.push_str("<table class=\"infobox infobox-child\"><tbody>");
     } else {
         s.push_str("<table class=\"infobox\"><tbody>");
-        let style = color.map(|c| format!(" style=\"background:{c}\"")).unwrap_or_default();
+        // 種別色はCSS変数で渡す。インライン背景色のままだとダークモードで
+        // 明るい文字色と淡色背景が同化して見出しが読めなくなるため、
+        // theme.css側でダーク時に色を暗く混ぜ直す。
+        let (cls, style) = match color {
+            Some(c) => ("infobox-title infobox-title-tinted", format!(" style=\"--infobox-tint:{c}\"")),
+            None => ("infobox-title", String::new()),
+        };
         s.push_str(&format!(
-            "<tr><th colspan=\"2\" class=\"infobox-title\"{style}>{}</th></tr>",
+            "<tr><th colspan=\"2\" class=\"{cls}\"{style}>{}</th></tr>",
             render_inline(ctx, &heading)));
     }
     // 画像（image/画像/国旗、image2/画像2）
