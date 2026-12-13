@@ -69,6 +69,10 @@ impl IntoResponse for Err {
             if let Some(m) = d.as_object() { for (k, v) in m { o.insert(k.clone(), v.clone()); } }
         }
         let mut resp = (StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(body)).into_response();
+        // エラー応答はキャッシュさせない。デプロイ切替中に新JS/CSSチャンクへ
+        // 旧コンテナが404を返すと、Cloudflareが404を数時間キャッシュして
+        // スマホでUIが崩れたままになる（2026-12-13実測）。
+        resp.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
         if let Some(r) = self.retry {
             if let Ok(v) = r.to_string().parse() { resp.headers_mut().insert(header::RETRY_AFTER, v); }
         }
