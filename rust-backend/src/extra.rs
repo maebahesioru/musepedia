@@ -2429,7 +2429,11 @@ async fn act_list_forum(app: &Shared, args: &Value) -> R<Value> {
         .map(|r| json!({
             "id": r.get::<_, i64>("id"), "category": s(r, "category"), "title": s(r, "title"),
             "author": s(r, "author"), "posts": r.get::<_, i64>("posts"),
+            "replies": (r.get::<_, i64>("posts") - 1).max(0),
             "last_author": os(r, "last_author"),
+            // 90日以上更新のないスレッドはアーカイブ扱い（返信で復帰）
+            "archived": r.get::<_, DateTime<Utc>>("updated_at")
+                < Utc::now() - chrono::Duration::days(90),
             "created_at": iso(r.get("created_at")), "updated_at": iso(r.get("updated_at")),
         })).collect();
     Ok(json!({ "threads": threads }))

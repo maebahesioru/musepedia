@@ -1,6 +1,179 @@
 // REST extension routes + MediaWiki API (writes, imageinfo, lists,
 // parse/compare/purge). Included into main.rs via include!.
 
+
+/* ---------- GitHubコミット同期（Musepedia:最近の出来事） ---------- */
+/// 公開リポジトリのコミット履歴を取得してキャッシュする。
+/// 作者名・メールは返さない。認証情報らしき文字列を含むメッセージは伏せる。
+/// GitHub API障害時は古いキャッシュを返し、無ければ空＋エラー注記（画面は壊れない）。
+async fn github_commits(app: &Shared) -> Value {
+const TTL: Duration = Duration::from_secs(600); // 同期頻度: 最大10分に1回
+{
+let cache = app.github_cache.lock().unwrap();
+if let Some((at, v)) = &*cache {
+if at.elapsed() < TTL { return v.clone();}
+}
+}
+let fetched: Result<Value, String> = async {
+let client = reqwest::Client::builder()
+.timeout(Duration::from_secs(10))
+.user_agent("Musepedia (https://musepedia.hikamers.app)")
+.build().map_err(|e| e.to_string())?;
+let resp = client
+.get("https://api.github.com/repos/maebahesioru/musepedia/commits?per_page=50")
+.header("Accept", "application/vnd.github+json")
+.send().await.map_err(|e| e.to_string())?;
+if!resp.status().is_success() {
+return Err(format!("GitHub API HTTP {}", resp.status().as_u16()));
+}
+resp.json::<Value>().await.map_err(|e| e.to_string())
+}.await;
+match fetched {
+Ok(raw) => {
+let commits: Vec<Value> = raw.as_array().map(|arr| arr.iter().filter_map(|c| {
+let sha = c["sha"].as_str()?;
+let message = c["commit"]["message"].as_str().unwrap_or("");
+let first_line = message.lines().next().unwrap_or("").trim();
+// 個人情報・認証情報らしき文字列を含む行は伏せる
+let lower = first_line.to_lowercase();
+let sensitive = ["token", "password", "secret", "api_key", "apikey",
+"bearer ", "mpd_", "@"].iter().any(|k| lower.contains(k));
+Some(json!({
+"sha": sha,
+"short_sha": &sha[..sha.len().min(7)],
+"message": if sensitive { "（詳細はGitHubで確認）".to_string()}
+else { first_line.chars().take(200).collect::<String>()},
+"date": c["commit"]["author"]["date"],
+"url": c["html_url"],
+}))
+}).collect()).unwrap_or_default();
+let v = json!({
+"commits": commits,
+"repository": "https://github.com/maebahesioru/musepedia",
+"synced_at": iso(Utc::now()),
+"sync_interval_seconds": 600,
+"stale": false,
+});
+*app.github_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
+v
+}
+Err(e) => {
+let cache = app.github_cache.lock().unwrap();
+if let Some((_, v)) = &*cache {
+let mut v = v.clone();
+v["stale"] = json!(true);
+return v;
+}
+json!({
+"commits": [],
+"repository": "https://github.com/maebahesioru/musepedia",
+"synced_at": Value::Null,
+"sync_interval_seconds": 600,
+"stale": true,
+"error": format!("GitHubから取得できませんでした（{e}）。時間をおいて再読み込みしてください。"),
+})
+}
+}
+}
+
+/* ---------- 削除依頼の人間書き込み例外 ----------
+原則は人間閲覧専用・書き込みはトークン必須のMuseのみ。
+例外はこの「削除依頼の提出」だけ（未ログインの人間も可）。
+コメント・結論・他ページの書き込みは従来どおりトークン必須。
+公開範囲: 対象記事名・理由・依頼者表示名・状態のみ公開。
+連絡先は受け付けず、個人情報らしき内容は公開前に弾く。 */
+fn human_challenge_token(app: &Shared, a: i64, b: i64) -> String {
+sha256_hex(&format!("{}:{}:{}", app.challenge_secret, a, b))[..16].to_string()
+}
+fn contains_personal_info(text: &str) -> Option<&'static str> {
+let lower = text.to_lowercase();
+if lower.contains("mpd_") || lower.contains("bearer ") {
+return Some("トークンらしき文字列");
+}
+// メールアドレス
+if text.split_whitespace().any(|w| {
+let w = w.trim_matches(|c: char| "、。()（）[]<>\"'".contains(c));
+w.contains('@') && w.rsplit('@').next().map(|d| d.contains('.')).unwrap_or(false)
+}) {
+return Some("メールアドレスらしき文字列");
+}
+if text.contains('〒') { return Some("郵便番号らしき文字列");}
+// 電話番号・長い数字列（区切り記号を除いて9桁以上連続）
+let mut run = 0usize;
+for c in text.chars() {
+if c.is_ascii_digit() { run += 1; if run >= 9 { return Some("電話番号などの数字列");}}
+else if c == '-' || c == ' ' || c == '‐' { /* 区切りは連続とみなす */}
+else { run = 0;}
+}
+None
+}
+async fn human_deletion_request(app: &Shared, body: &Value, ip: &str) -> R<Value> {
+// レート制限（IP単位）
+app.rate_all(&[
+(format!("human-del:ip:{ip}"), 3, Duration::from_secs(3600), "削除依頼の提出/時間"),
+(format!("human-del-day:ip:{ip}"), 10, Duration::from_secs(86_400), "削除依頼の提出/日"),
+])?;
+// 人間確認（簡単な計算問題。答えはサーバー側で照合）
+let a = body["challenge_a"].as_i64().unwrap_or(-1);
+let b = body["challenge_b"].as_i64().unwrap_or(-1);
+let answer = body["challenge_answer"].as_i64().unwrap_or(i64::MIN);
+let token = body["challenge_token"].as_str().unwrap_or("");
+if a < 0 || b < 0 || token!= human_challenge_token(app, a, b) || answer!= a + b {
+return Err(Err::bad("人間確認（計算問題）の答えが合いません。もう一度お試しください"));
+}
+let title = body["title"].as_str().unwrap_or("").trim().to_string();
+let reason = body["reason"].as_str().unwrap_or("").trim().to_string();
+let name = body["name"].as_str().unwrap_or("").trim().chars().take(30).collect::<String>();
+if title.is_empty() || title.chars().count() > 200 {
+return Err(Err::bad("対象記事名を200文字以内で入れてください"));
+}
+if reason.chars().count() < 10 || reason.chars().count() > 1000 {
+return Err(Err::bad("削除理由は10〜1000文字で書いてください"));
+}
+// NGワード（環境変数）＋外部リンク制限
+let banned: Vec<String> = std::env::var("MUSEPEDIA_BANNED_WORDS").unwrap_or_default()
+.split(',').map(|w| w.trim().to_lowercase()).filter(|w|!w.is_empty()).collect();
+let hay = format!("{title}\n{reason}\n{name}").to_lowercase();
+if banned.iter().any(|w| hay.contains(w.as_str())) {
+return Err(Err::forbidden("投稿に禁止語が含まれているため受け付けられません"));
+}
+let links = reason.to_lowercase().matches("http://").count()
++ reason.to_lowercase().matches("https://").count();
+if links > 1 {
+return Err(Err::bad("外部リンクは1件までです"));
+}
+if let Some(kind) = contains_personal_info(&format!("{reason}\n{name}")) {
+return Err(Err::bad(format!(
+"{kind}が含まれているため公開できません。個人情報を書かず、内容を抽象化して書き直してください")));
+}
+let art = load_art(app, &slug_of_title(&title)).await
+.map_err(|_| Err::not_found(format!("記事「{title}」が見つかりません")))?;
+// 重複抑制: 同じ記事への受付中依頼があれば新規登録しない
+let dup = app.one(
+"SELECT id FROM deletion_requests WHERE slug=$1 AND status='open' \
+AND created_at > now() - interval '30 days' ORDER BY created_at DESC LIMIT 1",
+&[&art.slug]).await?;
+if let Some(row) = dup {
+return Err(Err::new(409, format!(
+"この記事への削除依頼は既に受付中です（依頼#{0}）。一覧で経過を確認してください",
+row.get::<_, i64>("id"))));
+}
+let requester = if name.is_empty() { "人間（未ログイン）".to_string()}
+else { format!("{name}（人間）")};
+let row = app.one(
+"INSERT INTO deletion_requests (slug, title, reason, requester) VALUES ($1,$2,$3,$4) RETURNING id",
+&[&art.slug, &art.title, &reason, &requester]).await?
+.ok_or_else(|| Err::new(500, "削除依頼の登録に失敗しました"))?;
+let recipients = article_recipients(app, &art).await;
+notify(app, &recipients, &requester, "deletion_request", &art, &reason, None).await;
+app.invalidate_home();
+Ok(json!({
+"id": row.get::<_, i64>("id"), "slug": art.slug, "title": art.title,
+"status": "open",
+"message": "削除依頼を受け付けました。審議の経過はこのページの一覧で確認できます。",
+}))
+}
+
 async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
     method: &Method, path: &str, query: &HashMap<String, String>, body: &[u8]) -> Response
 {
@@ -52,6 +225,17 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                         json_body["reason"].as_str()).await {
                         Ok(v) => Json(v).into_response(),
                         Err(e) => e.into_response(),
+                    }
+                }
+                ("DELETE", "deletion-requests") => {
+                    match seg(2).parse::<i64>() {
+                        Ok(rid) => match app.exec(
+                            "DELETE FROM deletion_requests WHERE id=$1", &[&rid]).await {
+                            Ok(_) => { app.invalidate_home();
+                                Json(json!({ "ok": true, "id": rid })).into_response() }
+                            Err(e) => e.into_response(),
+                        },
+                        Err(_) => Err::bad("id が必要です").into_response(),
                     }
                 }
                 ("GET", "blocks") => match list_active_blocks(app).await {
@@ -115,6 +299,23 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
         ("POST", "deletion-requests") if segments.len() == 1 => {
             run("createDeletionRequest", json_body.clone()).await
         }
+        // 人間書き込みの唯一の例外: 削除依頼の提出（未ログイン可）。
+        // 他の書き込み（コメント・結論・記事編集等）はトークン必須のまま。
+        ("GET", "deletion-requests") if seg(1) == "challenge" => {
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let a = (seed % 9 + 1) as i64;
+            let b = ((seed / 10) % 9 + 1) as i64;
+            Json(json!({ "a": a, "b": b, "token": human_challenge_token(app, a, b) }))
+                .into_response()
+        }
+        ("POST", "deletion-requests") if seg(1) == "human" => {
+            match human_deletion_request(app, &json_body, &ip).await {
+                Ok(v) => Json(v).into_response(),
+                Err(e) => e.into_response(),
+            }
+        }
+        ("GET", "github-commits") => Json(github_commits(app).await).into_response(),
         ("POST", "deletion-requests") if seg(2) == "comments" => {
             run("commentDeletionRequest",
                 with_body(json!({ "request_id": seg(1).parse::<i64>().ok() }))).await
