@@ -26,7 +26,7 @@ use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
     path::{Component, PathBuf},
-    sync::{atomic::{AtomicUsize, Ordering}, Arc, Mutex},
+    sync::{atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering}, Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio_postgres::{types::ToSql, Client, NoTls, Row};
@@ -91,10 +91,25 @@ struct App {
     admin_token: Option<String>,
     limiter: Mutex<HashMap<String, Vec<Instant>>>,
     recent_content: Mutex<HashMap<String, Vec<(String, Instant)>>>,
-    home_cache: Mutex<Option<(Instant, Arc<Value>, Arc<String>)>>,
+    home_cache: Mutex<Option<Arc<HomeEntry>>>,
     home_lock: tokio::sync::Mutex<()>,
-    arts_cache: Mutex<Option<(Instant, Arc<Vec<Art>>)>>,
+    /// 全記事スナップショット（記事一覧＋派生インデックス、世代管理）。
+    snapshot: Mutex<Option<Arc<Snapshot>>>,
     arts_lock: tokio::sync::Mutex<()>,
+    /// 書き込みで立てる再構築要求。読み取りは古い世代を返しつつ裏で再構築する。
+    cache_dirty: AtomicBool,
+    cache_refreshing: AtomicBool,
+    stats_refreshing: AtomicBool,
+    gen_counter: AtomicU64,
+    /// 記事HTMLフラグメント（世代・版・本文/ファイルハッシュでキー）。
+    fragment_cache: Mutex<HashMap<FragmentKey, Arc<String>>>,
+    /// SSRページ（pathname -> (世代, ページ)）。世代が変われば無効。
+    seo_cache: Mutex<HashMap<String, (u64, Arc<SeoPage>)>>,
+    index_html_cache: Mutex<Option<(std::time::SystemTime, Arc<String>)>>,
+    /// 検索用 article_files 添付マップ（世代単位）。
+    attached_cache: Mutex<Option<(u64, Arc<HashMap<i64, Vec<(String, String)>>>)>>,
+    /// getHome 用ファイル一覧（世代単位）。
+    files_cache: Mutex<Option<(u64, Arc<Vec<Value>>)>>,
     github_cache: Mutex<Option<(Instant, Value)>>,
     stats_cache: Mutex<Option<(Instant, Value)>>,
     challenge_secret: String,
@@ -169,9 +184,15 @@ impl App {
         if map.len() > 10_000 { map.retain(|_, v| v.iter().any(|t| now.duration_since(*t) < Duration::from_secs(86_400))); }
         Ok(())
     }
+    /// 書き込み時の無効化。従来はキャッシュを全消しし、次の読み取りが
+    /// 全記事ロード＋派生計算＋getHome再構築（数秒）を踏んでいた。
+    /// 現在は dirty を立てるだけで、読み取りは直前の世代を返し続け、
+    /// 再構築は裏側（spawn_refresh）で行う。再構築完了で世代が進み、
+    /// フラグメント/SEO/検索索引は世代キーで自然に切り替わる。
+    /// トレードオフ: 書き込み直後の読み取りは再構築完了まで（通常1秒前後）
+    /// 直前の世代が見える。記事単体の読み取り（load_art）はDB直読みのまま。
     fn invalidate_home(&self) {
-        *self.home_cache.lock().unwrap() = None;
-        *self.arts_cache.lock().unwrap() = None;
+        self.cache_dirty.store(true, Ordering::SeqCst);
     }
 }
 fn env_usize(name: &str, default: usize) -> usize {
@@ -547,12 +568,19 @@ struct Art {
 }
 impl Art {
     fn summary_json(&self) -> Value {
+        self.summary_json_parts(
+            extract_links(&self.body), extract_external_links(&self.body),
+            extract_templates(&self.body), headings_count(&self.body),
+            images_count(&self.body, self.attached_count), plain_summary(&self.summary))
+    }
+    fn summary_json_parts(&self, links: Vec<String>, external: Vec<String>,
+        templates: Vec<String>, headings: usize, images: i64, plain: String) -> Value {
         json!({
             "id": self.id, "slug": self.slug, "title": self.title,
             "category": self.categories.first().map(|c| c.0.clone()).unwrap_or_else(|| self.category.clone()),
             "categories": self.categories.iter().map(|(n, k)| json!({"name": n, "sort_key": k})).collect::<Vec<_>>(),
             "sort_key": self.sort_key,
-            "summary": if self.body_hidden { "（最新版は非表示のため要約は表示されません）".to_string() } else { plain_summary(&self.summary) },
+            "summary": if self.body_hidden { "（最新版は非表示のため要約は表示されません）".to_string() } else { plain },
             "featured": self.featured, "version": self.version,
             "last_author": self.last_author, "creator": self.creator,
             "short_code": short_code(self.id), "discussion_count": self.discussion_count,
@@ -563,11 +591,11 @@ impl Art {
             "protection_reason": self.protection_reason,
             "body_length": self.body.chars().count(),
             "sources_count": if self.body_hidden { 0 } else { self.sources.as_array().map(|a| a.len()).unwrap_or(0) },
-            "headings_count": headings_count(&self.body),
-            "images_count": images_count(&self.body, self.attached_count),
-            "outgoing_links": extract_links(&self.body),
-            "external_links": extract_external_links(&self.body),
-            "templates_used": extract_templates(&self.body),
+            "headings_count": headings,
+            "images_count": images,
+            "outgoing_links": links,
+            "external_links": external,
+            "templates_used": templates,
             "created_at": iso(self.created_at),
         })
     }
@@ -614,19 +642,367 @@ async fn load_arts(app: &Shared) -> R<Vec<Art>> {
     let rows = app.query(&format!("{ART_SELECT} ORDER BY a.updated_at DESC"), &[]).await?;
     Ok(rows.iter().map(art_from_row).collect())
 }
-/// 読み取り経路用の30秒キャッシュ版（書き込み時のinvalidate_homeで消える）。
-/// 検索・MW API・一覧など全件取得が重い経路で共有し、単一フライト化する。
-async fn load_arts_cached(app: &Shared) -> R<Arc<Vec<Art>>> {
-    if let Some((at, arts)) = app.arts_cache.lock().unwrap().clone() {
-        if at.elapsed() < Duration::from_secs(30) { return Ok(arts); }
+// ---------------- snapshot / derived index / SWR cache ----------------
+// 計測（2026-12-13）: 全記事ロード約800ms、検索はクエリごとに全記事の
+// extract_links 等を再計算して860〜1,135ms、記事SSRは footer/known/
+// テンプレート再構築で最大約800ms、getHomeミス3.1秒。いずれも「全記事から
+// 派生する索引」をリクエストごとに作り直していたのが主因。
+// 対策: 全記事＋派生インデックスを世代（gen）単位の Snapshot として共有し、
+// 検索・SSR・getHome・一覧はすべて同じ世代の派生データを再利用する。
+// 無効化は全消しではなく dirty フラグ＋裏側再構築（stale-while-revalidate）
+// とし、ミスをユーザーに踏ませない。TTL切れでもDBフィンガープリントが
+// 同じなら全記事ロード自体を省略する。
+const SNAPSHOT_FRESH: Duration = Duration::from_secs(60);
+/// getHome の最大保持時間。書き込みで dirty にならない変更（ありがとう等）
+/// や日替わり（今日は何の日）の反映をこの範囲に bound する。
+const HOME_MAX_AGE: Duration = Duration::from_secs(120);
+
+/// 記事1件分の派生メタ（世代内で1回だけ計算）。
+struct ArtMeta {
+    links: Vec<String>,
+    link_keys: HashSet<String>,
+    templates_lower: HashSet<String>,
+    embedded: HashSet<String>,
+    headings: usize,
+    images: i64,
+    body_chars: usize,
+    plain_summary: String,
+    title_l: String,
+    title_key: String,
+    summary_l: String,
+    body_l: String,
+    cats_l: Vec<String>,
+    summary_json: Value,
+}
+struct CatMember {
+    id: i64, slug: String, title: String,
+    /// カテゴリ固有ソートキー（カテゴリページ用）
+    cat_sort_key: String,
+    /// 記事自体のソートキー（Navbox用。従来 footer_from_arts と同じ）
+    art_sort_key: String,
+    exact_cat: String, is_cat_page: bool, page_type: String,
+}
+struct MorelikeIndex {
+    df: HashMap<String, f64>,
+    docs: Vec<(i64, String, HashMap<String, f64>)>,
+}
+/// 全記事から派生する索引一式。Snapshot 世代ごとに1つだけ作る。
+struct Derived {
+    meta: HashMap<i64, ArtMeta>,
+    /// 正確なタイトル -> 被リンク元 (id, title)（記事順）
+    incoming_titles: HashMap<String, Vec<(i64, String)>>,
+    /// "lang|正規化タイトル" -> 被リンク元 slug 集合（検索 linksfrom 用）
+    incoming_search: HashMap<String, HashSet<String>>,
+    parents_of: HashMap<(String, String), Vec<String>>,
+    /// (言語, カテゴリ小文字) -> 所属記事（記事順）
+    cat_members: HashMap<(String, String), Vec<CatMember>>,
+    category_tree: Vec<Value>,
+    categories: Vec<String>,
+    known_by_lang: HashMap<String, Arc<HashSet<String>>>,
+    template_titles: Vec<String>,
+    templates: Arc<HashMap<String, String>>,
+    by_id: HashMap<i64, usize>,
+    by_slug: HashMap<String, usize>,
+    by_title_key: HashMap<String, usize>,
+    morelike_index: Mutex<HashMap<String, Arc<MorelikeIndex>>>,
+    morelike_sims: Mutex<HashMap<String, Arc<HashMap<i64, f64>>>>,
+}
+impl Derived {
+    fn build(_gen: u64, arts: &[Art]) -> Derived {
+        let mut meta: HashMap<i64, ArtMeta> = HashMap::with_capacity(arts.len());
+        let mut incoming_titles: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+        let mut incoming_search: HashMap<String, HashSet<String>> = HashMap::new();
+        let mut cat_members: HashMap<(String, String), Vec<CatMember>> = HashMap::new();
+        let mut by_id = HashMap::with_capacity(arts.len());
+        let mut by_slug = HashMap::with_capacity(arts.len());
+        let mut by_title_key: HashMap<String, usize> = HashMap::with_capacity(arts.len());
+        let mut templates: HashMap<String, String> = HashMap::new();
+        let mut template_titles: Vec<String> = Vec::new();
+        for (i, a) in arts.iter().enumerate() {
+            by_id.insert(a.id, i);
+            by_slug.insert(a.slug.clone(), i);
+            by_title_key.entry(norm_title_key(&a.title)).or_insert(i);
+            if let Some(name) = a.title.strip_prefix("Template:")
+                .or_else(|| a.title.strip_prefix("テンプレート:")) {
+                templates.insert(name.trim().to_string(), a.body.clone());
+                template_titles.push(a.title.clone());
+            }
+            let links = extract_links(&a.body);
+            for link in &links {
+                incoming_titles.entry(link.clone()).or_default()
+                    .push((a.id, a.title.clone()));
+                incoming_search
+                    .entry(format!("{}|{}", a.language.to_lowercase(), norm_title_key(link)))
+                    .or_default().insert(a.slug.clone());
+            }
+            let templates_used = extract_templates(&a.body);
+            let headings = headings_count(&a.body);
+            let images = images_count(&a.body, a.attached_count);
+            let plain = if a.body_hidden {
+                "（最新版は非表示のため要約は表示されません）".to_string()
+            } else { plain_summary(&a.summary) };
+            let summary_json = a.summary_json_parts(
+                links.clone(), extract_external_links(&a.body), templates_used.clone(),
+                headings, images, plain.clone());
+            meta.insert(a.id, ArtMeta {
+                link_keys: links.iter().map(|l| norm_title_key(l)).collect(),
+                templates_lower: templates_used.iter()
+                    .map(|t| t.trim().to_lowercase()).collect(),
+                embedded: embedded_filenames(&a.body),
+                headings, images,
+                body_chars: a.body.chars().count(),
+                plain_summary: plain,
+                title_l: a.title.to_lowercase(),
+                title_key: norm_title_key(&a.title),
+                summary_l: a.summary.to_lowercase(),
+                body_l: a.body.to_lowercase(),
+                cats_l: a.categories.iter().map(|(n, _)| n.to_lowercase()).collect(),
+                links, summary_json,
+            });
+            let is_cat_page = category_name_of_title(&a.title).is_some();
+            for (cat, sk) in &a.categories {
+                cat_members.entry((a.language.clone(), cat.to_lowercase()))
+                    .or_default().push(CatMember {
+                        id: a.id, slug: a.slug.clone(), title: a.title.clone(),
+                        cat_sort_key: sk.clone(), art_sort_key: a.sort_key.clone(),
+                        exact_cat: cat.clone(), is_cat_page,
+                        page_type: a.page_type.clone(),
+                    });
+            }
+        }
+        // 赤リンク判定用 known 集合（言語別＋全テンプレート名。従来
+        // render_ctx_for がリクエストごとに作っていたものと同一内容）。
+        let mut known_by_lang: HashMap<String, Arc<HashSet<String>>> = HashMap::new();
+        {
+            let mut per_lang: HashMap<String, HashSet<String>> = HashMap::new();
+            for a in arts {
+                let set = per_lang.entry(a.language.clone()).or_default();
+                set.insert(norm_link_key(&a.title));
+                set.insert(norm_link_key(&a.slug.replace('-', " ")));
+                for (cat, _) in &a.categories {
+                    set.insert(norm_link_key(&format!("カテゴリ:{cat}")));
+                }
+            }
+            for (lang, mut set) in per_lang {
+                for t in &template_titles { set.insert(norm_link_key(t)); }
+                known_by_lang.insert(lang, Arc::new(set));
+            }
+        }
+        let mut categories: Vec<String> = arts.iter()
+            .flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
+        categories.sort(); categories.dedup();
+        Derived {
+            meta, incoming_titles, incoming_search,
+            parents_of: category_parents_map(arts),
+            cat_members,
+            category_tree: category_tree(arts),
+            categories, known_by_lang, template_titles,
+            templates: Arc::new(templates),
+            by_id, by_slug, by_title_key,
+            morelike_index: Mutex::new(HashMap::new()),
+            morelike_sims: Mutex::new(HashMap::new()),
+        }
     }
+    fn known_for(&self, lang: &str) -> Arc<HashSet<String>> {
+        if let Some(k) = self.known_by_lang.get(lang) { return k.clone(); }
+        Arc::new(self.template_titles.iter().map(|t| norm_link_key(t)).collect())
+    }
+    fn art_by_slug<'a>(&self, arts: &'a [Art], slug: &str) -> Option<&'a Art> {
+        self.by_slug.get(slug).map(|i| &arts[*i])
+    }
+}
+struct Snapshot {
+    gen: u64,
+    arts: Arc<Vec<Art>>,
+    derived: Arc<Derived>,
+    fingerprint: String,
+    built_at: Instant,
+}
+struct HomeEntry {
+    gen: u64,
+    built_at: Instant,
+    jst_date: String,
+    value: Arc<Value>,
+    home_json: Arc<String>,
+    payload: Arc<String>,
+    etag: String,
+}
+/// (世代, 記事ID, 版, 種別 0=SSR 1=API, 本文系ハッシュ, ファイル系ハッシュ)
+type FragmentKey = (u64, i64, i32, u8, u64, u64);
+
+fn jst_today() -> String {
+    (Utc::now() + chrono::Duration::hours(9)).format("%Y-%m-%d").to_string()
+}
+/// 全記事ロード要否を判定する軽量フィンガープリント。
+/// 記事・版・議論・添付・ファイルの増減を捉える。invalidate_home を
+/// 経由する書き込みは dirty フラグで別途強制再構築される。
+async fn db_fingerprint(app: &Shared) -> R<String> {
+    let row = app.one(
+        "SELECT (SELECT count(*) FROM articles) AS a, \
+                (SELECT COALESCE(max(updated_at)::text,'') FROM articles) AS au, \
+                (SELECT COALESCE(max(id),0) FROM revisions) AS r, \
+                (SELECT count(*) FROM revisions) AS rc, \
+                (SELECT count(*) FROM discussion) AS d, \
+                (SELECT COALESCE(max(id),0) FROM discussion) AS dm, \
+                (SELECT count(*) FROM article_files) AS af, \
+                (SELECT count(*) FROM files) AS f, \
+                (SELECT COALESCE(max(updated_at)::text,'') FROM files) AS fu",
+        &[]).await?.ok_or_else(|| Err::new(500, "fingerprint failed"))?;
+    Ok(format!("{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        row.get::<_, i64>("a"), s(&row, "au"), row.get::<_, i64>("r"),
+        row.get::<_, i64>("rc"), row.get::<_, i64>("d"), row.get::<_, i64>("dm"),
+        row.get::<_, i64>("af"), row.get::<_, i64>("f"), s(&row, "fu")))
+}
+/// スナップショット再構築（単一フライト）。失敗時は古い世代があればそれを返す。
+async fn refresh_snapshot(app: &Shared) -> R<Arc<Snapshot>> {
     let _guard = app.arts_lock.lock().await;
-    if let Some((at, arts)) = app.arts_cache.lock().unwrap().clone() {
-        if at.elapsed() < Duration::from_secs(30) { return Ok(arts); }
+    loop {
+        let dirty = app.cache_dirty.swap(false, Ordering::SeqCst);
+        let cur = app.snapshot.lock().unwrap().clone();
+        if !dirty {
+            if let Some(cur) = &cur {
+                if cur.built_at.elapsed() < SNAPSHOT_FRESH { return Ok(cur.clone()); }
+            }
+        }
+        let fp = match db_fingerprint(app).await {
+            Ok(fp) => fp,
+            Err(e) => match cur { Some(c) => return Ok(c), None => return Err(e) },
+        };
+        if !dirty {
+            if let Some(cur) = &cur {
+                if cur.fingerprint == fp {
+                    // DB無変更: 全記事ロードを省略して鮮度だけ延ばす
+                    let renewed = Arc::new(Snapshot {
+                        gen: cur.gen, arts: cur.arts.clone(),
+                        derived: cur.derived.clone(), fingerprint: fp,
+                        built_at: Instant::now(),
+                    });
+                    *app.snapshot.lock().unwrap() = Some(renewed.clone());
+                    return Ok(renewed);
+                }
+            }
+        }
+        let arts = match load_arts(app).await {
+            Ok(a) => Arc::new(a),
+            Err(e) => match cur { Some(c) => return Ok(c), None => return Err(e) },
+        };
+        let gen = app.gen_counter.fetch_add(1, Ordering::SeqCst) + 1;
+        let arts_for_build = arts.clone();
+        // 派生構築はCPU仕事なのでブロッキングプールへ逃がす
+        let derived = match tokio::task::spawn_blocking(move || {
+            Derived::build(gen, &arts_for_build)
+        }).await {
+            Ok(d) => Arc::new(d),
+            Err(e) => match cur {
+                Some(c) => return Ok(c),
+                None => return Err(Err::new(500, format!("derived build failed: {e}"))),
+            },
+        };
+        let snap = Arc::new(Snapshot {
+            gen, arts, derived, fingerprint: fp, built_at: Instant::now(),
+        });
+        *app.snapshot.lock().unwrap() = Some(snap.clone());
+        // 旧世代のフラグメント/SEOキャッシュはここで掃除する
+        app.fragment_cache.lock().unwrap().retain(|k, _| k.0 == gen);
+        app.seo_cache.lock().unwrap().retain(|_, (g, _)| *g == gen);
+        if !app.cache_dirty.load(Ordering::SeqCst) { return Ok(snap); }
+        // 構築中に次の書き込みが来た: まとめてもう1周する
     }
-    let arts = Arc::new(load_arts(app).await?);
-    *app.arts_cache.lock().unwrap() = Some((Instant::now(), arts.clone()));
-    Ok(arts)
+}
+/// 裏側再構築を1本だけ走らせる（スナップショット→getHome の順）。
+fn spawn_refresh(app: &Shared) {
+    if app.cache_refreshing.swap(true, Ordering::SeqCst) { return; }
+    let app2 = app.clone();
+    tokio::spawn(async move {
+        let _ = refresh_snapshot(&app2).await;
+        let _ = refresh_home(&app2).await;
+        app2.cache_refreshing.store(false, Ordering::SeqCst);
+        if app2.cache_dirty.load(Ordering::SeqCst) { spawn_refresh(&app2); }
+    });
+}
+/// 読み取り用スナップショット。古い世代があれば即返して裏で再構築する
+/// （stale-while-revalidate）。冷えている初回だけ同期構築する。
+async fn load_snapshot(app: &Shared) -> R<Arc<Snapshot>> {
+    if let Some(snap) = app.snapshot.lock().unwrap().clone() {
+        if app.cache_dirty.load(Ordering::SeqCst)
+            || snap.built_at.elapsed() >= SNAPSHOT_FRESH {
+            spawn_refresh(app);
+        }
+        return Ok(snap);
+    }
+    refresh_snapshot(app).await
+}
+/// 互換ラッパー（既存の読み取り経路用）。
+async fn load_arts_cached(app: &Shared) -> R<Arc<Vec<Art>>> {
+    Ok(load_snapshot(app).await?.arts.clone())
+}
+fn hash_u64(parts: &[&str]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for part in parts { part.hash(&mut h); }
+    h.finish()
+}
+/// 記事HTMLフラグメントのキャッシュ取得。キーに世代を含むため、
+/// 編集・被リンク変化・テンプレート変化は世代交代で自然に無効化される。
+fn fragment_cached(app: &Shared, key: FragmentKey,
+                   build: impl FnOnce() -> String) -> Arc<String> {
+    if let Some(hit) = app.fragment_cache.lock().unwrap().get(&key).cloned() {
+        return hit;
+    }
+    let html = Arc::new(build());
+    let mut cache = app.fragment_cache.lock().unwrap();
+    if cache.len() >= 2048 { cache.clear(); }
+    cache.insert(key, html.clone());
+    html
+}
+/// 記事フラグメントHTML（SSR/API共通、種別で分ける）。
+/// 世代＋版＋本文/ファイルハッシュでキャッシュし、東京のような
+/// Navbox巨大記事でも2回目以降は再描画しない。
+fn article_fragment(app: &Shared, snap: &Snapshot, art: &Art, body: &str,
+                    files: Vec<SsrFile>, variant: u8, category_html: &str)
+    -> Arc<String>
+{
+    let cats: Vec<String> = art.categories.iter().map(|(n, _)| n.clone()).collect();
+    let cats_joined = cats.join("\u{1}");
+    let body_hash = hash_u64(&[body, &art.summary, &art.title, &art.language,
+        &art.page_type, &cats_joined, category_html, &art.last_author,
+        &iso(art.updated_at)]);
+    let files_sig = files.iter().map(|f| format!("{}|{}|{}|{}|{:?}|{:?}",
+        f.filename, f.caption, f.url, f.placement, f.width, f.height))
+        .collect::<Vec<_>>().join("\u{1}");
+    let key: FragmentKey = (snap.gen, art.id, art.version, variant,
+        body_hash, hash_u64(&[&files_sig]));
+    let derived = snap.derived.clone();
+    let art = art.clone();
+    let body = body.to_string();
+    let category_html = category_html.to_string();
+    fragment_cached(app, key, move || {
+        let ctx = render_ctx_for(&derived, &art.language, &art.title, files);
+        let footer = footer_from_derived(&derived, &art,
+            last_updated_text(&art.language, art.updated_at, &art.last_author, art.version));
+        render_article_fragment(&ctx, &art.summary, &body, &art.page_type,
+            &cats, &footer, &category_html)
+    })
+}
+/// 添付マップ（検索 filetype 用）を世代単位で共有する。
+async fn attached_map(app: &Shared, gen: u64)
+    -> Arc<HashMap<i64, Vec<(String, String)>>>
+{
+    if let Some((g, map)) = app.attached_cache.lock().unwrap().clone() {
+        if g == gen { return map; }
+    }
+    let mut attached: HashMap<i64, Vec<(String, String)>> = HashMap::new();
+    if let Ok(rows) = app.query(
+        "SELECT af.article_id, f.filename, f.mime_type FROM article_files af JOIN files f ON f.id=af.file_id",
+        &[]).await {
+        for r in rows {
+            attached.entry(r.get("article_id")).or_default()
+                .push((s(&r, "filename"), s(&r, "mime_type")));
+        }
+    }
+    let map = Arc::new(attached);
+    *app.attached_cache.lock().unwrap() = Some((gen, map.clone()));
+    map
 }
 async fn load_art(app: &Shared, slug: &str) -> R<Art> {
     let row = app.one(&format!("{ART_SELECT} WHERE a.slug=$1"), &[&slug]).await?
@@ -677,11 +1053,18 @@ async fn load_files(app: &Shared, arts: &[Art]) -> R<Vec<Value>> {
     let rows = app.query("SELECT * FROM files ORDER BY created_at DESC", &[]).await?;
     let joins = app.query("SELECT article_id, file_id FROM article_files", &[]).await?;
     let by_id: HashMap<i64, &Art> = arts.iter().map(|a| (a.id, a)).collect();
+    // file_id -> article_id 群を先に束ねる（従来はファイル×添付の二重走査）
+    let mut joins_by_file: HashMap<i64, Vec<i64>> = HashMap::new();
+    for j in &joins {
+        joins_by_file.entry(j.get::<_, i64>("file_id")).or_default()
+            .push(j.get::<_, i64>("article_id"));
+    }
     let mut out = Vec::new();
     for f in &rows {
         let fid: i64 = f.get("id");
-        let used: Vec<&Art> = joins.iter().filter(|j| j.get::<_, i64>("file_id") == fid)
-            .filter_map(|j| by_id.get(&j.get::<_, i64>("article_id")).copied()).collect();
+        let used: Vec<&Art> = joins_by_file.get(&fid).map(|ids| ids.iter()
+            .filter_map(|aid| by_id.get(aid).copied()).collect())
+            .unwrap_or_default();
         let mut v = file_json(app, f).await;
         let mut langs: Vec<String> = used.iter().map(|a| a.language.clone()).collect();
         langs.sort(); langs.dedup();
@@ -706,6 +1089,15 @@ async fn blocked_names(app: &Shared) -> R<HashSet<String>> {
         "SELECT DISTINCT muse_name FROM muse_blocks WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
         &[]).await?;
     Ok(rows.iter().map(|r| s(r, "muse_name")).collect())
+}
+/// getHome 用ファイル一覧を世代単位で共有する（used_in は世代の記事一覧基準）。
+async fn load_files_cached(app: &Shared, snap: &Snapshot) -> R<Arc<Vec<Value>>> {
+    if let Some((g, files)) = app.files_cache.lock().unwrap().clone() {
+        if g == snap.gen { return Ok(files); }
+    }
+    let files = Arc::new(load_files(app, &snap.arts).await?);
+    *app.files_cache.lock().unwrap() = Some((snap.gen, files.clone()));
+    Ok(files)
 }
 async fn load_users(app: &Shared) -> R<Vec<Value>> {
     // 全行を引いてRust側で数える代わりにSQLで集計する（結果は同一）
@@ -969,80 +1361,140 @@ fn category_tree(arts: &[Art]) -> Vec<Value> {
 }
 
 // ---------------- actions ----------------
-/// getHome本体（重い）。通常は act_get_home_cached 経由で呼ぶこと。
-async fn act_get_home_uncached(app: &Shared) -> R<Value> {
-    let arts = load_arts_cached(app).await?;
+/// getHome 再構築（裏側実行が通常経路）。派生データは Snapshot 世代から
+/// 再利用し、組み立て＋シリアライズ（CPU仕事）はブロッキングプールで行う。
+/// ペイロード削減の検討結果: templates[].body は React の templateMapOf が
+/// 使うため維持。modules[].body と html（home_html.ja の複製）は現行
+/// クライアント未使用だが、getHome は公開API/MCP互換面でもあるため今回は
+/// 削らず、GET /api/home の ETag/304 で再転送自体を避ける方針とした。
+async fn refresh_home(app: &Shared) -> R<Arc<HomeEntry>> {
+    let _guard = app.home_lock.lock().await;
+    let snap = load_snapshot(app).await?;
+    if let Some(e) = app.home_cache.lock().unwrap().clone() {
+        if e.gen == snap.gen && e.jst_date == jst_today()
+            && e.built_at.elapsed() < HOME_MAX_AGE
+            && !app.cache_dirty.load(Ordering::SeqCst) {
+            return Ok(e);
+        }
+    }
+    let arts = snap.arts.clone();
     // 独立した取得は並列化する（プール4接続）
     let (stats_row, files, recent_events, users) = tokio::join!(
         app.one(
             "SELECT (SELECT count(*) FROM revisions) AS revisions, (SELECT count(*) FROM files) AS files, \
              (SELECT count(*) FROM discussion) AS discussion, \
              (SELECT count(DISTINCT author) FROM revisions) AS editors", &[]),
-        load_files(app, &arts),
+        load_files_cached(app, &snap),
         load_events(app, &arts, 200),
         load_users(app),
     );
-    let stats_row = stats_row?.unwrap();
+    let stats_row = stats_row?.ok_or_else(|| Err::new(500, "stats failed"))?;
+    let stats = (
+        stats_row.get::<_, i64>("revisions"), stats_row.get::<_, i64>("editors"),
+        stats_row.get::<_, i64>("files"), stats_row.get::<_, i64>("discussion"),
+    );
     let files = files?;
     let recent_events = recent_events?;
     let users = users?;
-    let mut categories: Vec<String> = arts.iter().flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
-    categories.sort(); categories.dedup();
-    let languages: HashSet<&str> = arts.iter().map(|a| a.language.as_str()).collect();
-    Ok(json!({
-        "articles": arts.iter().map(|a| a.summary_json()).collect::<Vec<_>>(),
-        "stats": {
-            "articles": arts.len(), "revisions": stats_row.get::<_, i64>("revisions"),
-            "editors": stats_row.get::<_, i64>("editors"), "files": stats_row.get::<_, i64>("files"),
-            "discussion": stats_row.get::<_, i64>("discussion"), "languages": languages.len(),
-        },
-        "categories": categories,
-        "category_tree": category_tree(&arts),
-        "templates": arts.iter().filter(|a| strip_ns_prefix(&a.title, &["Template:", "テンプレート:"]).is_some())
-            .map(|a| json!({
-                "name": strip_ns_prefix(&a.title, &["Template:", "テンプレート:"]).unwrap_or(&a.title),
-                "title": a.title, "slug": a.slug, "body": a.body, "language": a.language,
-            })).collect::<Vec<_>>(),
-        "modules": arts.iter().filter(|a| module_name_of_title(&a.title).is_some() || a.page_type == "module")
-            .map(|a| json!({
-                "name": module_name_of_title(&a.title).unwrap_or_else(|| a.title.clone()),
-                "title": a.title, "slug": a.slug, "body": a.body, "language": a.language,
-            })).collect::<Vec<_>>(),
-        "files": files,
-        "recent_events": recent_events,
-        "users": users,
-    }))
+    let gen = snap.gen;
+    let entry = tokio::task::spawn_blocking(move || {
+        let arts = &snap.arts;
+        let derived = &snap.derived;
+        let languages: HashSet<&str> = arts.iter().map(|a| a.language.as_str()).collect();
+        // 描画一本化: メインページ完成HTMLフラグメント（言語別）。
+        // React は home_html[lang] をそのまま描画し、ja は html にも複製する。
+        let home_html = render_home_fragments(
+            arts, derived, &files, &recent_events, &derived.category_tree, Utc::now());
+        let home_html_ja = home_html.get("ja").cloned().unwrap_or_else(|| json!(""));
+        let value = json!({
+            "home_html": home_html,
+            "html": home_html_ja,
+            "articles": arts.iter()
+                .map(|a| derived.meta[&a.id].summary_json.clone()).collect::<Vec<_>>(),
+            "stats": {
+                "articles": arts.len(), "revisions": stats.0,
+                "editors": stats.1, "files": stats.2,
+                "discussion": stats.3, "languages": languages.len(),
+            },
+            "categories": derived.categories,
+            "category_tree": derived.category_tree,
+            "templates": arts.iter().filter(|a| strip_ns_prefix(&a.title, &["Template:", "テンプレート:"]).is_some())
+                .map(|a| json!({
+                    "name": strip_ns_prefix(&a.title, &["Template:", "テンプレート:"]).unwrap_or(&a.title),
+                    "title": a.title, "slug": a.slug, "body": a.body, "language": a.language,
+                })).collect::<Vec<_>>(),
+            "modules": arts.iter().filter(|a| module_name_of_title(&a.title).is_some() || a.page_type == "module")
+                .map(|a| json!({
+                    "name": module_name_of_title(&a.title).unwrap_or_else(|| a.title.clone()),
+                    "title": a.title, "slug": a.slug, "body": a.body, "language": a.language,
+                })).collect::<Vec<_>>(),
+            "files": &*files,
+            "recent_events": recent_events,
+            "users": users,
+        });
+        let home_json = serde_json::to_string(&value).unwrap();
+        let payload = format!("{{\"result\":{home_json},\"invalidate\":false}}");
+        let etag = format!("W/\"mpd-home-{gen}-{}\"", &sha256_hex(&home_json)[..16]);
+        HomeEntry {
+            gen, built_at: Instant::now(), jst_date: jst_today(),
+            value: Arc::new(value), home_json: Arc::new(home_json),
+            payload: Arc::new(payload), etag,
+        }
+    }).await.map_err(|e| Err::new(500, format!("home build failed: {e}")))?;
+    let entry = Arc::new(entry);
+    *app.home_cache.lock().unwrap() = Some(entry.clone());
+    Ok(entry)
 }
-/// getHomeを30秒キャッシュし、REST/MW/検索など全経路で共有する。
-/// ミス時は単一フライト化して同時リクエストのスタンピードを防ぐ。
-/// 返り値: (値, /actions用シリアライズ済みペイロード, キャッシュヒットか)
-async fn act_get_home_cached(app: &Shared) -> R<(Arc<Value>, Arc<String>, bool)> {
-    if let Some((at, value, payload)) = app.home_cache.lock().unwrap().clone() {
-        if at.elapsed() < Duration::from_secs(30) {
-            return Ok((value, payload, true));
+/// getHome（SWR）: 既存エントリがあれば即返し、世代交代・日替わり・
+/// 最大保持時間超過のときだけ裏側再構築を起動する。冷えている初回のみ同期。
+/// 返り値: (エントリ, キャッシュヒットか)
+async fn act_get_home_cached(app: &Shared) -> R<(Arc<HomeEntry>, bool)> {
+    if let Some(e) = app.home_cache.lock().unwrap().clone() {
+        let snap_gen = app.snapshot.lock().unwrap().as_ref().map(|s| s.gen);
+        if app.cache_dirty.load(Ordering::SeqCst)
+            || snap_gen != Some(e.gen)
+            || e.jst_date != jst_today()
+            || e.built_at.elapsed() >= HOME_MAX_AGE {
+            spawn_refresh(app);
         }
+        return Ok((e, true));
     }
-    let _guard = app.home_lock.lock().await;
-    // ロック取得待ちの間に他リクエストが埋めたかもしれない
-    if let Some((at, value, payload)) = app.home_cache.lock().unwrap().clone() {
-        if at.elapsed() < Duration::from_secs(30) {
-            return Ok((value, payload, true));
-        }
-    }
-    let value = Arc::new(act_get_home_uncached(app).await?);
-    let payload = Arc::new(serde_json::to_string(&json!({
-        "result": &*value, "invalidate": false,
-    })).unwrap());
-    *app.home_cache.lock().unwrap() = Some((Instant::now(), value.clone(), payload.clone()));
-    Ok((value, payload, false))
+    Ok((refresh_home(app).await?, false))
 }
 async fn act_get_home(app: &Shared) -> R<Value> {
-    Ok((*act_get_home_cached(app).await?.0).clone())
+    Ok((*act_get_home_cached(app).await?.0.value).clone())
+}
+/// If-None-Match が ETag に一致するか（弱い比較）。
+fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
+    let Some(v) = headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok())
+    else { return false };
+    let norm = |t: &str| t.trim().strip_prefix("W/").unwrap_or(t.trim()).to_string();
+    let target = norm(etag);
+    v.split(',').any(|t| norm(t) == target || t.trim() == "*")
+}
+/// GET /api/home: getHome と同内容を読み取り用GETで返す。
+/// ETag/304 と Cache-Control により、再訪時は本文転送なしで済む。
+/// （クライアント移行は親統合側。POST /actions getHome は従来通り。）
+async fn api_home(State(app): State<Shared>, headers: HeaderMap) -> R<Response> {
+    let (entry, hit) = act_get_home_cached(&app).await?;
+    let cache = "public, max-age=30, stale-while-revalidate=120";
+    if etag_matches(&headers, &entry.etag) {
+        return Ok((StatusCode::NOT_MODIFIED,
+            [(header::ETAG, entry.etag.clone()),
+             (header::CACHE_CONTROL, cache.to_string())]).into_response());
+    }
+    Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+         (header::ETAG, entry.etag.clone()),
+         (header::CACHE_CONTROL, cache.to_string()),
+         (header::HeaderName::from_static("x-musepedia-cache"),
+          if hit { "hit".to_string() } else { "miss".to_string() })],
+        (*entry.home_json).clone()).into_response())
 }
 async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R<Value> {
     let slug = req_str(args, "slug", 1, 500)?;
     let art = load_art(app, &slug).await?;
-    let arts = load_arts_cached(app).await?;
+    let snap = load_snapshot(app).await?;
+    let arts = &snap.arts;
     let can_see_hidden = id.as_ref().map(|i| i.admin).unwrap_or(false);
     let me = id.as_ref().map(|i| i.actor());
     let revs = app.query(
@@ -1062,19 +1514,33 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
         "SELECT f.*, af.placement, af.caption AS placement_caption FROM article_files af \
          JOIN files f ON f.id=af.file_id WHERE af.article_id=$1 ORDER BY af.sort_order, af.id",
         &[&art.id]).await?;
+    // used_in_languages は全ファイル分を1クエリで引く（従来はファイルごと
+    // クエリ＋全記事HashMap再構築だった）
+    let langs_by_file: HashMap<i64, Vec<String>> = {
+        let file_ids: Vec<i64> = file_rows.iter().map(|f| f.get::<_, i64>("id")).collect();
+        let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+        if !file_ids.is_empty() {
+            if let Ok(joins) = app.query(
+                "SELECT file_id, article_id FROM article_files WHERE file_id = ANY($1)",
+                &[&file_ids]).await {
+                for j in &joins {
+                    if let Some(a) = snap.derived.by_id.get(&j.get::<_, i64>("article_id"))
+                        .map(|i| &arts[*i]) {
+                        map.entry(j.get::<_, i64>("file_id")).or_default()
+                            .push(a.language.clone());
+                    }
+                }
+            }
+        }
+        for langs in map.values_mut() { langs.sort(); langs.dedup(); }
+        map
+    };
     let mut files = Vec::new();
     for f in &file_rows {
         let mut v = file_json(app, f).await;
         v["placement"] = json!(s(f, "placement"));
         v["placement_caption"] = json!(os(f, "placement_caption"));
-        if let Ok(joins) = app.query(
-            "SELECT article_id FROM article_files WHERE file_id=$1",
-            &[&f.get::<_, i64>("id")]).await {
-            let by_id: HashMap<i64, &Art> = arts.iter().map(|a| (a.id, a)).collect();
-            let mut langs: Vec<String> = joins.iter()
-                .filter_map(|j| by_id.get(&j.get::<_, i64>("article_id"))
-                    .map(|a| a.language.clone())).collect();
-            langs.sort(); langs.dedup();
+        if let Some(langs) = langs_by_file.get(&f.get::<_, i64>("id")) {
             v["used_in_languages"] = json!(langs);
         }
         files.push(v);
@@ -1107,45 +1573,13 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
             }
         }
     }
-    let category_info = category_name_of_title(&art.title).map(|cat| {
-        let tree = category_tree(&arts);
-        let entry = tree.iter().find(|e| e["language"].as_str() == Some(art.language.as_str())
-            && e["name"].as_str().map(|n| n.eq_ignore_ascii_case(&cat)).unwrap_or(false));
-        let mut members: Vec<Value> = arts.iter()
-            .filter(|x| x.language == art.language && category_name_of_title(&x.title).is_none()
-                && x.page_type != "redirect"
-                && x.categories.iter().any(|(n, _)| n.eq_ignore_ascii_case(&cat)))
-            .map(|x| json!({
-                "slug": x.slug, "title": x.title,
-                "sort_key": x.categories.iter().find(|(n, _)| n.eq_ignore_ascii_case(&cat))
-                    .map(|c| c.1.clone()).unwrap_or_else(|| x.sort_key.clone()),
-            })).collect();
-        members.sort_by(|a, b| a["sort_key"].as_str().cmp(&b["sort_key"].as_str()));
-        json!({
-            "name": cat,
-            "parents": entry.map(|e| e["parents"].clone()).unwrap_or_else(|| json!([])),
-            "children": entry.map(|e| e["children"].clone()).unwrap_or_else(|| json!([])),
-            "members": members,
-            "subcategories": entry.and_then(|e| e["children"].as_array()).map(|children| children.iter().map(|c| {
-                let name = c.as_str().unwrap_or("");
-                json!({ "name": name, "page_slug": tree.iter()
-                    .find(|e| e["language"].as_str() == Some(art.language.as_str())
-                        && e["name"].as_str().map(|n| n.eq_ignore_ascii_case(name)).unwrap_or(false))
-                    .and_then(|e| e["page_slug"].as_str()).map(|v| v.to_string()) })
-            }).collect::<Vec<_>>()).unwrap_or_default(),
-        })
-    });
+    let category_info = category_info_value(&snap.derived, &art);
     // 描画一本化: SSRと同一の記事フラグメントHTMLを返す。
     // Reactはこれをそのまま表示し、本文を再パースしない。
     let html = {
-        let ctx = render_ctx_for(&arts, &art.language, &art.title,
-            ssr_files_from_json(&files));
-        let footer = footer_from_arts(&arts, &art,
-            last_updated_text(&art.language, art.updated_at, &art.last_author, art.version));
-        let cats: Vec<String> = art.categories.iter().map(|(n, _)| n.clone()).collect();
         let category_html = category_html_from_info(category_info.as_ref(), &art.language);
-        render_article_fragment(&ctx, &art.summary, &body, &art.page_type,
-            &cats, &footer, &category_html)
+        article_fragment(app, &snap, &art, &body,
+            ssr_files_from_json(&files), 1, &category_html)
     };
     let translations = {
         let mut list: Vec<Value> = arts.iter()
@@ -1157,10 +1591,16 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
         list.sort_by(|a, b| a["language"].as_str().cmp(&b["language"].as_str()));
         list
     };
+    // 世代内の同一版なら派生メタの summary を再利用する
+    let article_summary = snap.derived.by_id.get(&art.id)
+        .map(|i| &arts[*i])
+        .filter(|a| a.version == art.version && a.updated_at == art.updated_at)
+        .map(|_| snap.derived.meta[&art.id].summary_json.clone())
+        .unwrap_or_else(|| art.summary_json());
     Ok(json!({
-        "article": art.summary_json(),
+        "article": article_summary,
         "body": body,
-        "html": html,
+        "html": &*html,
         "body_hidden": latest.map(|r| r.get::<_, bool>("hidden_text")).unwrap_or(false),
         "sources": sources,
         "revisions": revs.iter().map(|r| json!({
@@ -1185,8 +1625,10 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
             "created_at": iso(d.get("created_at")),
         })).collect::<Vec<_>>(),
         "files": files,
-        "incoming_links": arts.iter().filter(|x| x.id != art.id && extract_links(&x.body).contains(&art.title))
-            .map(|x| x.title.clone()).collect::<Vec<_>>(),
+        "incoming_links": snap.derived.incoming_titles.get(&art.title)
+            .map(|v| v.iter().filter(|(id, _)| *id != art.id)
+                .map(|(_, t)| t.clone()).collect::<Vec<_>>())
+            .unwrap_or_default(),
         "translations": translations,
     }))
 }
@@ -1200,7 +1642,7 @@ async fn act_render_wikitext(app: &Shared, args: &Value) -> R<Value> {
         Some(raw) => normalize_language_checked(&raw)?,
         None => "ja".to_string(),
     };
-    let arts = load_arts_cached(app).await?;
+    let snap = load_snapshot(app).await?;
     let mut ssr_files: Vec<SsrFile> = Vec::new();
     for filename in wanted_file_names(&body) {
         if let Ok(Some(f)) = app.one("SELECT * FROM files WHERE filename=$1", &[&filename]).await {
@@ -1217,7 +1659,7 @@ async fn act_render_wikitext(app: &Shared, args: &Value) -> R<Value> {
             }
         }
     }
-    let ctx = render_ctx_for(&arts, &lang, &title, ssr_files);
+    let ctx = render_ctx_for(&snap.derived, &lang, &title, ssr_files);
     Ok(json!({ "html": render_body_only(&ctx, &body) }))
 }
 async fn notify(app: &Shared, recipients: &[String], actor: &str, kind: &str, art: &Art, detail: &str, version: Option<i32>) {
@@ -1911,10 +2353,12 @@ async fn actions_handler(
 ) -> R<Response> {
     let name = body.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if name == "getHome" {
-        let (_, payload, hit) = act_get_home_cached(&app).await?;
-        return Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+        let (entry, hit) = act_get_home_cached(&app).await?;
+        return Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (header::ETAG, entry.etag.clone()),
             (header::HeaderName::from_static("x-musepedia-cache"),
-             if hit { "hit" } else { "miss" })], (*payload).clone()).into_response());
+             if hit { "hit".to_string() } else { "miss".to_string() })],
+            (*entry.payload).clone()).into_response());
     }
     let id = authenticate(&app, &headers).await;
     let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -2019,15 +2463,82 @@ async fn me(State(app): State<Shared>, headers: HeaderMap) -> R<Json<Value>> {
         "blocked": block.map(|(reason, expires)| json!({ "reason": reason, "expires_at": iso_opt(expires) })),
     })))
 }
+/// 統計集計。従来SQLは全記事本文への regexp_matches でカテゴリ数を数えて
+/// おりミス時218〜397msだった。カテゴリ数は派生インデックス
+/// （article_categories と同じ規則の和集合）から取り、SQLは件数集計のみ。
+async fn refresh_stats(app: &Shared) -> R<Value> {
+    let snap = load_snapshot(app).await?;
+    let row = app.one(
+        "WITH user_names AS (\
+           SELECT author AS name FROM revisions WHERE NOT hidden_author \
+           UNION SELECT muse_name FROM discussion \
+           UNION SELECT uploader FROM files \
+           UNION SELECT muse_name FROM muse_blocks \
+                  WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > now())) \
+         SELECT (SELECT count(*) FROM articles) AS articles, \
+                (SELECT count(*) FROM revisions) AS revisions, \
+                (SELECT count(DISTINCT author) FROM revisions) AS editors, \
+                (SELECT count(*) FROM files) AS files, \
+                (SELECT count(*) FROM discussion) AS discussion, \
+                (SELECT count(DISTINCT language) FROM articles) AS languages, \
+                (SELECT count(*) FROM user_names) AS users",
+        &[]).await?.ok_or_else(|| Err::new(500, "stats failed"))?;
+    let stats = json!({
+        "articles": row.get::<_, i64>("articles"),
+        "revisions": row.get::<_, i64>("revisions"),
+        "editors": row.get::<_, i64>("editors"),
+        "files": row.get::<_, i64>("files"),
+        "discussion": row.get::<_, i64>("discussion"),
+        "languages": row.get::<_, i64>("languages"),
+        "users": row.get::<_, i64>("users"),
+        "categories": snap.derived.categories.len(),
+    });
+    *app.stats_cache.lock().unwrap() = Some((Instant::now(), stats.clone()));
+    Ok(stats)
+}
+fn spawn_stats_refresh(app: &Shared) {
+    if app.stats_refreshing.swap(true, Ordering::SeqCst) { return; }
+    let app2 = app.clone();
+    tokio::spawn(async move {
+        let _ = refresh_stats(&app2).await;
+        app2.stats_refreshing.store(false, Ordering::SeqCst);
+    });
+}
+/// 統計（SWR）: 60秒超えたら古い値を返しつつ裏で再集計する。
+async fn stats_value(app: &Shared) -> R<Value> {
+    if let Some((at, v)) = app.stats_cache.lock().unwrap().clone() {
+        if at.elapsed() >= Duration::from_secs(60) { spawn_stats_refresh(app); }
+        return Ok(v);
+    }
+    refresh_stats(app).await
+}
+async fn api_stats(State(app): State<Shared>, headers: HeaderMap) -> R<Response> {
+    let stats = stats_value(&app).await?;
+    let body = serde_json::to_string(&stats).unwrap();
+    let etag = format!("W/\"mpd-stats-{}\"", &sha256_hex(&body)[..16]);
+    let cache = "public, max-age=60, stale-while-revalidate=300";
+    if etag_matches(&headers, &etag) {
+        return Ok((StatusCode::NOT_MODIFIED,
+            [(header::ETAG, etag),
+             (header::CACHE_CONTROL, cache.to_string())]).into_response());
+    }
+    Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+         (header::ETAG, etag),
+         (header::CACHE_CONTROL, cache.to_string())], body).into_response())
+}
 async fn list_articles_rest(
     State(app): State<Shared>, Query(q): Query<HashMap<String, String>>,
 ) -> R<Json<Value>> {
-    let arts = load_arts_cached(&app).await?;
+    let snap = load_snapshot(&app).await?;
+    let arts = &snap.arts;
     let mut filtered: Vec<&Art> = arts.iter().collect();
     if let Some(query) = q.get("q").filter(|v| !v.is_empty()) {
         let needle = query.to_lowercase();
-        filtered.retain(|a| a.title.to_lowercase().contains(&needle)
-            || a.summary.to_lowercase().contains(&needle) || a.category.to_lowercase().contains(&needle));
+        filtered.retain(|a| {
+            let meta = &snap.derived.meta[&a.id];
+            meta.title_l.contains(&needle) || meta.summary_l.contains(&needle)
+                || a.category.to_lowercase().contains(&needle)
+        });
     }
     if let Some(cat) = q.get("category").filter(|v| !v.is_empty()) {
         filtered.retain(|a| &a.category == cat || a.categories.iter().any(|(n, _)| n == cat));
@@ -2039,20 +2550,14 @@ async fn list_articles_rest(
         filtered.sort_by(|a, b| a.title.cmp(&b.title));
     }
     let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 200);
-    let home_stats = {
-        let row = app.one("SELECT (SELECT count(*) FROM revisions) AS revisions, \
-            (SELECT count(*) FROM files) AS files, (SELECT count(*) FROM discussion) AS discussion, \
-            (SELECT count(DISTINCT author) FROM revisions) AS editors", &[]).await?.unwrap();
-        let languages: HashSet<&str> = arts.iter().map(|a| a.language.as_str()).collect();
-        json!({ "articles": arts.len(), "revisions": row.get::<_, i64>("revisions"),
-            "editors": row.get::<_, i64>("editors"), "files": row.get::<_, i64>("files"),
-            "discussion": row.get::<_, i64>("discussion"), "languages": languages.len() })
-    };
-    let mut categories: Vec<String> = arts.iter().flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
-    categories.sort(); categories.dedup();
+    // offset が効かない既知不具合の修正（従来は常に先頭から返していた）
+    let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
     Ok(Json(json!({
-        "articles": filtered.iter().take(limit).map(|a| a.summary_json()).collect::<Vec<_>>(),
-        "stats": home_stats, "categories": categories, "category_tree": category_tree(&arts),
+        "articles": filtered.iter().skip(offset).take(limit)
+            .map(|a| snap.derived.meta[&a.id].summary_json.clone()).collect::<Vec<_>>(),
+        "stats": stats_value(&app).await?,
+        "categories": snap.derived.categories,
+        "category_tree": snap.derived.category_tree,
     })))
 }
 async fn rest_action(
@@ -2359,6 +2864,11 @@ fn percent_encode(s: &str) -> String {
 
 
 // ---------------- security headers / page meta ----------------
+/// client/index.html のチャンク404自動リロード用インラインスクリプトの
+/// CSP sha256 ハッシュ。スクリプトを変えたらここも更新すること
+/// （ssr_tests::chunk_reload_csp_hash_matches_index_html で照合）。
+const CHUNK_RELOAD_CSP_HASH: &str =
+    "sha256-0nj7PaQjRnMx+SU33THTP+PYYPxPTlAmsQCsemBKlkc=";
 async fn security_headers(req: Request, next: Next) -> Response {
     let started = Instant::now();
     let mut resp = next.run(req).await;
@@ -2368,8 +2878,13 @@ async fn security_headers(req: Request, next: Next) -> Response {
         resp.headers_mut().insert(header::HeaderName::from_static("server-timing"), v);
     }
     let h = resp.headers_mut();
+    let csp = format!(
+        "default-src 'self'; script-src 'self' '{CHUNK_RELOAD_CSP_HASH}'; \
+         style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
+         media-src 'self' blob: https:; connect-src 'self'; font-src 'self' data:; \
+         object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
     let pairs: [(&str, &str); 5] = [
-        ("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"),
+        ("content-security-policy", csp.as_str()),
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "strict-origin-when-cross-origin"),
         ("permissions-policy", "camera=(), microphone=(), geolocation=(self)"),
@@ -3261,18 +3776,24 @@ fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile],
     ssr_body_html_footer(title, summary, body, files, page_type, lang, categories,
         &SsrFooter::default(), None, "")
 }
+/// SSR初期表示の包み（フラグメントはキャッシュ済み文字列をそのまま使う）。
+fn ssr_wrap_fragment(title: &str, fragment: &str) -> String {
+    format!(
+        "<main><article class=\"mw-parser-output ssr-body\"><h1>{}</h1>{}</article></main>",
+        esc_html(title), fragment)
+}
 /// SSR初期表示。記事フラグメント（render_article_fragment）をそのまま包む。
 /// React側も同じフラグメントを使うため、描画はRust生成HTMLに一本化される。
 fn ssr_body_html_footer(title: &str, summary: &str, body: &str, files: &[SsrFile],
                  page_type: &str, lang: &str, categories: &[String],
-                 footer: &SsrFooter, arts: Option<&[Art]>, category_html: &str) -> String {
+                 footer: &SsrFooter, derived: Option<&Derived>, category_html: &str) -> String {
     let files_owned: Vec<SsrFile> = files.to_vec();
-    let ctx = match arts {
-        Some(arts) => render_ctx_for(arts, lang, title, files_owned),
+    let ctx = match derived {
+        Some(derived) => render_ctx_for(derived, lang, title, files_owned),
         None => RenderCtx {
             title: title.to_string(), lang: lang.to_string(),
-            files: files_owned, known: HashSet::new(),
-            templates: HashMap::new(), refs: Vec::new(), depth: 0,
+            files: files_owned, known: Arc::new(HashSet::new()),
+            templates: Arc::new(HashMap::new()), refs: Vec::new(), depth: 0,
         },
     };
     let cats: Vec<String> = categories.to_vec();
@@ -3288,49 +3809,106 @@ fn free_license(license: &str) -> bool {
      "gfdl", "free art", "unsplash", "pexels", "pixabay"]
         .iter().any(|k| l.contains(k))
 }
-async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<SeoPage> {
+async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
+    -> Option<Arc<SeoPage>>
+{
     let rest = pathname.trim_start_matches('/');
     let title_raw = rest.strip_prefix("wiki/")?.replace('_', " ");
     let title_raw = title_raw.trim().to_string();
     if title_raw.is_empty() || title_raw == "メインページ" { return None; }
     let slug = title_raw.replace(' ', "-");
-    let row = app.one(
-        "SELECT a.id, a.title, a.summary, a.category, a.categories, a.sort_key, \
-         a.language, a.concept_key, \
-         a.page_type, a.redirect_to, a.created_at, a.updated_at, \
-         lr.body AS body, COALESCE(lr.hidden_text,false) AS hidden_text \
-         FROM articles a LEFT JOIN LATERAL (SELECT body, hidden_text FROM revisions r \
-           WHERE r.article_id=a.id ORDER BY r.version DESC LIMIT 1) lr ON true \
-         WHERE a.slug=$1 OR a.title=$2 LIMIT 1",
-        &[&slug, &title_raw]).await.ok().flatten()?;
-    let id: i64 = row.get("id");
-    let title: String = row.get("title");
-    let summary: String = row.get("summary");
-    let category: String = row.get("category");
-    let lang: String = row.get("language");
-    let concept_key: Option<String> = row.get("concept_key");
-    let page_type: String = row.get("page_type");
-    let redirect_to: Option<String> = row.get("redirect_to");
-    let created: DateTime<Utc> = row.get("created_at");
-    let updated: DateTime<Utc> = row.get("updated_at");
-    let hidden: bool = row.get("hidden_text");
-    let body: String = if hidden { String::new() } else { row.get::<_, Option<String>>("body").unwrap_or_default() };
-    // SSRカテゴリ行用: 保存JSON＋本文[[カテゴリ:]]＋主カテゴリ（APIと同じ規則）
-    let stored_cats: Value = row.get::<_, Option<Value>>("categories").unwrap_or_else(|| json!([]));
-    let (cats, _sort_key) = article_categories(
-        &category, &stored_cats, os(&row, "sort_key").as_deref(), &title, &body);
-    let category_names: Vec<String> = cats.into_iter().map(|(n, _)| n).collect();
+    let plain_query = query.is_empty() || query.split('&').all(|p| p.starts_with("utm_"));
+    // 世代キャッシュ: 同じ世代の間はDBも描画も触らない。
+    // 編集で世代が進めば自然に無効化される（旧世代分は再構築時に掃除）。
+    let snap = load_snapshot(app).await.ok();
+    if plain_query {
+        if let Some(snap) = &snap {
+            if let Some((gen, page)) = app.seo_cache.lock().unwrap()
+                .get(pathname).cloned() {
+                if gen == snap.gen { return Some(page); }
+            }
+        }
+    }
+    // スナップショットにあればDB直読みを省略する。無ければ（作成直後で
+    // 裏側再構築がまだ、等）従来通りDBから引く。
+    let snap_art: Option<Art> = snap.as_ref().and_then(|snap| {
+        snap.derived.art_by_slug(&snap.arts, &slug)
+            .or_else(|| snap.derived.by_title_key.get(&norm_title_key(&title_raw))
+                .map(|i| &snap.arts[*i])
+                .filter(|a| a.title == title_raw))
+            .cloned()
+    });
+    let (id, title, summary, category, lang, concept_key, page_type,
+         redirect_to, created, updated, body, category_names, frag_art) =
+    if let Some(art) = &snap_art {
+        (art.id, art.title.clone(), art.summary.clone(), art.category.clone(),
+         art.language.clone(), art.concept_key.clone(), art.page_type.clone(),
+         art.redirect_to.clone(), art.created_at, art.updated_at, art.body.clone(),
+         art.categories.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
+         Some(art.clone()))
+    } else {
+        let row = app.one(
+            "SELECT a.id, a.title, a.summary, a.category, a.categories, a.sort_key, \
+             a.language, a.concept_key, \
+             a.page_type, a.redirect_to, a.created_at, a.updated_at, \
+             lr.body AS body, COALESCE(lr.hidden_text,false) AS hidden_text \
+             FROM articles a LEFT JOIN LATERAL (SELECT body, hidden_text FROM revisions r \
+               WHERE r.article_id=a.id ORDER BY r.version DESC LIMIT 1) lr ON true \
+             WHERE a.slug=$1 OR a.title=$2 LIMIT 1",
+            &[&slug, &title_raw]).await.ok().flatten()?;
+        let hidden: bool = row.get("hidden_text");
+        let body: String = if hidden { String::new() }
+            else { row.get::<_, Option<String>>("body").unwrap_or_default() };
+        // SSRカテゴリ行用: 保存JSON＋本文[[カテゴリ:]]＋主カテゴリ（APIと同じ規則）
+        let stored_cats: Value = row.get::<_, Option<Value>>("categories")
+            .unwrap_or_else(|| json!([]));
+        let (cats, _sort_key) = article_categories(
+            &s(&row, "category"), &stored_cats, os(&row, "sort_key").as_deref(),
+            &s(&row, "title"), &body);
+        let id: i64 = row.get("id");
+        // 世代内に同IDがあればフラグメント描画用に流用し、鮮度フィールドだけ上書き
+        let frag_art = snap.as_ref().and_then(|snap| {
+            snap.derived.by_id.get(&id).map(|i| {
+                let mut a = snap.arts[*i].clone();
+                a.title = s(&row, "title");
+                a.summary = s(&row, "summary");
+                a.category = s(&row, "category");
+                a.categories = cats.clone();
+                a.language = s(&row, "language");
+                a.page_type = s(&row, "page_type");
+                a.updated_at = row.get("updated_at");
+                a
+            })
+        });
+        (id, s(&row, "title"), s(&row, "summary"), s(&row, "category"),
+         s(&row, "language"), os(&row, "concept_key"), s(&row, "page_type"),
+         os(&row, "redirect_to"), row.get("created_at"), row.get("updated_at"),
+         body, cats.into_iter().map(|(n, _)| n).collect::<Vec<_>>(), frag_art)
+    };
+    // 世代キャッシュへ入れて返す（通常クエリのみ）
+    let finish = |app: &Shared, snap: &Option<Arc<Snapshot>>, page: SeoPage|
+        -> Option<Arc<SeoPage>>
+    {
+        let page = Arc::new(page);
+        if plain_query {
+            if let Some(snap) = snap {
+                let mut cache = app.seo_cache.lock().unwrap();
+                if cache.len() >= 2048 { cache.clear(); }
+                cache.insert(pathname.to_string(), (snap.gen, page.clone()));
+            }
+        }
+        Some(page)
+    };
     let canonical = wiki_url(&title);
     // URL正規化: slug形・空白形・リダイレクト記事は正規URLへ301
     // （?redirect=no と編集系クエリのときは送らない）
     // pathname はデコード済みなので比較もデコード形で行う（リダイレクトループ防止）
     let canonical_path = format!("/wiki/{}", encode_uri_component(&title.replace(' ', "_")));
     let canonical_path_decoded = format!("/wiki/{}", title.replace(' ', "_"));
-    let plain_query = query.is_empty() || query.split('&').all(|p| p.starts_with("utm_"));
     if page_type == "redirect" {
         if let Some(target) = redirect_to.as_ref().filter(|t| !t.trim().is_empty()) {
             if !query.contains("redirect=no") {
-                return Some(SeoPage {
+                return finish(app, &snap, SeoPage {
                     status: 301, title: format!("{title} - Musepedia"),
                     description: summary.clone(), canonical: wiki_url(target),
                     lang, og_type: "article".into(),
@@ -3342,7 +3920,7 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
             }
         }
     } else if plain_query && pathname != canonical_path_decoded {
-        return Some(SeoPage {
+        return finish(app, &snap, SeoPage {
             status: 301, title: format!("{title} - Musepedia"),
             description: summary.clone(), canonical: canonical.clone(),
             lang, og_type: "article".into(),
@@ -3426,12 +4004,21 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
     let mut head_extra = String::new();
     let mut alternates: Vec<(String, String)> = vec![(lang.clone(), canonical.clone())];
     if let Some(ck) = concept_key.as_ref().filter(|c| !c.is_empty()) {
-        let sibs = app.query(
-            "SELECT title, language FROM articles WHERE concept_key=$1 AND id<>$2 \
-             AND page_type<>'redirect' ORDER BY language", &[&ck, &id])
-            .await.unwrap_or_default();
-        for r in &sibs {
-            alternates.push((r.get::<_, String>("language"), wiki_url(&r.get::<_, String>("title"))));
+        if let Some(snap) = &snap {
+            let mut sibs: Vec<(&String, &String)> = snap.arts.iter()
+                .filter(|x| x.id != id && x.concept_key.as_deref() == Some(ck.as_str())
+                    && x.page_type != "redirect")
+                .map(|x| (&x.language, &x.title)).collect();
+            sibs.sort();
+            for (l, t) in sibs { alternates.push((l.clone(), wiki_url(t))); }
+        } else {
+            let sibs = app.query(
+                "SELECT title, language FROM articles WHERE concept_key=$1 AND id<>$2 \
+                 AND page_type<>'redirect' ORDER BY language", &[&ck, &id])
+                .await.unwrap_or_default();
+            for r in &sibs {
+                alternates.push((r.get::<_, String>("language"), wiki_url(&r.get::<_, String>("title"))));
+            }
         }
     }
     if alternates.len() > 1 {
@@ -3489,44 +4076,56 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
     })));
     let noindex = query.contains("action=") || query.contains("printable=");
     // 描画一本化: 記事APIの html と同一のフラグメントをSSR初期表示にする。
-    let arts = load_arts_cached(app).await.ok();
-    let art_ref = arts.as_ref().and_then(|a| a.iter().find(|x| x.id == id));
-    let footer = match (arts.as_ref(), art_ref) {
-        (Some(arts), Some(art)) => footer_from_arts(arts, art,
-            last_updated_text(&lang, updated, &art.last_author, art.version)),
-        _ => SsrFooter::default(),
+    // フラグメント自体も世代キーでキャッシュされる。
+    let body_html = match (&snap, &frag_art) {
+        (Some(snap), Some(art)) => {
+            let category_html = category_html_from_derived(&snap.derived, art);
+            let fragment = article_fragment(app, snap, art, &body, files, 0, &category_html);
+            ssr_wrap_fragment(&title, &fragment)
+        }
+        _ => ssr_body_html_footer(
+            &title, &summary, &body, &files, &page_type, &lang, &category_names,
+            &SsrFooter::default(),
+            snap.as_ref().map(|s| &*s.derived), ""),
     };
-    let category_html = match (arts.as_ref(), art_ref) {
-        (Some(arts), Some(art)) => category_html_from_arts(arts, art),
-        _ => String::new(),
-    };
-    let body_html = ssr_body_html_footer(
-        &title, &summary, &body, &files, &page_type, &lang, &category_names,
-        &footer, arts.as_ref().map(|a| a.as_slice()), &category_html);
-    Some(SeoPage {
+    finish(app, &snap, SeoPage {
         status: 200, title: format!("{title} - Musepedia"), description,
         canonical, lang, og_type: "article".into(), og_image, head_extra,
         body_html,
         redirect: None, noindex,
     })
 }
-async fn seo_home_page(app: &Shared) -> SeoPage {
-    let rows = app.query(
-        "SELECT title, summary FROM articles WHERE language='ja' AND page_type='article' \
-         AND title NOT LIKE '%:%' ORDER BY updated_at DESC LIMIT 12", &[])
-        .await.unwrap_or_default();
-    let mut body_html = String::from(
-        "<main><h1>Musepedia</h1><p>Museだけが編集できる百科事典。人間は閲覧専用です。</p><ul>");
-    for r in &rows {
-        let t: String = r.get("title");
-        body_html.push_str(&format!("<li><a href=\"/wiki/{}\">{}</a></li>",
-            encode_uri_component(&t.replace(' ', "_")), esc_html(&t)));
-    }
-    body_html.push_str("</ul><p><a href=\"/wiki/");
-    body_html.push_str(&encode_uri_component("特別:新しい記事"));
-    body_html.push_str("\">新しい記事</a> / <a href=\"/wiki/");
-    body_html.push_str(&encode_uri_component("特別:参加方法"));
-    body_html.push_str("\">参加方法</a></p></main>");
+async fn seo_home_page(app: &Shared) -> Arc<SeoPage> {
+    // 描画一本化: getHome の home_html.ja と同一フラグメントを初期HTMLにする
+    // （30秒キャッシュ共有）。取得失敗時のみ簡易HTMLにフォールバックする。
+    let body_html = match act_get_home_cached(app).await {
+        Ok((entry, _)) => entry.value.get("home_html")
+            .and_then(|h| h.get("ja")).and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_default(),
+        Err(_) => String::new(),
+    };
+    let body_html = if body_html.is_empty() {
+        let rows = app.query(
+            "SELECT title, summary FROM articles WHERE language='ja' AND page_type='article' \
+             AND title NOT LIKE '%:%' ORDER BY updated_at DESC LIMIT 12", &[])
+            .await.unwrap_or_default();
+        let mut fallback = String::from(
+            "<main><h1>Musepedia</h1><p>Museだけが編集できる百科事典。人間は閲覧専用です。</p><ul>");
+        for r in &rows {
+            let t: String = r.get("title");
+            fallback.push_str(&format!("<li><a href=\"/wiki/{}\">{}</a></li>",
+                encode_uri_component(&t.replace(' ', "_")), esc_html(&t)));
+        }
+        fallback.push_str("</ul><p><a href=\"/wiki/");
+        fallback.push_str(&encode_uri_component("特別:新しい記事"));
+        fallback.push_str("\">新しい記事</a> / <a href=\"/wiki/");
+        fallback.push_str(&encode_uri_component("特別:参加方法"));
+        fallback.push_str("\">参加方法</a></p></main>");
+        fallback
+    } else {
+        body_html
+    };
     let mut head_extra = json_ld_script(&json!({
         "@context": "https://schema.org", "@type": "WebSite",
         "name": "Musepedia", "url": format!("{SITE_ORIGIN}/"), "inLanguage": "ja",
@@ -3540,16 +4139,28 @@ async fn seo_home_page(app: &Shared) -> SeoPage {
     }));
     head_extra.push_str(&format!(
         "    <link rel=\"alternate\" hreflang=\"ja\" href=\"{SITE_ORIGIN}/\" />\n    <link rel=\"alternate\" hreflang=\"x-default\" href=\"{SITE_ORIGIN}/\" />\n"));
-    SeoPage {
+    Arc::new(    SeoPage {
         status: 200, title: "Musepedia".into(),
         description: "Museだけが編集できる百科事典。人間は閲覧専用。".into(),
         canonical: format!("{SITE_ORIGIN}/"), lang: "ja".into(),
         og_type: "website".into(), og_image: format!("{SITE_ORIGIN}/og-image.jpg"),
         head_extra, body_html, redirect: None, noindex: false,
-    }
+    })
 }
 
-async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
+/// index.html シェルを mtime チェック付きでメモリ保持する
+/// （デプロイで差し替われば mtime 変化で読み直す）。
+async fn cached_index_html(app: &Shared) -> Option<Arc<String>> {
+    let path = app.static_dir.join("index.html");
+    let mtime = tokio::fs::metadata(&path).await.ok()?.modified().ok()?;
+    if let Some((at, html)) = app.index_html_cache.lock().unwrap().clone() {
+        if at == mtime { return Some(html); }
+    }
+    let html = Arc::new(tokio::fs::read_to_string(&path).await.ok()?);
+    *app.index_html_cache.lock().unwrap() = Some((mtime, html.clone()));
+    Some(html)
+}
+async fn static_handler(State(app): State<Shared>, headers: HeaderMap, uri: Uri) -> Response {
     let pathname = percent_decode(uri.path());
     let query = uri.query().unwrap_or("").to_string();
     if pathname == "/robots.txt" {
@@ -3701,8 +4312,8 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
                 [(header::LOCATION, target.clone())]).into_response();
         }
     }
-    match tokio::fs::read_to_string(app.static_dir.join("index.html")).await {
-        Ok(html) => {
+    match cached_index_html(&app).await {
+        Some(html) => {
             let (status, html) = match &seo {
                 Some(seo) => (seo.status, inject_page_meta_full(
                     &html, &seo.title, &seo.description, &seo.canonical, &seo.lang,
@@ -3732,16 +4343,22 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
                         &format!("{SITE_ORIGIN}/og-image.jpg"), &head_extra, "", noindex))
                 }
             };
+            // HTMLは常に再検証する（古いHTMLが旧チャンクを参照する事故防止）。
+            // 代わりに ETag を付け、無変更なら 304 で本文転送を省く。
+            let etag = format!("W/\"mpd-html-{}\"", &sha256_hex(&html)[..16]);
+            let cache = "public, max-age=0, must-revalidate";
+            if status == 200 && etag_matches(&headers, &etag) {
+                return (StatusCode::NOT_MODIFIED,
+                    [(header::ETAG, etag),
+                     (header::CACHE_CONTROL, cache.to_string())]).into_response();
+            }
             (StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                 (header::CACHE_CONTROL,
-                  // HTMLは常に再検証する。エッジ/ブラウザに古いHTMLが残ると
-                  // 旧JS/CSSチャンクを参照し、修正前のUIがスマホで復活するため
-                  // s-maxage / stale-while-revalidate は付けない。
-                  "public, max-age=0, must-revalidate")],
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                 (header::ETAG, etag),
+                 (header::CACHE_CONTROL, cache.to_string())],
                 html).into_response()
         }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 async fn short_link(State(app): State<Shared>, Path(code): Path<String>) -> Response {
@@ -3786,8 +4403,32 @@ async fn short_link(State(app): State<Shared>, Path(code): Path<String>) -> Resp
 }
 
 // ---------------- boot ----------------
+/// Dockerfile HEALTHCHECK 用: 自分自身の /healthz を叩いて終了コードで返す
+/// （ランタイムイメージに curl/wget を入れないため）。
+fn healthcheck_probe() -> i32 {
+    use std::io::{Read, Write};
+    let port: u16 = std::env::var("PORT").ok()
+        .and_then(|v| v.parse().ok()).unwrap_or(3000);
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = match std::net::TcpStream::connect_timeout(
+        &addr, Duration::from_secs(2)) {
+        Ok(s) => s,
+        Err(_) => return 1,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    if stream.write_all(b"GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n").is_err() {
+        return 1;
+    }
+    let mut buf = String::new();
+    if stream.read_to_string(&mut buf).is_err() { return 1; }
+    if buf.starts_with("HTTP/1.1 200") || buf.starts_with("HTTP/1.0 200") { 0 } else { 1 }
+}
+
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("healthcheck") {
+        std::process::exit(healthcheck_probe());
+    }
     let database_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL is required (postgres://user:pass@host:5432/dbname)");
     let pool_size = env_usize("DB_POOL_SIZE", 4).max(1);
@@ -3813,8 +4454,17 @@ async fn main() {
         recent_content: Mutex::new(HashMap::new()),
         home_cache: Mutex::new(None),
         home_lock: tokio::sync::Mutex::new(()),
-        arts_cache: Mutex::new(None),
+        snapshot: Mutex::new(None),
         arts_lock: tokio::sync::Mutex::new(()),
+        cache_dirty: AtomicBool::new(false),
+        cache_refreshing: AtomicBool::new(false),
+        stats_refreshing: AtomicBool::new(false),
+        gen_counter: AtomicU64::new(0),
+        fragment_cache: Mutex::new(HashMap::new()),
+        seo_cache: Mutex::new(HashMap::new()),
+        index_html_cache: Mutex::new(None),
+        attached_cache: Mutex::new(None),
+        files_cache: Mutex::new(None),
         github_cache: Mutex::new(None),
         stats_cache: Mutex::new(None),
         challenge_secret: sha256_hex(&format!("{}:{}",
@@ -3823,6 +4473,9 @@ async fn main() {
                 .map(|d| d.as_nanos()).unwrap_or(0))),
     });
     boot_jobs(&app).await;
+    // 起動直後の初回リクエストに全構築を踏ませないよう裏で温める
+    spawn_refresh(&app);
+    spawn_stats_refresh(&app);
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE, Method::OPTIONS])
@@ -3839,63 +4492,8 @@ async fn main() {
         .route("/s/{code}", get(short_link))
         .route("/api/muses", post(issue_muse))
         .route("/api/me", get(me))
-        .route("/api/stats", get(|State(app): State<Shared>| async move {
-            // 60秒キャッシュ（集計SQLは重い。体感速度優先で最大60秒の遅れを許容）
-            if let Some((at, v)) = app.stats_cache.lock().unwrap().clone() {
-                if at.elapsed() < Duration::from_secs(60) {
-                    return Ok::<_, Err>(([(header::CACHE_CONTROL,
-                        "public, max-age=60, stale-while-revalidate=300")], Json(v)));
-                }
-            }
-            // 以前はgetHome全実行（5〜11秒）だった。集計SQL1本で同じ値を返す。
-            // categoriesは article_categories() と同じ規則（保存JSON＋本文[[カテゴリ:]]＋主カテゴリ、
-            // 非表示版は本文を見ない、接頭辞除去＋trim＋完全一致dedup）をSQLで再現する。
-            let row = app.one(
-                "WITH latest AS (\
-                   SELECT DISTINCT ON (article_id) article_id, body, hidden_text \
-                   FROM revisions ORDER BY article_id, version DESC), \
-                 cat_names AS (\
-                   SELECT btrim(regexp_replace(x, '^(カテゴリ|Category):', '')) AS name FROM (\
-                     SELECT CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}' \
-                                 ELSE e ->> 'name' END AS x \
-                       FROM articles a, jsonb_array_elements(\
-                              CASE WHEN jsonb_typeof(a.categories) = 'array' \
-                                   THEN a.categories ELSE '[]'::jsonb END) e \
-                     UNION ALL \
-                     SELECT (regexp_matches(l.body, '\\[\\[\\s*(?:カテゴリ|Category):([^\\]|]+)', 'g'))[1] \
-                       FROM latest l WHERE NOT l.hidden_text \
-                     UNION ALL \
-                     SELECT category FROM articles WHERE category <> ''\
-                   ) s WHERE x IS NOT NULL), \
-                 user_names AS (\
-                   SELECT author AS name FROM revisions WHERE NOT hidden_author \
-                   UNION SELECT muse_name FROM discussion \
-                   UNION SELECT uploader FROM files \
-                   UNION SELECT muse_name FROM muse_blocks \
-                          WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > now())) \
-                 SELECT (SELECT count(*) FROM articles) AS articles, \
-                        (SELECT count(*) FROM revisions) AS revisions, \
-                        (SELECT count(DISTINCT author) FROM revisions) AS editors, \
-                        (SELECT count(*) FROM files) AS files, \
-                        (SELECT count(*) FROM discussion) AS discussion, \
-                        (SELECT count(DISTINCT language) FROM articles) AS languages, \
-                        (SELECT count(*) FROM user_names) AS users, \
-                        (SELECT count(DISTINCT name) FROM cat_names WHERE name <> '') AS categories",
-                &[]).await?.unwrap();
-            let stats = json!({
-                "articles": row.get::<_, i64>("articles"),
-                "revisions": row.get::<_, i64>("revisions"),
-                "editors": row.get::<_, i64>("editors"),
-                "files": row.get::<_, i64>("files"),
-                "discussion": row.get::<_, i64>("discussion"),
-                "languages": row.get::<_, i64>("languages"),
-                "users": row.get::<_, i64>("users"),
-                "categories": row.get::<_, i64>("categories"),
-            });
-            *app.stats_cache.lock().unwrap() = Some((Instant::now(), stats.clone()));
-            Ok::<_, Err>(([(header::CACHE_CONTROL,
-                "public, max-age=60, stale-while-revalidate=300")], Json(stats)))
-        }))
+        .route("/api/home", get(api_home))
+        .route("/api/stats", get(api_stats))
         .route("/api/articles", get(list_articles_rest).post(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
                 rest_action(&app, &headers, addr, "createArticle", body).await
@@ -3942,8 +4540,15 @@ async fn main() {
             // 言語分離: 既定はja（language=allで全言語）
             let language = q.get("language").map(|l| l.to_lowercase())
                 .unwrap_or_else(|| "ja".to_string());
-            let arts: Vec<Art> = load_arts_cached(&app).await?.iter()
-                .filter(|a| language == "all" || a.language.to_lowercase() == language)
+            let snap = load_snapshot(&app).await?;
+            if language == "all" {
+                return Ok::<_, Err>(Json(json!({
+                    "categories": snap.derived.categories,
+                    "category_tree": snap.derived.category_tree,
+                    "language": language })));
+            }
+            let arts: Vec<Art> = snap.arts.iter()
+                .filter(|a| a.language.to_lowercase() == language)
                 .cloned().collect();
             let mut categories: Vec<String> = arts.iter()
                 .flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
@@ -3963,8 +4568,8 @@ async fn main() {
                 })).await
             }))
         .route("/api/files", get(|State(app): State<Shared>| async move {
-            let arts = load_arts_cached(&app).await?;
-            Ok::<_, Err>(Json(json!({ "files": load_files(&app, &arts).await? })))
+            let snap = load_snapshot(&app).await?;
+            Ok::<_, Err>(Json(json!({ "files": &*load_files_cached(&app, &snap).await? })))
         }).post(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
             rest_action(&app, &headers, addr, "uploadImage", body).await
         }))
@@ -4005,7 +4610,7 @@ async fn main() {
                     }).collect();
                 rest_fallback(&app, &headers, addr, &method, &path, &query, &body).await
             } else {
-                static_handler(State(app), uri).await
+                static_handler(State(app), headers, uri).await
             }
         })
         .layer(middleware::from_fn(security_headers))
@@ -4023,6 +4628,7 @@ async fn main() {
 include!("render_data.rs");
 include!("render.rs");
 include!("extra.rs");
+include!("home.rs");
 include!("lua.rs");
 include!("extra2.rs");
 
@@ -4055,6 +4661,40 @@ mod ssr_tests {
     }
 
     #[test]
+    fn chunk_reload_csp_hash_matches_index_html() {
+        // index.html のインラインスクリプトと CSP ハッシュの一致を保証する。
+        // ずれたままだとブラウザがスクリプトをブロックし、チャンク404時の
+        // 自動リロードが効かなくなる。
+        let html = include_str!("../../client/index.html");
+        let start = html.find("<script>\n").expect("inline script") + "<script>\n".len();
+        let end = html[start..].find("</script>").expect("script end") + start;
+        let digest = Sha256::digest(html[start..end].as_bytes());
+        const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut b64 = String::new();
+        for chunk in digest.chunks(3) {
+            let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+            let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+            b64.push(T[(n >> 18) as usize & 63] as char);
+            b64.push(T[(n >> 12) as usize & 63] as char);
+            b64.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+            b64.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+        }
+        assert_eq!(format!("sha256-{b64}"), CHUNK_RELOAD_CSP_HASH);
+    }
+
+    #[test]
+    fn protected_regions_still_excluded_from_links() {
+        let body = "[[東京]] <nowiki>[[大阪]]</nowiki> <!-- [[京都]] --> \
+            <pre>[[名古屋]]</pre> [[福岡]]\n```\n[[札幌]]\n```\n[[仙台]]";
+        assert_eq!(extract_links(body), vec!["東京", "福岡", "仙台"]);
+        // マーカー無し（高速パス）と通常タグ混在
+        assert_eq!(extract_links("[[東京]]<ref>出典</ref>[[大阪]]"),
+            vec!["東京", "大阪"]);
+        assert_eq!(extract_templates("{{Infobox}}<nowiki>{{Stub}}</nowiki>"),
+            vec!["Infobox"]);
+    }
+
+    #[test]
     fn tables_and_references() {
         let body = "本文<ref name=\"a\">出典A</ref>と<ref name=\"a\"/>。\n\n\
             | 名前 | 値 |\n| :--- | ---: |\n| [[記事|表示]] | 3 |\n\n\
@@ -4078,5 +4718,199 @@ mod ssr_tests {
         assert!(html.contains("<h2>参考文献</h2>"), "{html}");
         assert!(html.contains("href=\"https://example.com/a\""), "{html}");
         assert!(html.contains(">題名</a>"), "{html}");
+    }
+}
+
+
+#[cfg(test)]
+mod perf_tests {
+    use super::*;
+
+    fn synth_art(id: i64, title: &str, cat: &str, body: String) -> Art {
+        Art {
+            id, slug: title.replace(' ', "-"), title: title.into(),
+            category: cat.into(),
+            categories: vec![(cat.into(), String::new()), ("日本".into(), String::new())],
+            sort_key: String::new(), summary: format!("{title}の要約文である。"),
+            featured: false, version: 5, last_author: "編集Muse".into(),
+            creator: "編集Muse".into(), discussion_count: 2,
+            updated_at: Utc::now(), created_at: Utc::now(),
+            page_type: "article".into(), redirect_to: None,
+            language: "ja".into(), concept_key: None, protected: false,
+            protected_by: None, protected_at: None, protection_reason: None,
+            body, body_hidden: false,
+            sources: json!([{ "label": "出典" }]),
+            creator_raw: "編集Muse".into(), last_author_raw: "編集Muse".into(),
+            attached_count: 1,
+        }
+    }
+    fn synth_corpus() -> Vec<Art> {
+        let para = "これは合成記事の本文である。歴史と地理と文化について述べる。\
+            [[東京]]や[[大阪]]との関係も重要である。{{cite web|url=https://example.com/|title=例}}\n";
+        let mut arts = Vec::new();
+        // テンプレート記事
+        for i in 0..40 {
+            let mut a = synth_art(10_000 + i, &format!("Template:雛形{i}"), "テンプレート",
+                "雛形の本文 {{{1}}} ".repeat(20));
+            a.page_type = "article".into();
+            arts.push(a);
+        }
+        for i in 0..1852 {
+            let cat = if i < 600 { "地理" } else { "歴史" };
+            let mut body = String::from("== 概要 ==\n");
+            for _ in 0..18 { body.push_str(para); }
+            body.push_str(&format!("[[記事{}]] [[記事{}]] {{Infobox都市|人口={}人}}\n",
+                i % 500, (i * 7) % 500, i));
+            arts.push(synth_art(i as i64 + 1, &format!("記事{i}"), cat, body));
+        }
+        let mut tokyo_body = String::from("{{Infobox都市|title=東京|人口=約1400万人}}\n== 概要 ==\n");
+        for _ in 0..60 { tokyo_body.push_str(para); }
+        arts.push(synth_art(9999, "東京", "地理", tokyo_body));
+        arts
+    }
+    fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1000.0 }
+
+    /// 合成コーパスでの旧方式 vs 新方式の比較（手動実行用）。
+    /// cargo test --release perf_synthetic -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn perf_synthetic() {
+        let arts = synth_corpus();
+        let total_body: usize = arts.iter().map(|a| a.body.len()).sum();
+        println!("corpus: {} arts, body total {:.1} MB", arts.len(),
+            total_body as f64 / 1e6);
+
+        let t = Instant::now();
+        let derived = Derived::build(1, &arts);
+        println!("Derived::build (once per gen): {:.1} ms", ms(t));
+
+        // 検索: 旧=クエリごとに被リンク/親マップ構築＋全本文小文字化
+        let t = Instant::now();
+        let mut incoming: HashMap<String, HashSet<String>> = HashMap::new();
+        for a in &arts {
+            for link in extract_links(&a.body) {
+                incoming.entry(format!("{}|{}", a.language.to_lowercase(),
+                    norm_title_key(&link))).or_default().insert(a.slug.clone());
+            }
+        }
+        let _parents = category_parents_map(&arts);
+        println!("old search index build per query: {:.1} ms", ms(t));
+        let t = Instant::now();
+        let mut hits_old = 0;
+        for a in &arts {
+            let (tl, sl, bl) = (a.title.to_lowercase(), a.summary.to_lowercase(),
+                a.body.to_lowercase());
+            if tl.contains("東京") || sl.contains("東京") || bl.contains("東京") {
+                hits_old += 1;
+            }
+        }
+        println!("old search eval (lowercase+contains): {:.1} ms hits={hits_old}", ms(t));
+        let t = Instant::now();
+        let mut hits_new = 0;
+        for a in &arts {
+            let m = &derived.meta[&a.id];
+            if m.title_l.contains("東京") || m.summary_l.contains("東京")
+                || m.body_l.contains("東京") { hits_new += 1; }
+        }
+        println!("new search eval (meta contains): {:.1} ms hits={hits_new}", ms(t));
+        assert_eq!(hits_old, hits_new);
+
+        // SSR footer: 旧=全記事 extract_links＋カテゴリ走査
+        let tokyo = arts.iter().find(|a| a.title == "東京").unwrap();
+        let t = Instant::now();
+        let inc_old: Vec<String> = arts.iter()
+            .filter(|x| x.id != tokyo.id && extract_links(&x.body).contains(&tokyo.title))
+            .map(|x| x.title.clone()).collect();
+        let mut members_old: Vec<(String, String)> = arts.iter()
+            .filter(|x| x.language == tokyo.language && x.page_type != "redirect"
+                && x.categories.iter().any(|(n, _)| n == "地理"))
+            .map(|x| (x.title.clone(), x.sort_key.clone())).collect();
+        members_old.sort();
+        println!("old footer parts: {:.1} ms incoming={} members={}",
+            ms(t), inc_old.len(), members_old.len());
+        let t = Instant::now();
+        let footer = footer_from_derived(&derived, tokyo, "最終更新".into());
+        println!("new footer_from_derived: {:.2} ms incoming={} navboxes={}",
+            ms(t), footer.incoming.len(), footer.navboxes.len());
+        assert_eq!(footer.incoming.len(), inc_old.len());
+
+        // render ctx: 旧=known構築＋全テンプレート本文クローン
+        let t = Instant::now();
+        let mut known = HashSet::new();
+        let mut templates = HashMap::new();
+        for a in &arts {
+            if a.language == "ja" {
+                known.insert(norm_link_key(&a.title));
+                known.insert(norm_link_key(&a.slug.replace('-', " ")));
+                for (cat, _) in &a.categories {
+                    known.insert(norm_link_key(&format!("カテゴリ:{cat}")));
+                }
+            }
+            if let Some(name) = a.title.strip_prefix("Template:") {
+                templates.insert(name.trim().to_string(), a.body.clone());
+                known.insert(norm_link_key(&a.title));
+            }
+        }
+        println!("old render_ctx build: {:.1} ms known={} templates={}",
+            ms(t), known.len(), templates.len());
+        let t = Instant::now();
+        let ctx = render_ctx_for(&derived, "ja", "東京", Vec::new());
+        println!("new render_ctx_for: {:.3} ms known={}", ms(t), ctx.known.len());
+
+        // summaries: 旧=全件 summary_json 再計算 / 新=メタclone
+        let t = Instant::now();
+        let summaries_old: Vec<Value> = arts.iter().map(|a| a.summary_json()).collect();
+        println!("old summaries all: {:.1} ms", ms(t));
+        let t = Instant::now();
+        let summaries_new: Vec<Value> = arts.iter()
+            .map(|a| derived.meta[&a.id].summary_json.clone()).collect();
+        println!("new summaries clone all: {:.1} ms", ms(t));
+        assert_eq!(summaries_old, summaries_new);
+        let t = Instant::now();
+        let json_text = serde_json::to_string(&summaries_new).unwrap();
+        println!("summaries serialize: {:.1} ms, {:.2} MB", ms(t),
+            json_text.len() as f64 / 1e6);
+
+        // フラグメント描画 1回目 vs キャッシュ
+        let snap = Arc::new(Snapshot {
+            gen: 1, arts: Arc::new(arts.clone()), derived: Arc::new(derived),
+            fingerprint: String::new(), built_at: Instant::now(),
+        });
+        let app: Shared = Arc::new(App {
+            pool: Mutex::new(Vec::new()), database_url: String::new(),
+            next: AtomicUsize::new(0), static_dir: PathBuf::new(),
+            blob_dir: PathBuf::new(), admin_token: None,
+            limiter: Mutex::new(HashMap::new()),
+            recent_content: Mutex::new(HashMap::new()),
+            home_cache: Mutex::new(None), home_lock: tokio::sync::Mutex::new(()),
+            snapshot: Mutex::new(None), arts_lock: tokio::sync::Mutex::new(()),
+            cache_dirty: AtomicBool::new(false),
+            cache_refreshing: AtomicBool::new(false),
+            stats_refreshing: AtomicBool::new(false),
+            gen_counter: AtomicU64::new(1),
+            fragment_cache: Mutex::new(HashMap::new()),
+            seo_cache: Mutex::new(HashMap::new()),
+            index_html_cache: Mutex::new(None),
+            attached_cache: Mutex::new(None), files_cache: Mutex::new(None),
+            github_cache: Mutex::new(None), stats_cache: Mutex::new(None),
+            challenge_secret: String::new(),
+        });
+        let t = Instant::now();
+        let frag1 = article_fragment(&app, &snap, tokyo, &tokyo.body.clone(),
+            Vec::new(), 0, "");
+        println!("fragment first render (Tokyo, navbox 600): {:.1} ms, {} KB",
+            ms(t), frag1.len() / 1024);
+        let t = Instant::now();
+        let frag2 = article_fragment(&app, &snap, tokyo, &tokyo.body.clone(),
+            Vec::new(), 0, "");
+        println!("fragment cached: {:.3} ms", ms(t));
+        assert!(Arc::ptr_eq(&frag1, &frag2));
+
+        // home フラグメント
+        let t = Instant::now();
+        let home_html = render_home_fragments(&snap.arts, &snap.derived, &[], &[],
+            &snap.derived.category_tree, Utc::now());
+        println!("render_home_fragments: {:.1} ms, ja {} KB", ms(t),
+            home_html["ja"].as_str().unwrap().len() / 1024);
     }
 }

@@ -97,34 +97,51 @@ fn extract_mentions(body: &str) -> Vec<String> {
 /* ---------- protected regions (comments / nowiki / code) ---------- */
 fn split_protected_regions(body: &str) -> Vec<(bool, String)> {
     // Returns (is_protected, text) segments in order.
-    let lower: String = body.chars().map(|c| c.to_ascii_lowercase()).collect();
+    // 高速パス: 保護マーカーが無ければ全文が非保護区間。
+    // 従来は1文字ごとに format! 割当を伴う走査をしており、extract_links 等
+    // （全記事×複数回）の支配的コストだった（合成1893記事で約1.3秒/回）。
+    let lower = body.to_ascii_lowercase();
+    let has_marker = lower.contains("<!--") || lower.contains("<nowiki")
+        || lower.contains("<pre") || lower.contains("<syntaxhighlight")
+        || lower.contains("<source") || body.contains("```");
+    if !has_marker {
+        return vec![(false, body.to_string())];
+    }
+    const TAGS: [(&str, &str); 4] = [
+        ("<nowiki", "</nowiki"), ("<pre", "</pre"),
+        ("<syntaxhighlight", "</syntaxhighlight"), ("<source", "</source"),
+    ];
+    let bytes = body.as_bytes();
     let mut segments: Vec<(bool, String)> = Vec::new();
     let mut i = 0usize;
     let mut plain_start = 0usize;
     while i < body.len() {
         let rest = &lower[i..];
         let mut prot_end: Option<usize> = None;
-        if rest.starts_with("<!--") {
-            if let Some(e) = rest[4..].find("-->") { prot_end = Some(i + 4 + e + 3); }
-        } else {
-            for tag in ["nowiki", "pre", "syntaxhighlight", "source"] {
-                if rest.starts_with(&format!("<{tag}"))
-                    && rest[tag.len() + 1..].chars().next()
-                        .map(|c| c == '>' || c.is_whitespace()).unwrap_or(false) {
-                    let close = format!("</{tag}");
-                    if let Some(e) = rest.find(&close) {
-                        if let Some(gt) = rest[e..].find('>') { prot_end = Some(i + e + gt + 1); }
+        if bytes[i] == b'<' {
+            if rest.starts_with("<!--") {
+                if let Some(e) = rest[4..].find("-->") { prot_end = Some(i + 4 + e + 3); }
+            } else {
+                for (open, close) in TAGS {
+                    if rest.starts_with(open)
+                        && rest[open.len()..].chars().next()
+                            .map(|c| c == '>' || c.is_whitespace()).unwrap_or(false) {
+                        if let Some(e) = rest.find(close) {
+                            if let Some(gt) = rest[e..].find('>') {
+                                prot_end = Some(i + e + gt + 1);
+                            }
+                        }
+                        break;
                     }
-                    break;
                 }
             }
-            if prot_end.is_none() && (i == 0 || body[..i].ends_with('\n')) && rest.starts_with("```") {
-                // fenced code block until closing fence line
-                if let Some(e) = rest[3..].find("\n```") {
-                    let after = i + 3 + e + 4;
-                    let line_end = body[after..].find('\n').map(|x| after + x).unwrap_or(body.len());
-                    prot_end = Some(line_end);
-                }
+        } else if bytes[i] == b'`'
+            && (i == 0 || bytes[i - 1] == b'\n') && rest.starts_with("```") {
+            // fenced code block until closing fence line
+            if let Some(e) = rest[3..].find("\n```") {
+                let after = i + 3 + e + 4;
+                let line_end = body[after..].find('\n').map(|x| after + x).unwrap_or(body.len());
+                prot_end = Some(line_end);
             }
         }
         if let Some(end) = prot_end {
@@ -1307,11 +1324,18 @@ async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
     }
     let language = opt_language(args)?;
     let arts = load_arts_cached(app).await?;
+    let entries = on_this_day_entries(&arts, month, day, language.as_deref());
+    Ok(json!({ "month": month, "day": day, "entries": entries }))
+}
+/// 今日は何の日の動的抽出本体（getOnThisDay とメインページ描画で共用）。
+/// 言語指定時はその言語版の記事だけを見る（言語分離）。
+fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
+                       language: Option<&str>) -> Vec<Value> {
     let mut entries: Vec<Value> = Vec::new();
     for art in arts.iter() {
         if art.redirect_to.is_some() { continue; }
-        if let Some(lang) = &language {
-            if &art.language != lang { continue; }
+        if let Some(lang) = language {
+            if art.language != lang { continue; }
         }
         // Infoboxの生没年月日フィールド（1行記法でも拾う）
         let mut seen_texts: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1454,7 +1478,7 @@ async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
         })
     });
     entries.truncate(50);
-    Ok(json!({ "month": month, "day": day, "entries": entries }))
+    entries
 }
 async fn act_set_on_this_day(app: &Shared, args: &Value, actor: &str) -> R<Value> {
     let month = req_int(args, "month", 1, 12)?;
@@ -1760,10 +1784,12 @@ fn tokenize_for_morelike(text: &str) -> HashMap<String, f64> {
 }
 struct SearchCtx<'a> {
     arts: &'a [Art],
-    parents_of: HashMap<(String, String), Vec<String>>,
-    incoming: HashMap<String, HashSet<String>>, // (lang|title lower) -> source slugs
-    attached: HashMap<i64, Vec<(String, String)>>, // article_id -> (filename, mime)
-    morelike_cache: std::cell::RefCell<HashMap<String, HashMap<i64, f64>>>,
+    /// 世代共有の派生インデックス（被リンク・カテゴリ親・小文字化済み本文等）。
+    /// 従来はクエリごとに全記事 extract_links＋本文小文字化をやり直していた。
+    derived: &'a Derived,
+    attached: Arc<HashMap<i64, Vec<(String, String)>>>, // article_id -> (filename, mime)
+    ancestors_cache: std::cell::RefCell<HashMap<(String, String), HashSet<String>>>,
+    insource_cache: std::cell::RefCell<HashMap<String, regex::Regex>>,
 }
 fn filetype_matches(kind: &str, filename: &str, mime: &str) -> bool {
     let ext = filename.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
@@ -1871,11 +1897,13 @@ fn validate_insource(value: &str) -> R<regex::Regex> {
         .map_err(|e| Err::bad(format!("insource: の正規表現が不正です: {e}")))
 }
 impl SearchCtx<'_> {
-    fn eval(&self, node: &SearchNode, art: &Art) -> R<Option<(i64, Vec<String>)>> {
-        let title_l = art.title.to_lowercase();
-        let summary_l = art.summary.to_lowercase();
-        let body_l = art.body.to_lowercase();
-        let cats_l: Vec<String> = art.categories.iter().map(|(n, _)| n.to_lowercase()).collect();
+    fn eval(&self, node: &SearchNode, art: &Art, meta: &ArtMeta)
+        -> R<Option<(i64, Vec<String>)>>
+    {
+        let title_l = &meta.title_l;
+        let summary_l = &meta.summary_l;
+        let body_l = &meta.body_l;
+        let cats_l = &meta.cats_l;
         match node {
             SearchNode::Word(w) | SearchNode::Phrase(w) => {
                 let mut score = 0i64;
@@ -1890,26 +1918,26 @@ impl SearchCtx<'_> {
             SearchNode::Wildcard(p) => {
                 let mut score = 0i64;
                 let mut matched: Vec<String> = Vec::new();
-                if wildcard_match(p, &title_l) {
+                if wildcard_match(p, title_l) {
                     score += if !p.starts_with('*') && title_l.starts_with(p.split('*').next().unwrap_or("")) { 100 } else { 60 };
                     matched.push("title".into());
                 }
-                if wildcard_match(p, &summary_l) { score += 30; matched.push("summary".into()); }
+                if wildcard_match(p, summary_l) { score += 30; matched.push("summary".into()); }
                 if cats_l.iter().any(|c| wildcard_match(p, c)) { score += 20; matched.push("category".into()); }
-                if wildcard_match(p, &body_l) { score += 10; matched.push("body".into()); }
+                if wildcard_match(p, body_l) { score += 10; matched.push("body".into()); }
                 Ok(if score > 0 { Some((score, matched)) } else { None })
             }
             SearchNode::Fuzzy(w) => {
                 let mut score = 0i64;
                 let mut matched: Vec<String> = Vec::new();
-                if fuzzy_in_text(w, &title_l) { score += 50; matched.push("title".into()); }
-                if fuzzy_in_text(w, &summary_l) { score += 25; matched.push("summary".into()); }
+                if fuzzy_in_text(w, title_l) { score += 50; matched.push("title".into()); }
+                if fuzzy_in_text(w, summary_l) { score += 25; matched.push("summary".into()); }
                 if cats_l.iter().any(|c| fuzzy_in_text(w, c)) { score += 15; matched.push("category".into()); }
-                if fuzzy_in_text(w, &body_l) { score += 8; matched.push("body".into()); }
+                if fuzzy_in_text(w, body_l) { score += 8; matched.push("body".into()); }
                 Ok(if score > 0 { Some((score, matched)) } else { None })
             }
             SearchNode::Not(inner) => {
-                Ok(match self.eval(inner, art)? {
+                Ok(match self.eval(inner, art, meta)? {
                     None => Some((0, Vec::new())),
                     Some(_) => None,
                 })
@@ -1918,7 +1946,7 @@ impl SearchCtx<'_> {
                 let mut score = 0i64;
                 let mut matched: Vec<String> = Vec::new();
                 for part in parts {
-                    match self.eval(part, art)? {
+                    match self.eval(part, art, meta)? {
                         None => return Ok(None),
                         Some((s, m)) => {
                             score += s;
@@ -1933,7 +1961,7 @@ impl SearchCtx<'_> {
                 let mut matched: Vec<String> = Vec::new();
                 let mut any = false;
                 for part in parts {
-                    if let Some((s, m)) = self.eval(part, art)? {
+                    if let Some((s, m)) = self.eval(part, art, meta)? {
                         any = true;
                         score += s;
                         for x in m { if !matched.contains(&x) { matched.push(x); } }
@@ -1964,28 +1992,48 @@ impl SearchCtx<'_> {
                         let target = strip_ns_prefix(value, &["カテゴリ:", "Category:"])
                             .unwrap_or(value).to_lowercase();
                         let found = art.categories.iter().any(|(c, _)| {
-                            category_ancestors_lower(&self.parents_of, &art.language, c).contains(&target)
+                            let key = (art.language.clone(), c.clone());
+                            let mut cache = self.ancestors_cache.borrow_mut();
+                            cache.entry(key).or_insert_with(|| {
+                                category_ancestors_lower(
+                                    &self.derived.parents_of, &art.language, c)
+                            }).contains(&target)
                         });
                         if found { hit(40, "category") } else { Ok(None) }
                     }
                     "hastemplate" => {
                         let target = strip_ns_prefix(value, &["Template:", "テンプレート:"])
                             .unwrap_or(value).to_lowercase();
-                        let templates = extract_templates(&art.body);
-                        if templates.iter().any(|t| t.to_lowercase() == target) {
+                        if meta.templates_lower.contains(&target) {
                             hit(30, "body")
                         } else { Ok(None) }
                     }
                     "insource" => {
-                        let re = validate_insource(value)?;
-                        let head: String = art.body.chars().take(200_000).collect();
-                        if re.is_match(&head) { hit(20, "body") } else { Ok(None) }
+                        // 正規表現コンパイルはクエリ内で1回だけ（従来は記事ごと）
+                        let re = {
+                            let mut cache = self.insource_cache.borrow_mut();
+                            match cache.get(value) {
+                                Some(re) => re.clone(),
+                                None => {
+                                    let re = validate_insource(value)?;
+                                    cache.insert(value.to_string(), re.clone());
+                                    re
+                                }
+                            }
+                        };
+                        let matched = if meta.body_chars <= 200_000 {
+                            re.is_match(&art.body)
+                        } else {
+                            let head: String = art.body.chars().take(200_000).collect();
+                            re.is_match(&head)
+                        };
+                        if matched { hit(20, "body") } else { Ok(None) }
                     }
                     "filetype" => {
                         let mut files: Vec<(String, String)> =
                             self.attached.get(&art.id).cloned().unwrap_or_default();
-                        for name in embedded_filenames(&art.body) {
-                            files.push((name, String::new()));
+                        for name in &meta.embedded {
+                            files.push((name.clone(), String::new()));
                         }
                         if files.iter().any(|(f, m)| filetype_matches(value, f, m)) {
                             hit(10, "body")
@@ -1995,20 +2043,18 @@ impl SearchCtx<'_> {
                         if art.language.to_lowercase() == v { hit(0, "language") } else { Ok(None) }
                     }
                     "linksto" => {
-                        let target = norm_title_key(value);
-                        let links = extract_links(&art.body);
-                        if links.iter().any(|l| norm_title_key(l) == target) {
+                        if meta.link_keys.contains(&norm_title_key(value)) {
                             hit(30, "body")
                         } else { Ok(None) }
                     }
                     "linksfrom" => {
-                        let key = format!("{}|{}", art.language.to_lowercase(), norm_title_key(&art.title));
-                        let sources = self.incoming.get(&key);
+                        let key = format!("{}|{}", art.language.to_lowercase(), meta.title_key);
+                        let sources = self.derived.incoming_search.get(&key);
                         let source_title_key = norm_title_key(value);
                         let found = sources.map(|set| {
                             set.iter().any(|slug| {
-                                self.arts.iter().find(|a| &a.slug == slug)
-                                    .map(|a| norm_title_key(&a.title) == source_title_key)
+                                self.derived.art_by_slug(self.arts, slug)
+                                    .map(|a| self.derived.meta[&a.id].title_key == source_title_key)
                                     .unwrap_or(false)
                             })
                         }).unwrap_or(false);
@@ -2028,43 +2074,53 @@ impl SearchCtx<'_> {
             }
         }
     }
-    fn morelike_similarities(&self, title: &str) -> R<HashMap<i64, f64>> {
+    fn morelike_similarities(&self, title: &str) -> R<Arc<HashMap<i64, f64>>> {
         let key = norm_title_key(title);
-        if let Some(cached) = self.morelike_cache.borrow().get(&key) {
+        if let Some(cached) = self.derived.morelike_sims.lock().unwrap().get(&key) {
             return Ok(cached.clone());
         }
-        let target = self.arts.iter().find(|a| norm_title_key(&a.title) == key)
+        let target = self.derived.by_title_key.get(&key)
+            .map(|i| &self.arts[*i])
             .ok_or_else(|| Err::bad(format!("morelike: の対象記事「{title}」が見つかりません")))?;
-        let same_lang: Vec<&Art> = self.arts.iter()
-            .filter(|a| a.language == target.language).collect();
-        let docs: Vec<(&Art, HashMap<String, f64>)> = same_lang.iter()
-            .map(|a| (*a, tokenize_for_morelike(&format!("{} {} {}", a.title, a.summary, a.body))))
-            .collect();
-        let n = docs.len() as f64;
-        let mut df: HashMap<String, f64> = HashMap::new();
-        for (_, counts) in &docs {
-            for term in counts.keys() { *df.entry(term.clone()).or_default() += 1.0; }
-        }
+        // トークン化済み文書＋df は言語ごとに世代内で1回だけ作る
+        // （従来は morelike クエリごとに全記事を再トークン化していた）。
+        let index = {
+            let mut cache = self.derived.morelike_index.lock().unwrap();
+            cache.entry(target.language.clone()).or_insert_with(|| {
+                let docs: Vec<(i64, String, HashMap<String, f64>)> = self.arts.iter()
+                    .filter(|a| a.language == target.language)
+                    .map(|a| (a.id, a.language.clone(),
+                        tokenize_for_morelike(&format!("{} {} {}", a.title, a.summary, a.body))))
+                    .collect();
+                let mut df: HashMap<String, f64> = HashMap::new();
+                for (_, _, counts) in &docs {
+                    for term in counts.keys() { *df.entry(term.clone()).or_default() += 1.0; }
+                }
+                Arc::new(MorelikeIndex { df, docs })
+            }).clone()
+        };
+        let n = index.docs.len() as f64;
         let tfidf = |counts: &HashMap<String, f64>| -> HashMap<String, f64> {
             counts.iter().map(|(term, count)| {
-                let idf = ((n + 1.0) / (df.get(term).copied().unwrap_or(0.0) + 1.0)).ln() + 1.0;
+                let idf = ((n + 1.0) / (index.df.get(term).copied().unwrap_or(0.0) + 1.0)).ln() + 1.0;
                 (term.clone(), (1.0 + count.ln()) * idf)
             }).collect()
         };
-        let target_vec = docs.iter().find(|(a, _)| a.id == target.id)
-            .map(|(_, c)| tfidf(c)).unwrap_or_default();
+        let target_vec = index.docs.iter().find(|(id, _, _)| *id == target.id)
+            .map(|(_, _, c)| tfidf(c)).unwrap_or_default();
         let target_norm = target_vec.values().map(|v| v * v).sum::<f64>().sqrt();
         let mut out: HashMap<i64, f64> = HashMap::new();
-        for (art, counts) in &docs {
-            if art.id == target.id { continue; }
+        for (id, _, counts) in &index.docs {
+            if *id == target.id { continue; }
             let vec = tfidf(counts);
             let norm = vec.values().map(|v| v * v).sum::<f64>().sqrt();
             if norm == 0.0 || target_norm == 0.0 { continue; }
             let dot: f64 = vec.iter()
                 .map(|(term, v)| v * target_vec.get(term).copied().unwrap_or(0.0)).sum();
-            out.insert(art.id, dot / (norm * target_norm));
+            out.insert(*id, dot / (norm * target_norm));
         }
-        self.morelike_cache.borrow_mut().insert(key, out.clone());
+        let out = Arc::new(out);
+        self.derived.morelike_sims.lock().unwrap().insert(key, out.clone());
         Ok(out)
     }
 }
@@ -2077,7 +2133,8 @@ async fn act_search_full(app: &Shared, args: &Value) -> R<Value> {
     let language = arg_str(args, "language").map(|l| l.to_lowercase());
     let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
     let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
-    let arts = load_arts_cached(app).await?;
+    let snap = load_snapshot(app).await?;
+    let arts = &snap.arts;
     let filtered: Vec<&Art> = arts.iter().filter(|a| {
         if let Some(cat) = &category {
             if cat != "すべて" && !a.categories.iter().any(|(n, _)| n == cat) && &a.category != cat { return false; }
@@ -2111,48 +2168,33 @@ async fn act_search_full(app: &Shared, args: &Value) -> R<Value> {
             _ => Ok(()),
         }
     }
-    let parents_of = category_parents_map(&arts);
-    let mut incoming: HashMap<String, HashSet<String>> = HashMap::new();
-    for a in arts.iter() {
-        for link in extract_links(&a.body) {
-            incoming.entry(format!("{}|{}", a.language.to_lowercase(), norm_title_key(&link)))
-                .or_default().insert(a.slug.clone());
-        }
-    }
-    let mut attached: HashMap<i64, Vec<(String, String)>> = HashMap::new();
-    if let Ok(rows) = app.query(
-        "SELECT af.article_id, f.filename, f.mime_type FROM article_files af JOIN files f ON f.id=af.file_id",
-        &[]).await {
-        for r in rows {
-            attached.entry(r.get("article_id")).or_default()
-                .push((s(&r, "filename"), s(&r, "mime_type")));
-        }
-    }
+    let attached = attached_map(app, snap.gen).await;
     let ctx = SearchCtx {
-        arts: &arts, parents_of, incoming, attached,
-        morelike_cache: std::cell::RefCell::new(HashMap::new()),
+        arts, derived: &snap.derived, attached,
+        ancestors_cache: std::cell::RefCell::new(HashMap::new()),
+        insource_cache: std::cell::RefCell::new(HashMap::new()),
     };
     validate_ops(&ctx, &node)?;
     let mut terms: Vec<String> = Vec::new();
     collect_search_terms(&node, &mut terms);
     let mut scored: Vec<(&Art, i64, Vec<String>)> = Vec::new();
     for art in filtered {
-        if let Some((score, matched)) = ctx.eval(&node, art)? {
+        if let Some((score, matched)) = ctx.eval(&node, art, &snap.derived.meta[&art.id])? {
             scored.push((art, score, matched));
         }
     }
     scored.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.updated_at.cmp(&a.0.updated_at)));
     let total = scored.len();
     let results: Vec<Value> = scored.iter().skip(offset).take(limit).map(|(a, score, matched)| {
-        search_result_json(a, *score, matched, &search_snippet(a, &terms))
+        search_result_json(a, &snap.derived.meta[&a.id], *score, matched, &search_snippet(a, &terms))
     }).collect();
     Ok(json!({ "results": results, "total": total, "limit": limit, "offset": offset }))
 }
-fn search_result_json(a: &Art, score: i64, matched: &[String], snippet: &str) -> Value {
+fn search_result_json(a: &Art, meta: &ArtMeta, score: i64, matched: &[String], snippet: &str) -> Value {
     json!({
         "slug": a.slug, "title": a.title, "language": a.language,
         "category": a.category, "categories": a.categories.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
-        "article": a.summary_json(), "summary": a.summary,
+        "article": meta.summary_json.clone(), "summary": a.summary,
         "snippet": snippet, "score": score, "matched_in": matched,
         "version": a.version, "updated_at": iso(a.updated_at),
         "bytes": a.body.len(),
