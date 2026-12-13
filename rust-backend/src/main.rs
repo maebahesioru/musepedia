@@ -1053,6 +1053,34 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
         }
         files.push(v);
     }
+    // 本文Infoboxの画像フィールド（|画像= / |image=）で参照されたファイルは、
+    // article_filesに添付されていなくても表示できるよう files に含める。
+    {
+        let have: std::collections::HashSet<String> = files.iter()
+            .filter_map(|f| f["filename"].as_str().map(|x| x.to_string())).collect();
+        let mut wanted: Vec<String> = Vec::new();
+        for key in ["|画像=", "|image=", "|国旗=", "|image_flag="] {
+            let mut from = 0;
+            while let Some(rel) = body[from..].find(key) {
+                let at = from + rel + key.len();
+                let value: String = body[at..].chars()
+                    .take_while(|c| *c != '|' && *c != '}' && *c != '\n').collect();
+                let value = value.trim().to_string();
+                if !value.is_empty() && !have.contains(&value) && !wanted.contains(&value) {
+                    wanted.push(value);
+                }
+                from = at;
+            }
+        }
+        for filename in wanted {
+            if let Ok(Some(f)) = app.one("SELECT * FROM files WHERE filename=$1", &[&filename]).await {
+                let mut v = file_json(app, &f).await;
+                v["placement"] = json!("infobox");
+                v["placement_caption"] = json!(null);
+                files.push(v);
+            }
+        }
+    }
     let category_info = category_name_of_title(&art.title).map(|cat| {
         let tree = category_tree(&arts);
         let entry = tree.iter().find(|e| e["language"].as_str() == Some(art.language.as_str())

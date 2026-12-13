@@ -1248,38 +1248,17 @@ fn on_this_day_match(line: &str, month: u32, day: u32) -> Option<Option<i64>> {
             from = at + 1;
         }
     }
-    // MM-DD (no year)
-    {
-        let mut from = 0;
-        while from < line.len() {
-            let Some(rel) = line[from..].find('-') else { break };
-            let at = from + rel;
-            if let Some((m, m_start)) = digits_before(line, at, 2) {
-                let prev_ok = m_start == 0 || !line[..m_start].chars().last()
-                    .map(|c| c.is_ascii_digit() || c == '-').unwrap_or(false);
-                if prev_ok {
-                    if let Some((d, d_end)) = digits_after(line, at + 1, 2) {
-                        let next_ok = !line[d_end..].chars().next()
-                            .map(|c| c.is_ascii_digit() || c == '-').unwrap_or(false);
-                        if next_ok && m == month as i64 && d == day as i64 {
-                            return Some(None);
-                        }
-                    }
-                }
-            }
-            from = at + 1;
-        }
-    }
+    // 年なしMM-DDは住所（例: 1-1）の誤抽出が多いため対象外。ISO形式は上記で拾う。
     None
 }
 fn on_this_day_kind(line: &str) -> &'static str {
     let lower = line.to_lowercase();
     let anniversary = ["記念日", "anniversary", "aniversario", "anniversaire", "jahrestag", "ذكرى", "기념일"]
         .iter().any(|k| lower.contains(k));
-    let birth = ["誕生", "生誕", "出生", "born", "nacido", "nacida", "geboren", "ولد", "출생", "탄생"]
+    let birth = ["誕生", "生誕", "出生", "生まれ", "born", "nacido", "nacida", "geboren", "ولد", "출생", "탄생"]
         .iter().any(|k| lower.contains(k))
         || lower.contains(" né") || lower.contains(" née");
-    let death = ["死去", "没", "逝去", "died", "falleció", "fallecio", "décès", "deces", "gestorben", "توفي", "사망", "별세"]
+    let death = ["死去", "没", "逝去", "亡くな", "died", "falleció", "fallecio", "décès", "deces", "gestorben", "توفي", "사망", "별세"]
         .iter().any(|k| lower.contains(k));
     if anniversary && !birth && !death { "anniversary" }
     else if birth { "birth" }
@@ -1302,7 +1281,22 @@ fn clean_on_this_day_text(line: &str) -> String {
         let label = inner.rsplit('|').next().unwrap_or("").to_string();
         text.replace_range(a..a + b + 2, &label);
     }
-    text.replace("**", "").trim().to_string()
+    let text = text.replace("**", "").replace("'''", "");
+    let mut out = String::new();
+    let mut rest = text.as_str();
+    loop {
+        match rest.find("<ref") {
+            None => { out.push_str(rest); break; }
+            Some(a) => {
+                out.push_str(&rest[..a]);
+                let tail = &rest[a..];
+                if let Some(b) = tail.find("</ref>") { rest = &tail[b + 6..]; }
+                else if let Some(b) = tail.find("/>") { rest = &tail[b + 2..]; }
+                else { break; }
+            }
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string()
 }
 async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
     let (_, jst_month, jst_day, _, _, _, _) = jst_parts(Utc::now());
@@ -1319,18 +1313,56 @@ async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
         if let Some(lang) = &language {
             if &art.language != lang { continue; }
         }
+        // Infoboxの生没年月日フィールド（1行記法でも拾う）
+        let mut seen_texts: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (field, kind, suffix) in [
+            ("生年月日", "birth", "が生まれる"), ("誕生", "birth", "が生まれる"),
+            ("没年月日", "death", "が死去"), ("死去日", "death", "が死去"),
+        ] {
+            let needle = format!("|{field}=");
+            if let Some(at) = art.body.find(&needle) {
+                let rest = &art.body[at + needle.len()..];
+                let value: String = rest.chars().take_while(|c| *c != '|' && *c != '}').collect();
+                if let Some(year) = on_this_day_match(value.trim(), month, day) {
+                    let text = format!("{}{}", art.title, suffix);
+                    if seen_texts.insert(text.clone()) {
+                        entries.push(json!({
+                            "kind": kind, "year": year, "text": text,
+                            "author": art.last_author, "source_slug": art.slug,
+                            "source_title": art.title, "language": art.language,
+                        }));
+                    }
+                }
+            }
+        }
         for line in art.body.split('\n') {
-            if line.chars().count() > 220 { continue; }
-            if let Some(year) = on_this_day_match(line, month, day) {
-                entries.push(json!({
-                    "kind": on_this_day_kind(line),
-                    "year": year,
-                    "text": clean_on_this_day_text(line),
-                    "author": art.last_author,
-                    "source_slug": art.slug,
-                    "source_title": art.title,
-                    "language": art.language,
-                }));
+            let trimmed = line.trim();
+            // テンプレート・表・カテゴリ・見出し行は対象外（空文字や住所の誤抽出を防ぐ）
+            if trimmed.starts_with("{{") || trimmed.starts_with('|')
+                || trimmed.starts_with("[[カテゴリ") || trimmed.starts_with("[[Category")
+                || trimmed.starts_with('=') || trimmed.starts_with('#')
+                || trimmed.contains("||") {
+                continue;
+            }
+            // 長い段落は文単位に分割して日付を含む文だけを拾う
+            for sentence in line.split('。') {
+                let sentence = sentence.trim();
+                if sentence.chars().count() < 8 || sentence.chars().count() > 220 { continue; }
+                if sentence.contains('|') && sentence.contains('=') { continue; }
+                if let Some(year) = on_this_day_match(sentence, month, day) {
+                    let text = clean_on_this_day_text(sentence);
+                    if text.chars().count() < 8 { continue; }
+                    if !seen_texts.insert(text.clone()) { continue; }
+                    entries.push(json!({
+                        "kind": on_this_day_kind(sentence),
+                        "year": year,
+                        "text": text,
+                        "author": art.last_author,
+                        "source_slug": art.slug,
+                        "source_title": art.title,
+                        "language": art.language,
+                    }));
+                }
             }
         }
     }
@@ -3548,7 +3580,9 @@ async fn act_upload_image(app: &Shared, args: &Value, id: &Identity) -> R<Value>
             "INSERT INTO article_files (article_id, file_id, placement, caption, sort_order) \
              VALUES ($1,$2,$3,$4,0) ON CONFLICT (article_id, file_id, placement) DO NOTHING",
             &[&art.id, &file_id, &placement, &caption]).await?;
-        embed_file_in_body(app, &art, &filename, &caption, &actor).await;
+        if placement != "infobox" {
+            embed_file_in_body(app, &art, &filename, &caption, &actor).await;
+        }
         let recipients = article_recipients(app, &art).await;
         notify(app, &recipients, &actor, "file", &art,
             &format!("ファイル「{filename}」が添付された"), None).await;
@@ -3570,9 +3604,12 @@ async fn act_attach_image(app: &Shared, args: &Value, id: &Identity) -> R<Value>
         .ok_or_else(|| Err::not_found(format!("ファイル「{filename}」が見つかりません")))?;
     let caption = opt_str(args, "caption", 300)?.unwrap_or_else(|| s(&file, "caption"));
     app.exec(
-        "INSERT INTO article_files (article_id, file_id, placement, caption, sort_order) VALUES ($1,$2,$3,$4,0)",
+        "INSERT INTO article_files (article_id, file_id, placement, caption, sort_order) VALUES ($1,$2,$3,$4,0) \
+         ON CONFLICT (article_id, file_id, placement) DO NOTHING",
         &[&art.id, &file.get::<_, i64>("id"), &placement, &caption]).await?;
-    embed_file_in_body(app, &art, &filename, &caption, &actor).await;
+    if placement != "infobox" {
+        embed_file_in_body(app, &art, &filename, &caption, &actor).await;
+    }
     let recipients = article_recipients(app, &art).await;
     notify(app, &recipients, &actor, "file", &art,
         &format!("ファイル「{filename}」が添付された"), None).await;
