@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
 import {
@@ -7,9 +7,6 @@ import {
   ArrowRight,
   ArrowUp,
   CalendarDays,
-  ChevronDown,
-  ChevronUp,
-  ChevronsUpDown,
   CircleHelp,
   Clock,
   Compass,
@@ -331,22 +328,6 @@ function tocEntries(body: string): TocEntry[] {
     counters[depth - 1] = (counters[depth - 1] ?? 0) + 1;
     return { level: h.level, text: plain, anchor: headingAnchor(h.text, occ), number: counters.join(".") };
   });
-}
-
-type TocMode = "auto" | "force" | "inline" | "none";
-/** __NOTOC__ / __FORCETOC__ / __TOC__ の判定（本家の振る舞いスイッチ）。 */
-function tocMode(body: string): TocMode {
-  if (body.includes("__NOTOC__")) return "none";
-  if (body.includes("__FORCETOC__")) return "force";
-  if (body.includes("__TOC__")) return "inline";
-  return "auto";
-}
-/** 本家は見出し4つ以上で自動表示。__FORCETOC__/__TOC__ は見出し数によらず表示。 */
-function tocVisible(body: string): boolean {
-  const mode = tocMode(body);
-  if (mode === "none") return false;
-  if (mode === "force" || mode === "inline") return tocEntries(body).length > 0;
-  return tocEntries(body).length >= 4;
 }
 
 /* ---------- 選り抜き記事: 品質スコア＋日替わりローテーション ---------- */
@@ -1953,223 +1934,6 @@ function Gallery({ files, nav }: { files: WikiFile[]; nav: Nav }) {
   );
 }
 
-/* ---------- <gallery> 本家形式 ---------- */
-
-type GalleryItem = { filename: string; caption?: string; alt?: string; link?: string };
-type GalleryOptions = {
-  mode: "traditional" | "nolines" | "packed" | "packed-hover" | "packed-overlay" | "slideshow";
-  widths?: number; heights?: number; perrow?: number; caption?: string; showFilename?: boolean;
-};
-
-function parseGalleryTag(attrsRaw: string, inner: string): { items: GalleryItem[]; options: GalleryOptions } {
-  const attrs: Record<string, string> = {};
-  for (const m of attrsRaw.matchAll(/(\w+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
-    attrs[(m[1] ?? "").toLowerCase()] = m[2] ?? m[3] ?? m[4] ?? "";
-  }
-  const modeRaw = (attrs.mode ?? "traditional").toLowerCase();
-  const mode = (["traditional", "nolines", "packed", "packed-hover", "packed-overlay", "slideshow"].includes(modeRaw)
-    ? modeRaw : "traditional") as GalleryOptions["mode"];
-  const num = (v?: string) => {
-    const n = Number((v ?? "").replace(/px$/i, ""));
-    return Number.isFinite(n) && n > 0 ? Math.min(800, Math.max(30, n)) : undefined;
-  };
-  const items: GalleryItem[] = [];
-  for (const line of inner.split("\n")) {
-    const t = line.trim();
-    if (!t) continue;
-    const parts = t.split("|");
-    const filename = (parts[0] ?? "").replace(/^\[\[(?:ファイル|File):/, "").replace(/\]\]$/, "").replace(/^(ファイル|File):/, "").trim();
-    if (!filename) continue;
-    const captions: string[] = [];
-    let alt: string | undefined;
-    let link: string | undefined;
-    for (const part of parts.slice(1)) {
-      const low = part.trim().toLowerCase();
-      if (low.startsWith("alt=")) alt = part.trim().slice(4);
-      else if (low.startsWith("link=")) link = part.trim().slice(5);
-      else captions.push(part);
-    }
-    items.push({ filename, caption: captions.join("|").trim() || undefined, alt, link });
-  }
-  return {
-    items,
-    options: {
-      mode,
-      widths: num(attrs.widths),
-      heights: num(attrs.heights),
-      perrow: attrs.perrow ? Math.min(12, Math.max(1, Number(attrs.perrow) || 0)) || undefined : undefined,
-      caption: attrs.caption,
-      showFilename: /^(yes|true|1)$/i.test(attrs.showfilename ?? ""),
-    },
-  };
-}
-
-function WikiGallery({ items, options, files, nav, ctx }: {
-  items: GalleryItem[]; options: GalleryOptions; files: WikiFile[]; nav: Nav; ctx?: TemplateCtx;
-}) {
-  const [index, setIndex] = useState(0);
-  if (items.length === 0) return null;
-  const captionNode = (item: GalleryItem) =>
-    item.caption ? (ctx ? renderInline(item.caption, nav, `gal-${item.filename}`, ctx) : item.caption) : null;
-  const media = (item: GalleryItem, className: string, style?: CSSProperties) => {
-    const file = files.find((f) => f.filename === item.filename);
-    if (!file) {
-      return (
-        <span className={`flex items-center justify-center bg-[var(--surface-2)] text-[var(--dim)] ${className}`} style={style}>
-          <span className="wiki-redlink px-2 text-center text-[0.9em]">ファイル:{item.filename}</span>
-        </span>
-      );
-    }
-    const url = fileUrl(file);
-    const inner = url && mediaKind(file) !== "image"
-      ? <MediaPlayer file={file} className={`block bg-black object-contain ${className}`} />
-      : url
-        ? <img src={url} alt={item.alt ?? item.caption ?? file.caption} className={`block bg-white ${className}`} style={style} loading="lazy" />
-        : (
-          <span className={`flex items-center justify-center bg-[var(--surface-2)] text-[var(--dim)] ${className}`} style={style}>
-            <Icon d={ICONS.image} className="h-8 w-8" />
-          </span>
-        );
-    if (item.link === "") return inner;
-    if (item.link && /^https?:\/\//i.test(item.link)) {
-      return <a href={item.link} target="_blank" rel="noreferrer" className="block">{inner}</a>;
-    }
-    if (item.link) return <WLink title={item.link} nav={nav} className="block">{inner}</WLink>;
-    return (
-      <button
-        type="button"
-        className="block w-full"
-        aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", item.filename)}
-        onClick={() => nav.go({ type: "file", filename: item.filename })}
-      >
-        {inner}
-      </button>
-    );
-  };
-  const galleryCaption = options.caption ? (
-    <p className="mb-1.5 text-center font-bold">
-      {ctx ? renderInline(options.caption, nav, "gal-caption", ctx) : options.caption}
-    </p>
-  ) : null;
-
-  if (options.mode === "slideshow") {
-    const item = items[Math.min(index, items.length - 1)] as GalleryItem;
-    const height = options.heights ?? 320;
-    return (
-      <figure className="gallery gallery-slideshow my-3 border border-[var(--border-light)] bg-[var(--surface)] p-2" aria-label={tr(UI_LANG, "ギャラリー")}>
-        {galleryCaption}
-        <div className="relative">
-          {media(item, "mx-auto w-auto max-w-full object-contain", { height, maxHeight: "70vh" })}
-          {items.length > 1 && (
-            <>
-              <button
-                type="button"
-                aria-label={tr(UI_LANG, "前の画像")}
-                className="absolute top-1/2 left-1 -translate-y-1/2 border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-bold"
-                onClick={() => setIndex((index - 1 + items.length) % items.length)}
-              >
-                ‹
-              </button>
-              <button
-                type="button"
-                aria-label={tr(UI_LANG, "次の画像")}
-                className="absolute top-1/2 right-1 -translate-y-1/2 border border-[var(--border)] bg-[var(--bg)] px-2 py-1 font-bold"
-                onClick={() => setIndex((index + 1) % items.length)}
-              >
-                ›
-              </button>
-            </>
-          )}
-        </div>
-        <figcaption className="pt-1.5 text-center text-[0.92em]">
-          {options.showFilename && <span className="block font-bold">ファイル:{item.filename}</span>}
-          {captionNode(item)}
-          <span className="block text-[var(--dim)]">{index + 1} / {items.length}</span>
-        </figcaption>
-        {items.length > 1 && (
-          <div className="mt-1 flex flex-wrap justify-center gap-1">
-            {items.map((it, i) => (
-              <button
-                key={`${it.filename}-${i}`}
-                type="button"
-                aria-label={tr(UI_LANG, "{0}枚目の画像を表示", i + 1)}
-                aria-current={i === index}
-                className={`h-2.5 w-2.5 rounded-full border border-[var(--border)] ${i === index ? "bg-[var(--accent)]" : "bg-[var(--surface-2)]"}`}
-                onClick={() => setIndex(i)}
-              />
-            ))}
-          </div>
-        )}
-      </figure>
-    );
-  }
-
-  if (options.mode.startsWith("packed")) {
-    const height = options.heights ?? 180;
-    const overlay = options.mode !== "packed";
-    return (
-      <div className={`gallery gallery-${options.mode} my-3`} role="list" aria-label={tr(UI_LANG, "ギャラリー")}>
-        {galleryCaption}
-        <div className="flex flex-wrap gap-1">
-          {items.map((item, i) => (
-            <figure key={`${item.filename}-${i}`} role="listitem" className="group relative m-0">
-              {media(item, "w-auto max-w-full object-cover", { height })}
-              {(item.caption || options.showFilename) && (
-                <figcaption
-                  className={overlay
-                    ? `absolute inset-x-0 bottom-0 bg-black/65 px-2 py-1 text-[12.5px] leading-[1.4] text-white ${options.mode === "packed-hover" ? "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100" : ""}`
-                    : "max-w-full px-0.5 pt-1 text-center text-[12.5px] leading-[1.4]"}
-                  style={overlay ? undefined : { maxWidth: options.widths ?? undefined }}
-                >
-                  {options.showFilename && <span className="block font-bold break-all">ファイル:{item.filename}</span>}
-                  {captionNode(item)}
-                </figcaption>
-              )}
-            </figure>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  // traditional / nolines
-  const width = options.widths ?? 155;
-  const height = options.heights ?? 155;
-  const nolines = options.mode === "nolines";
-  return (
-    <div className={`gallery gallery-${options.mode} my-3`} role="list" aria-label={tr(UI_LANG, "ギャラリー")}>
-      {galleryCaption}
-      <div
-        className={options.perrow ? "grid gap-2" : "flex flex-wrap gap-2"}
-        style={options.perrow ? { gridTemplateColumns: `repeat(${options.perrow}, minmax(0, 1fr))` } : undefined}
-      >
-        {items.map((item, i) => (
-          <figure
-            key={`${item.filename}-${i}`}
-            role="listitem"
-            className={`m-0 ${nolines ? "" : "border border-[var(--border-light)] bg-[var(--surface)] p-1.5"}`}
-            style={options.perrow ? undefined : { width: width + (nolines ? 0 : 14) }}
-          >
-            <div className="flex items-center justify-center" style={{ minHeight: height }}>
-              {media(item, "max-w-full object-contain", { maxWidth: width, maxHeight: height })}
-            </div>
-            {(item.caption || options.showFilename) && (
-              <figcaption className="px-0.5 pt-1.5 text-[12.5px] leading-[1.45]">
-                {options.showFilename && (
-                  <ALink nav={nav} view={{ type: "file", filename: item.filename }} className="wiki-link block font-bold break-all">
-                    ファイル:{item.filename}
-                  </ALink>
-                )}
-                {captionNode(item)}
-              </figcaption>
-            )}
-          </figure>
-        ))}
-      </div>
-    </div>
-  );
-}
-
 type AmboxTone = "info" | "notice" | "warn" | "stub" | "delete" | "content" | "style" | "move" | "protection";
 function NoticeBox({ icon, children, tone = "info" }: { icon: string; children: ReactNode; tone?: AmboxTone }) {
   const bar =
@@ -2961,7 +2725,6 @@ const INFOBOX_TYPES: Record<string, { fields: string; color?: string }> = {
   "Infobox祭り": { fields: tr(UI_LANG, "名前, 画像, 開催地, 開催時期, 主催, 由来") },
   "Infobox動物園": { fields: tr(UI_LANG, "名前, 画像, 所在地, 面積, 開園, 飼育動物数, 運営者") },
 };
-const INFOBOX_NAMES = Object.keys(INFOBOX_TYPES);
 
 /* Infobox本家形式: フィールド名→表示ラベル（ja版Wikipediaの各Infobox準拠）。
    英語キー（birth_date等）を生表示せず本家ラベルへ変換する。
@@ -3276,14 +3039,6 @@ function canonicalTemplate(name: string): string {
   return TEMPLATE_ALIASES[cap] ?? TEMPLATE_ALIASES[cap.toLowerCase()] ?? n;
 }
 
-const BLOCK_TEMPLATES = new Set([
-  "Stub", "告知", "main", "main list", "see also", "hatnote", "about", "otheruses",
-  "otheruses2", "otheruseslist", "redirect", "redirect2", "redirect3",
-  "混同", "簡易区別", "別人", "dablink", "details",
-  ...INFOBOX_NAMES,
-  "Navbox", "reflist", "notelist", "succession box", "sister project", "election box begin", "election box candidate", "quote", "cquote", "hidden begin", "Collapsible list", "multiple image", "div col", "Location map", "Parliament diagram", "Graph", "Timeline", "Family tree", ...Object.keys(AMBOX),
-]);
-
 /* インライン保守タグ（本家の {{要出典}} 上付き形式） */
 const INLINE_TAGS: Record<string, { ja: string; en: string }> = {
   "要出典範囲": { ja: tr(UI_LANG, "要出典"), en: "citation needed" },
@@ -3328,14 +3083,6 @@ const INLINE_TAGS: Record<string, { ja: string; en: string }> = {
   "要出典科学": { ja: tr(UI_LANG, "要科学的出典"), en: "scientific citation needed" },
 };
 
-const HATNOTE_TEMPLATES = new Set(["main", "main list", "see also", "hatnote", "about", "otheruses",
-  "otheruses2", "otheruseslist", "redirect", "redirect2", "redirect3", "混同", "簡易区別", "別人", "dablink", "details"]);
-function isBlockTemplate(inner: string): boolean {
-  const raw = (splitTemplate(inner)[0] ?? "").trim();
-  if (/-stub$/i.test(raw) || /のスタブ$/.test(raw)) return true;
-  const name = canonicalTemplate(raw);
-  return BLOCK_TEMPLATES.has(name);
-}
 
 function Hatnote({ children }: { children: ReactNode }) {
   return <p className="hatnote my-1.5 ps-6 text-[0.95em] italic">{children}</p>;
@@ -6640,709 +6387,40 @@ function templateDocs(): TemplateDoc[] { return [
 ]; }
 
 
-type WikiCell = { text: string; header?: boolean; colspan?: number; rowspan?: number; style?: string; sortValue?: string };
-type WikiRow = { cells: WikiCell[] };
-
-function cellSortKey(text: string): number | string {
-  const plain = text.replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_m, t: string, l?: string) => l ?? t)
-    .replace(/\{\{[^}]*\}\}/g, "").replace(/['*_`]/g, "").trim();
-  const num = Number(plain.replace(/[,\s]/g, "").replace(/[%円人件年月日]$/g, ""));
-  return plain !== "" && Number.isFinite(num) && /[\d]/.test(plain) ? num : plain;
-}
-
-/** wikitable / Markdown表 共通。sortable なら見出しクリックで並べ替え（数値・日付・文字列）。 */
-function WikiTable({ rows, caption, sortable, aligns, nav, tctx, idPrefix }: {
-  rows: WikiRow[]; caption?: string; sortable?: boolean; aligns?: string[]; nav: Nav; tctx: TemplateCtx; idPrefix: string;
-}) {
-  const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
-  const headIdx = rows.findIndex((r) => r.cells.some((c) => c.header));
-  const head = headIdx >= 0 ? rows[headIdx] : undefined;
-  const bodyRows = rows.filter((_, i) => i !== headIdx);
-  const sorted = sort && sortable
-    ? [...bodyRows].sort((a, b) => {
-        const av = cellSortKey(a.cells[sort.col]?.sortValue ?? a.cells[sort.col]?.text ?? "");
-        const bv = cellSortKey(b.cells[sort.col]?.sortValue ?? b.cells[sort.col]?.text ?? "");
-        const cmp = typeof av === "number" && typeof bv === "number" ? av - bv : String(av).localeCompare(String(bv), "ja", { numeric: true });
-        return cmp * sort.dir;
-      })
-    : bodyRows;
-  const cellStyle = (style?: string): Record<string, string> => {
-    const out: Record<string, string> = {};
-    for (const decl of (style ?? "").split(";")) {
-      const [k, ...v] = decl.split(":");
-      const key = (k ?? "").trim();
-      const val = v.join(":").trim();
-      if (!key || !val || /url\(|expression/i.test(val)) continue;
-      const camel = key.replace(/-([a-z])/g, (_m, c: string) => c.toUpperCase());
-      if (["textAlign", "background", "backgroundColor", "color", "fontWeight", "width", "verticalAlign"].includes(camel)) out[camel] = val;
-    }
-    return out;
-  };
+/**
+ * 描画一本化: 本文HTMLはサーバー（Rust描画器）が生成し、Reactは再パースしない。
+ * 記事本文は getArticle の html をそのまま表示し、旧版・議論・ガイド等の
+ * 非記事本文は renderWikitext で同じ描画器のHTMLを受け取る。
+ */
+function ServerHtml({ html }: { html: string }) {
   return (
-    <div className="my-3 overflow-x-auto">
-      <table className="wikitable border-collapse border border-[var(--border)] bg-[var(--surface)] text-[0.95em]">
-        {caption && <caption className="py-1 font-bold">{renderInline(caption, nav, `${idPrefix}-cap`, tctx)}</caption>}
-        {head && (
-          <thead>
-            <tr>
-              {head.cells.map((c, j) => (
-                <th
-                  key={j}
-                  scope="col"
-                  colSpan={c.colspan}
-                  rowSpan={c.rowspan}
-                  aria-sort={sort?.col === j ? (sort.dir === 1 ? "ascending" : "descending") : undefined}
-                  style={{ textAlign: (aligns?.[j] as "left" | "center" | "right") ?? "center", ...cellStyle(c.style) }}
-                  className="border border-[var(--border)] bg-[var(--surface-2)] px-2.5 py-1"
-                >
-                  {sortable ? (
-                    <button
-                      type="button"
-                      className="wiki-link font-bold text-[var(--text)]"
-                      title="クリックで並べ替え"
-                      onClick={() => setSort((prev) => prev?.col === j ? { col: j, dir: prev.dir === 1 ? -1 : 1 } : { col: j, dir: 1 })}
-                    >
-                      {renderInline(c.text, nav, `${idPrefix}-h${j}`, tctx)}
-                      <span aria-hidden="true" className="ms-1 inline-flex align-[-0.15em] text-[var(--dim)]">{sort?.col === j ? (sort.dir === 1 ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />) : <ChevronsUpDown className="h-3.5 w-3.5" />}</span>
-                    </button>
-                  ) : (
-                    renderInline(c.text, nav, `${idPrefix}-h${j}`, tctx)
-                  )}
-                </th>
-              ))}
-            </tr>
-          </thead>
-        )}
-        <tbody>
-          {sorted.map((row, r) => (
-            <tr key={r} className={r % 2 === 1 ? "bg-[var(--bg)]" : undefined}>
-              {row.cells.map((c, j) => {
-                const Tag = c.header ? "th" : "td";
-                return (
-                  <Tag
-                    key={j}
-                    scope={c.header ? "row" : undefined}
-                    colSpan={c.colspan}
-                    rowSpan={c.rowspan}
-                    style={{ textAlign: (aligns?.[j] as "left" | "center" | "right") ?? undefined, ...cellStyle(c.style) }}
-                    className={`border border-[var(--border)] px-2.5 py-1 align-top ${c.header ? "bg-[var(--surface-2)] font-bold" : ""}`}
-                  >
-                    {c.text.includes("{|") ? <Markdown body={c.text} nav={nav} files={tctx.files} lang={tctx.lang} pageTitle={tctx.pageTitle} parentCtx={tctx} /> : renderInline(c.text, nav, `${idPrefix}-${r}-${j}`, tctx)}
-                  </Tag>
-                );
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <div
+      className="mw-parser-output ssr-body"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
   );
 }
 
-
-/** <timeline> EasyTimeline 互換の簡易SVG描画（PlotData の from/to/text/color）。 */
-function EasyTimeline({ source }: { source: string; nav: Nav; ctx: TemplateCtx }) {
-  const bars: { from: number; to: number; text: string; color: string }[] = [];
-  let min = Infinity; let max = -Infinity;
-  for (const line of source.split("\n")) {
-    const m = /from\s*:\s*(-?[\d.]+)\s+to\s*:\s*(-?[\d.]+)/i.exec(line);
-    if (!m) continue;
-    const from = Number(m[1]); const to = Number(m[2]);
-    const text = /text\s*:\s*"([^"]*)"/i.exec(line)?.[1] ?? /text\s*:\s*(\S+)/i.exec(line)?.[1] ?? "";
-    const color = /color\s*:\s*(\S+)/i.exec(line)?.[1] ?? "rgb(0.6,0.7,0.9)";
-    const rgb = /rgb\(([\d.]+),([\d.]+),([\d.]+)\)/.exec(color);
-    const fill = rgb ? `rgb(${Math.round(Number(rgb[1]) * 255)},${Math.round(Number(rgb[2]) * 255)},${Math.round(Number(rgb[3]) * 255)})` : color;
-    bars.push({ from, to, text, color: fill });
-    min = Math.min(min, from); max = Math.max(max, to);
-  }
-  if (bars.length === 0 || !Number.isFinite(min)) {
-    return <pre className="my-3 overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.85em]">{source.trim()}</pre>;
-  }
-  const W = 720; const rowH = 26; const H = bars.length * rowH + 34;
-  const x = (v: number) => 70 + ((v - min) / Math.max(1, max - min)) * (W - 90);
-  const ticks: number[] = [];
-  const step = Math.max(1, Math.round((max - min) / 8));
-  for (let v = Math.ceil(min / step) * step; v <= max; v += step) ticks.push(v);
-  return (
-    <figure className="my-3 overflow-x-auto">
-      <svg viewBox={`0 0 ${W} ${H}`} className="max-w-full" role="img" aria-label={tr(UI_LANG, "年表")}>
-        {ticks.map((v) => (
-          <g key={v}>
-            <line x1={x(v)} y1={18} x2={x(v)} y2={H - 16} stroke="var(--border-light)" />
-            <text x={x(v)} y={12} textAnchor="middle" fontSize="11" fill="var(--dim)">{v}</text>
-          </g>
-        ))}
-        {bars.map((b, i) => (
-          <g key={i}>
-            <rect x={x(b.from)} y={22 + i * rowH} width={Math.max(2, x(b.to) - x(b.from))} height={16} fill={b.color} stroke="var(--border)" />
-            <text x={x(b.from) + 4} y={34 + i * rowH} fontSize="12" fill="var(--text)">{b.text}</text>
-          </g>
-        ))}
-      </svg>
-      <figcaption className="sr-only">{bars.map((b) => `${b.text} ${b.from}-${b.to}`).join("、")}</figcaption>
-    </figure>
-  );
-}
-
-/** 本文中のHTML実体参照（&apos;等）をデコードする。インポート時に
- *  太字記法が &apos; の連続にエスケープされた記事が約3割あるため。
- *  nowiki/pre/syntaxhighlight/source/コードスパン内は対象外。
- *  &lt;/&gt;/&amp; はタグ化・二重デコードを避けるため触らない。 */
-function decodeBodyEntities(src: string): string {
-  if (!src.includes("&")) return src;
-  const decode = (s: string) => s
-    .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
-    .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
-    .replace(/&nbsp;|&#0*160;|&#x0*a0;/gi, "\u00a0");
-  const protectedRe = /(<nowiki>[\s\S]*?<\/nowiki>|<pre(?:\s[^>]*)?>[\s\S]*?<\/pre>|<syntaxhighlight(?:\s[^>]*)?>[\s\S]*?<\/syntaxhighlight>|<source(?:\s[^>]*)?>[\s\S]*?<\/source>|`[^`\n]+`)/gi;
-  return src.split(protectedRe).map((part, i) => (i % 2 === 1 ? part : decode(part))).join("");
-}
-
-function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, parentCtx, showToc = false }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; parentCtx?: TemplateCtx; showToc?: boolean }) {
+function Markdown({ body, nav, lang, pageTitle }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; parentCtx?: TemplateCtx; showToc?: boolean }) {
   const effLang = lang ?? nav.lang;
-  const blocks = useMemo(() => {
-    // 脚注定義 [^id]: 本文 / 参照リンク定義 [id]: URL を先に集める
-    const footnotes = new Map<string, string>();
-    const linkRefs = new Map<string, string>();
-    let work = decodeBodyEntities(body).replace(/^\[\^([^\]]+)\]:\s*(.+)$/gm, (_m, id: string, text: string) => { footnotes.set(id, text); return ""; });
-    work = work.replace(/^\[([^\]^]+)\]:\s*(https?:\/\/\S+)(?:\s+"[^"]*")?\s*$/gm, (_m, id: string, url: string) => { linkRefs.set(id.toLowerCase(), url); return ""; });
-    work = work.replace(/\[([^\]]+)\]\[([^\]]*)\]/g, (m, text: string, id: string) => {
-      const url = linkRefs.get((id || text).toLowerCase());
-      return url ? `[${text}](${url})` : m;
-    });
-    work = work.replace(/\[\^([^\]]+)\]/g, (m, id: string) => footnotes.has(id) ? `<ref name="fn-${id}">${footnotes.get(id)}</ref>` : m);
-    const extTags: { tag: string; attrs: string; inner: string }[] = [];
-    work = work.replace(/<(poem|syntaxhighlight|source|timeline|pre|score|inputbox|categorytree|imagemap|graph|section|templatedata|charinsert|hiero|phonos|indicator|maplink)(\s[^>]*)?>([\s\S]*?)<\/\1>|<(section|categorytree|maplink)(\s[^>]*)?\/>/gi,
-      (_m, tag: string, attrs: string, inner: string, tag2: string, attrs2: string) => {
-        extTags.push({ tag: (tag ?? tag2 ?? "").toLowerCase(), attrs: attrs ?? attrs2 ?? "", inner: inner ?? "" });
-        return `\n\u0001EXTTAG${extTags.length - 1}\u0001\n`;
-      });
-    const galleries: { items: GalleryItem[]; options: GalleryOptions }[] = [];
-    work = work.replace(/<gallery([^>]*)>([\s\S]*?)<\/gallery>/gi, (_m, attrs: string, inner: string) => {
-      galleries.push(parseGalleryTag(attrs, inner));
-      return `\n\u0001GALLERY${galleries.length - 1}\u0001\n`;
-    });
-    const mapframes: { attrs: string; inner: string }[] = [];
-    work = work.replace(/<mapframe([^>]*)>([\s\S]*?)<\/mapframe>|<mapframe([^>]*)\/>/gi, (_m, attrs: string, inner: string, attrs2: string) => {
-      mapframes.push({ attrs: attrs ?? attrs2 ?? "", inner: inner ?? "" });
-      return `\n\u0001MAPFRAME${mapframes.length - 1}\u0001\n`;
-    });
-    work = work.replace(/__TOC__/g, "\n\u0001TOC\u0001\n");
-    const isDisambig = /__DISAMBIG__/.test(work);
-    const preprocessed = work
-      .replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => `<math display="block">${tex.trim()}</math>`)
-      .replace(/__[A-Z]+__/g, "")
-      .replace(/\{\{(?:DEFAULTSORT|DISPLAYTITLE):[^}]*\}\}/gi, "")
-      // == 見出し == は ## に変換しない（wikiリストの ## と衝突し、見出しが
-      // 順序リストとして描画されてしまう）。専用マーカーで保持する。
-      .replace(/^(={1,6})\s*(.+?)\s*\1$/gm, (_m, eq: string, h: string) => `\u0001H${Math.max(2, eq.length)}\u0001${h}`)
-      .replace(/^-{4,}$/gm, "---")
-      .replace(/^#REDIRECT\s+/gim, "転送先: ")
-      .replace(/^#転送\s+/gm, "転送先: ");
-    const lines = preprocessed.split("\n");
-    type Block = { kind: string; text: string; extTag?: { tag: string; attrs: string; inner: string }; mapframe?: { attrs: string; inner: string }; items?: { text: string; level: number; checked?: boolean; ordered?: boolean }[]; rows?: string[][]; aligns?: string[]; lang?: string; wikiRows?: WikiRow[]; caption?: string; sortable?: boolean; gallery?: { items: GalleryItem[]; options: GalleryOptions } };
-    const out: Block[] = [];
-    let list: NonNullable<Block["items"]> = [];
-    let table: string[][] = [];
-    let aligns: string[] = [];
-    const flush = () => {
-      if (list.length) out.push({ kind: "list", text: "", items: list });
-      list = [];
-      if (table.length) out.push({ kind: "table", text: "", rows: table, aligns });
-      table = []; aligns = [];
-    };
-    const splitRow = (t: string) => t.replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
-    for (let li = 0; li < lines.length; li++) {
-      const raw = lines[li] ?? "";
-      let t = raw.trim();
-      const extMark = /^\u0001EXTTAG(\d+)\u0001$/.exec(t);
-      if (extMark) {
-        flush();
-        out.push({ kind: "exttag", text: "", extTag: extTags[Number(extMark[1])] });
-        continue;
-      }
-      const galleryMark = /^\u0001GALLERY(\d+)\u0001$/.exec(t);
-      if (galleryMark) {
-        flush();
-        out.push({ kind: "gallery", text: "", gallery: galleries[Number(galleryMark[1])] });
-        continue;
-      }
-      const mapframeMark = /^\u0001MAPFRAME(\d+)\u0001$/.exec(t);
-      if (mapframeMark) {
-        flush();
-        out.push({ kind: "mapframe", text: "", mapframe: mapframes[Number(mapframeMark[1])] });
-        continue;
-      }
-      if (t === "\u0001TOC\u0001") {
-        flush();
-        out.push({ kind: "toc", text: "" });
-        continue;
-      }
-      if (t.startsWith("{|")) {
-        flush();
-        const sortable = /\bsortable\b/.test(t);
-        const wikiRows: WikiRow[] = [];
-        let caption: string | undefined;
-        let cur: WikiCell[] = [];
-        const pushRow = () => { if (cur.length) wikiRows.push({ cells: cur }); cur = []; };
-        const parseCell = (rawCell: string, header: boolean): WikiCell => {
-          const cell = rawCell.trim();
-          const pipe = cell.indexOf("|");
-          if (pipe > 0) {
-            const attrs = cell.slice(0, pipe);
-            if (/(colspan|rowspan|style|class|data-sort-value|align|width)\s*=/.test(attrs) && !attrs.includes("[[")) {
-              const get = (k: string) => new RegExp(`${k}="([^"]*)"`).exec(attrs)?.[1] ?? new RegExp(`${k}=([^\\s|]+)`).exec(attrs)?.[1];
-              return {
-                text: cell.slice(pipe + 1).trim(), header,
-                colspan: Number(get("colspan")) || undefined,
-                rowspan: Number(get("rowspan")) || undefined,
-                style: get("style"),
-                sortValue: get("data-sort-value"),
-              };
-            }
-          }
-          return { text: cell, header };
-        };
-        let j = li + 1;
-        let nestDepth = 0;
-        for (; j < lines.length; j++) {
-          const lt = (lines[j] ?? "").trim();
-          // 入れ子表: 内側の {| … |} はセル本文として保持し、外側の |} でだけ終了する
-          if (lt.startsWith("{|")) nestDepth++;
-          if (nestDepth > 0) {
-            if (lt.startsWith("|}")) nestDepth--;
-            if (cur.length === 0) cur.push({ text: lt, header: false });
-            else { const last = cur[cur.length - 1]; if (last) last.text += `\n${lt}`; }
-            continue;
-          }
-          if (lt.startsWith("|}")) break;
-          if (lt.startsWith("|+")) {
-            const cap = lt.slice(2).trim();
-            const pipe = cap.indexOf("|");
-            caption = pipe > 0 && /(style|class|align)\s*=/.test(cap.slice(0, pipe)) ? cap.slice(pipe + 1).trim() : cap;
-            continue;
-          }
-          if (lt.startsWith("|-")) { pushRow(); continue; }
-          if (lt.startsWith("!")) {
-            for (const c of lt.slice(1).split("!!")) cur.push(parseCell(c, true));
-            continue;
-          }
-          if (lt.startsWith("|")) {
-            for (const c of lt.slice(1).split("||")) cur.push(parseCell(c, false));
-            continue;
-          }
-          if (lt && cur.length) {
-            const last = cur[cur.length - 1];
-            if (last) last.text += `\n${lt}`;
-          }
-        }
-        pushRow();
-        out.push({ kind: "wikitable", text: "", wikiRows, caption, sortable });
-        li = j;
-        continue;
-      }
-      if (t.startsWith("{{")) {
-        let depth = 0;
-        let acc = "";
-        let j = li;
-        for (; j < lines.length; j++) {
-          const lt = (lines[j] ?? "").trim();
-          acc += (acc ? "\n" : "") + lt;
-          depth += (lt.match(/\{\{/g) ?? []).length - (lt.match(/\}\}/g) ?? []).length;
-          if (depth <= 0) break;
-        }
-        if (depth <= 0 && (isBlockTemplate(acc.slice(2, -2)) || (templates ?? parentCtx?.templates ?? {})[(splitTemplate(acc.slice(2, -2))[0] ?? "").trim().replace(/^(Template|テンプレート):/, "")] !== undefined)) {
-          flush();
-          out.push({ kind: "template", text: acc });
-          li = j;
-          continue;
-        }
-        t = acc.split("\n")[0] ?? t;
-      }
-      const defTerm = /^;\s*(.+?)\s*:\s*(.+)$/.exec(t);
-      if (defTerm) { flush(); out.push({ kind: "deflist", text: `${defTerm[1]}\t${defTerm[2]}` }); continue; }
-      if (/^;\s*\S/.test(t)) {
-        flush();
-        const term = t.replace(/^;\s*/, "");
-        const defs: string[] = [];
-        let j = li + 1;
-        for (; j < lines.length && /^:\s*/.test((lines[j] ?? "").trim()) && !/^:{2,}/.test((lines[j] ?? "").trim()); j++) {
-          defs.push((lines[j] ?? "").trim().replace(/^:\s*/, ""));
-        }
-        out.push({ kind: "deflist", text: `${term}\t${defs.join("\u0002")}` });
-        li = j - 1;
-        continue;
-      }
-      if (/^:{1,3}\s*/.test(t) && t.length > 1 && !/^:{1,3}\s*$/.test(t)) {
-        flush();
-        const depth = (/^:+/.exec(t)?.[0].length ?? 1);
-        out.push({ kind: "indent", text: t.replace(/^:{1,3}\s*/, ""), lang: String(depth) });
-        continue;
-      }
-      // 行頭スペース = preブロック（本家）
-      if (/^ \S/.test(raw) && !/^\s*[-*+]\s/.test(raw)) {
-        flush();
-        const buf: string[] = [raw.slice(1)];
-        let j = li + 1;
-        for (; j < lines.length && /^ /.test(lines[j] ?? ""); j++) buf.push((lines[j] ?? "").slice(1));
-        out.push({ kind: "pre", text: buf.join("\n") });
-        li = j - 1;
-        continue;
-      }
-      const fence = /^(```|~~~)\s*([\w+-]*)\s*$/.exec(t);
-      if (fence) {
-        flush();
-        const buf: string[] = [];
-        let j = li + 1;
-        for (; j < lines.length && !(lines[j] ?? "").trim().startsWith(fence[1] ?? "```"); j++) buf.push(lines[j] ?? "");
-        out.push({ kind: "pre", text: buf.join("\n"), lang: fence[2] || undefined });
-        li = j;
-        continue;
-      }
-      const headingMark = /^\u0001H([2-6])\u0001(.+)$/.exec(t);
-      if (headingMark) {
-        flush();
-        out.push({ kind: `h${headingMark[1]}`, text: (headingMark[2] ?? "").trim() });
-        continue;
-      }
-      // Markdown見出し（## 〜 ######）はWikiリスト判定より先に処理する。
-      // 後段の見出し判定はWikiリスト（## = 入れ子順序リスト）に先に
-      // 食われて到達不能で、Markdown式で書かれた記事の見出しが
-      // 番号付きリスト項目として本文サイズで描画されていた。
-      // SSR側（rust-backend）も # 見出しとして扱うため、そちらに合わせる。
-      const mdHeading = /^(#{2,6})\s+(.+?)\s*#*$/.exec(t);
-      if (mdHeading) {
-        flush();
-        out.push({ kind: `h${(mdHeading[1] ?? "##").length}`, text: (mdHeading[2] ?? "").trim() });
-        continue;
-      }
-      // Wikiリスト: * # の組み合わせ（入れ子・順序付き）
-      const wikiItem = /^([*#]{1,4})\s+(.*)$/.exec(t);
-      if (wikiItem && !(wikiItem[1] === "#" && /^#\s+\S+.*$/.test(t) && list.length === 0 && /^#{1}\s/.test(t) && false)) {
-        const marks = wikiItem[1] ?? "*";
-        list.push({ text: wikiItem[2] ?? "", level: marks.length - 1, ordered: marks.endsWith("#") });
-        continue;
-      }
-      const item = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(raw);
-      if (item && !(item[2] === "-" && /^---/.test(t))) {
-        const level = Math.min(4, Math.floor((item[1] ?? "").replace(/\t/g, "  ").length / 2));
-        let text = item[3] ?? "";
-        let checked: boolean | undefined;
-        const task = /^\[([ xX])\]\s+(.*)$/.exec(text);
-        if (task) { checked = (task[1] ?? "").toLowerCase() === "x"; text = task[2] ?? ""; }
-        list.push({ text, level, checked, ordered: /\d/.test(item[2] ?? "") });
-        continue;
-      }
-      if (t.includes("|") && (/^\|/.test(t) || /\|$/.test(t) || table.length > 0)) {
-        const cells = splitRow(t);
-        if (cells.every((c) => /^:?-{1,}:?$/.test(c)) && cells.length > 0) {
-          aligns = cells.map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left"));
-          continue;
-        }
-        if (cells.length >= 2 || t.startsWith("|")) { table.push(cells); continue; }
-      }
-      flush();
-      if (!t) continue;
-      // Setext見出し（=== / --- の下線）
-      const next = (lines[li + 1] ?? "").trim();
-      if (/^=+$/.test(next) || (/^-+$/.test(next) && next.length >= 2)) {
-        out.push({ kind: next.startsWith("=") ? "h1" : "h2", text: t });
-        li++;
-        continue;
-      }
-      const heading = /^(#{2,6})\s+(.+?)\s*#*$/.exec(t);
-      if (/^\[\[(ファイル|File):/.test(t)) out.push({ kind: "file", text: t });
-      else if (t === "---" || t === "***" || t === "___" || /^([-*_])(\s*\1){2,}$/.test(t)) out.push({ kind: "hr", text: "" });
-      else if (heading) out.push({ kind: `h${(heading[1] ?? "#").length}`, text: heading[2] ?? "" });
-      else if (/^>/.test(t)) {
-        const buf: string[] = [t.replace(/^>\s?/, "")];
-        let j = li + 1;
-        for (; j < lines.length && /^>/.test((lines[j] ?? "").trim()); j++) buf.push((lines[j] ?? "").trim().replace(/^>\s?/, ""));
-        out.push({ kind: "quote", text: buf.join("\n") });
-        li = j - 1;
-      }
-      else if (t.startsWith("{{") && t.endsWith("}}") && (isBlockTemplate(t.slice(2, -2)) || (templates ?? parentCtx?.templates ?? {})[(splitTemplate(t.slice(2, -2))[0] ?? "").trim().replace(/^(Template|テンプレート):/, "")] !== undefined)) out.push({ kind: "template", text: t });
-      else {
-        // 本家: 空行なしの単一改行は段落を分けず soft-wrap する
-        const prev = out[out.length - 1];
-        if (prev?.kind === "p" && li > 0 && (lines[li - 1] ?? "").trim() !== "") prev.text += ` ${t}`;
-        else out.push({ kind: "p", text: t });
-      }
-    }
-    flush();
-    // 冒頭整列（本家）: 帽子（hatnote系）を記事の一番上に、告知（ambox）をその次に。
-    // Infoboxや導入文の後ろに帽子がある記事でも表示上は冒頭に来る。
-    const firstHeading = out.findIndex((b) => /^h[1-6]$/.test(b.kind));
-    const leadEnd = firstHeading === -1 ? out.length : firstHeading;
-    const lead = out.slice(0, leadEnd);
-    const classify = (b: (typeof out)[number]): number => {
-      if (b.kind !== "template") return 2;
-      const nm = canonicalTemplate((splitTemplate(b.text.replace(/^\{\{|\}\}$/g, ""))[0] ?? "").trim());
-      if (HATNOTE_TEMPLATES.has(nm)) return 0;
-      if (AMBOX[nm] || nm === "告知" || nm === "Multiple issues") return 1;
-      return 2;
-    };
-    const sortedLead = lead
-      .map((b, i) => ({ b, i, c: classify(b) }))
-      .sort((x, y) => x.c - y.c || x.i - y.i)
-      .map((x) => x.b);
-    const result = [...sortedLead, ...out.slice(leadEnd)];
-    if (isDisambig && !result.some((b) => b.kind === "template" && /曖昧さ回避|Aimai/.test(b.text))) {
-      result.push({ kind: "template", text: "{{曖昧さ回避}}" });
-    }
-    return result;
-  }, [body]);
-
-  const tctx = useMemo<TemplateCtx>(() => parentCtx ? { ...parentCtx, nav, files: files.length ? files : parentCtx.files, lang: effLang, pageTitle: pageTitle ?? parentCtx.pageTitle, modules: modules ?? parentCtx.modules } : { nav, files, cites: [], lang: effLang, notes: [], pageTitle, templates, modules }, [nav, files, body, effLang, pageTitle, templates, modules, parentCtx]);
-  const hasReflist = /\{\{\s*(reflist|脚注|references)\s*\}\}/i.test(body);
-  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
-  const sections = useMemo(() => {
-    const out: { heading?: string; blocks: { block: (typeof blocks)[number]; index: number }[] }[] = [{ blocks: [] }];
-    blocks.forEach((b, index) => {
-      if (b.kind === "h2") out.push({ heading: b.text, blocks: [] });
-      else out[out.length - 1]?.blocks.push({ block: b, index });
-    });
-    return out;
-  }, [blocks]);
-
-  const noEditSection = body.includes("__NOEDITSECTION__");
-  // 見出しアンカー（本家形式・重複は _2…）。目次 tocEntries と同じ順序で数える。
-  const headingAnchors = useMemo(() => {
-    const map = new Map<number, string>();
-    const seen = new Map<string, number>();
-    blocks.forEach((b, idx) => {
-      const m = /^h([1-6])$/.exec(b.kind);
-      if (!m) return;
-      if (m[1] === "1") { map.set(idx, headingAnchor(b.text)); return; }
-      const plain = headingPlain(b.text);
-      const occ = (seen.get(plain) ?? 0) + 1;
-      seen.set(plain, occ);
-      map.set(idx, headingAnchor(b.text, occ));
-    });
-    return map;
-  }, [blocks]);
-  // sections は h2 で分割されるため、h2 ブロックの元インデックスを保持する
-  const sectionAnchors = useMemo(() => {
-    const anchors: (string | undefined)[] = [undefined];
-    blocks.forEach((b, idx) => {
-      if (b.kind === "h2") anchors.push(headingAnchors.get(idx));
-    });
-    return anchors;
-  }, [blocks, headingAnchors]);
-
-  const renderBlock = (b: (typeof blocks)[number], i: number) => {
-    if (b.kind === "gallery" && b.gallery)
-      return <WikiGallery key={i} items={b.gallery.items} options={b.gallery.options} files={tctx.files} nav={nav} ctx={tctx} />;
-    if (b.kind === "toc") return <Toc key={i} body={body} lang={effLang} force />;
-    if (b.kind === "mapframe" && b.mapframe)
-      return (
-        <div key={i} className="clear-both">
-          <MapFrame attrsRaw={b.mapframe.attrs} inner={b.mapframe.inner} nav={nav} />
-          <div className="clear-both" />
-        </div>
-      );
-    const headingMatch = /^h([1-6])$/.exec(b.kind);
-    if (headingMatch && b.kind !== "h2") {
-      const level = Number(headingMatch[1]);
-      const Tag = `h${level}` as "h3";
-      const anchor = headingAnchors.get(i) ?? headingAnchor(b.text);
-      const cls =
-        level === 1 ? "mt-6 mb-2 scroll-mt-[70px] text-[1.6em] font-bold"
-        : level === 3 ? "mt-5 mb-1.5 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.2em] font-bold"
-        : level === 4 ? "mt-4 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.1em] font-bold"
-        : level === 5 ? "mt-3 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.05em] font-bold"
-        : "mt-3 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[0.92em] font-bold text-[var(--dim)]";
-      return (
-        <Tag key={i} id={anchor} className={cls}>
-          <span id={`sec-${b.text}`} aria-hidden="true" />
-          <span className="min-w-0">{renderInline(b.text, nav, `h-${i}`, tctx)}</span>
-          {level >= 3 && !noEditSection && <EditMark nav={nav} section={b.text} />}
-        </Tag>
-      );
-    }
-    if (b.kind === "hr") return <hr key={i} className="my-4 border-[var(--border-light)]" />;
-    if (b.kind === "file") {
-      const inner = b.text.slice(2, -2);
-      const parts = inner.split("|");
-      const filename = (parts[0] ?? "").replace(/^(ファイル|File):/, "").trim();
-      const opts = parseFileOptions(parts.slice(1));
-      if (!opts.thumb && !opts.frame) opts.thumb = true;
-      return <FileEmbed key={i} filename={filename} options={opts} nav={nav} ctx={tctx} block />;
-    }
-    if (b.kind === "wikitable") {
-      return <WikiTable key={i} rows={b.wikiRows ?? []} caption={b.caption} sortable={b.sortable} nav={nav} tctx={tctx} idPrefix={`wt-${i}`} />;
-    }
-    if (b.kind === "template") {
-      return renderTemplate(b.text.slice(2, -2), tctx, `tpl-${i}`);
-    }
-    if (b.kind === "table") {
-      const rows: WikiRow[] = (b.rows ?? []).map((row, ri) => ({
-        cells: row.map((c) => ({ text: c, header: ri === 0 && (b.aligns?.length ?? 0) > 0 })),
-      }));
-      return <WikiTable key={i} rows={rows} sortable aligns={b.aligns} nav={nav} tctx={tctx} idPrefix={`mdt-${i}`} />;
-    }
-    if (b.kind === "list") {
-      const items = b.items ?? [];
-      const ordered = items.length > 0 && items.every((x) => x.ordered);
-      const Tag = ordered ? "ol" : "ul";
-      return (
-        <Tag key={i} className={`my-2 space-y-1 md:space-y-0.5 ${ordered ? "list-decimal pl-7" : "list-disc pl-6"}`}>
-          {items.map((item, j) => (
-            <li key={j} style={{ marginLeft: `${item.level * 1.5}em` }} className={item.checked !== undefined ? "list-none -ms-6" : undefined}>
-              {item.checked !== undefined && <input type="checkbox" checked={item.checked} readOnly className="me-1.5 align-middle" />}
-              {renderInline(item.text, nav, `${i}-${j}`, tctx)}
-            </li>
-          ))}
-        </Tag>
-      );
-    }
-    if (b.kind === "deflist") {
-      const [term, def] = b.text.split("\t");
-      const defs = (def ?? "").split("\u0002").filter(Boolean);
-      return (
-        <dl key={i} className="my-2">
-          <dt className="font-bold">{renderInline(term ?? "", nav, String(i), tctx)}</dt>
-          {defs.map((d, j) => <dd key={j} className="ms-6">{renderInline(d, nav, `${i}d${j}`, tctx)}</dd>)}
-        </dl>
-      );
-    }
-    if (b.kind === "indent") return <p key={i} className="my-2" style={{ marginLeft: `${Number(b.lang ?? 1) * 1.5}em` }}>{renderInline(b.text, nav, String(i), tctx)}</p>;
-    if (b.kind === "exttag" && b.extTag) {
-      const { tag, attrs, inner } = b.extTag;
-      if (tag === "poem") {
-        return (
-          <div key={i} className="poem my-3 ms-6 leading-[1.8]">
-            {inner.replace(/^\n+|\n+$/g, "").split("\n").map((line, j) => (
-              <p key={j} className="my-0">{line.trim() ? renderInline(line, nav, `${i}-${j}`, tctx) : "\u00a0"}</p>
-            ))}
-          </div>
-        );
-      }
-      if (tag === "syntaxhighlight" || tag === "source" || tag === "pre" || tag === "score") {
-        const langAttr = /lang="([^"]*)"/.exec(attrs)?.[1];
-        return (
-          <div key={i} className="my-3">
-            {langAttr && <div className="border border-b-0 border-[var(--border-light)] bg-[var(--surface-2)] px-3 py-0.5 font-mono text-[0.78em] text-[var(--dim)]">{langAttr}</div>}
-            <pre className="overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.9em]"><code>{inner.replace(/^\n+|\n+$/g, "")}</code></pre>
-          </div>
-        );
-      }
-      if (tag === "timeline") return <EasyTimeline key={i} source={inner} nav={nav} ctx={tctx} />;
-      if (tag === "inputbox") {
-        return (
-          <form key={i} className="my-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); const v = new FormData(e.currentTarget).get("q"); if (typeof v === "string" && v) nav.go({ type: "search", query: v }); }}>
-            <input name="q" className="border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5" placeholder={tr(UI_LANG, "検索")} />
-            <button type="submit" className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 font-bold">{tr(UI_LANG, "検索")}</button>
-          </form>
-        );
-      }
-      if (tag === "categorytree") {
-        const cat = inner.trim() || (/category="([^"]*)"/.exec(attrs)?.[1] ?? "");
-        return <p key={i}><ALink nav={nav} view={{ type: "specialPage", name: "categorytree", param: cat || undefined }} className="wiki-link">{tr(UI_LANG, "カテゴリツリー")}{cat ? `: ${cat}` : ""}</ALink></p>;
-      }
-      if (tag === "imagemap") {
-        const firstLine = inner.trim().split("\n")[0] ?? "";
-        const fname = firstLine.replace(/^(ファイル|File|Image):/, "").split("|")[0]?.trim() ?? "";
-        return fname ? <FileEmbed key={i} filename={fname} options={parseFileOptions(firstLine.split("|").slice(1))} nav={nav} ctx={tctx} block /> : null;
-      }
-      if (tag === "graph") {
-        return <pre key={i} className="my-3 overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.85em]">{inner.trim()}</pre>;
-      }
-      // section / templatedata / charinsert / hiero / phonos / indicator / maplink: 表示なし・本文のみ
-      return inner.trim() ? <p key={i} className="my-2">{renderInline(inner.trim(), nav, String(i), tctx)}</p> : null;
-    }
-    if (b.kind === "pre")
-      return (
-        <div key={i} className="my-3">
-          {b.lang && <div className="border border-b-0 border-[var(--border-light)] bg-[var(--surface-2)] px-3 py-0.5 font-mono text-[0.78em] text-[var(--dim)]">{b.lang}</div>}
-          <pre className="overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.9em]"><code className={b.lang ? `language-${b.lang}` : undefined}>{b.text}</code></pre>
-        </div>
-      );
-    if (b.kind === "quote")
-      return (
-        <blockquote key={i} className="my-4 ml-6 md:ml-10">
-          {b.text.split("\n").filter(Boolean).map((line, j) => (
-            <p key={j} className="my-1">{renderInline(line.replace(/^>\s?/, ""), nav, `${i}-${j}`, tctx)}</p>
-          ))}
-        </blockquote>
-      );
+  const query = useQuery({
+    queryKey: ["renderWikitext", effLang, pageTitle ?? "", body],
+    queryFn: () => api.renderWikitext({ body, title: pageTitle, language: effLang }),
+    enabled: body.trim().length > 0,
+    staleTime: Infinity,
+  });
+  if (!body.trim()) return null;
+  if (query.isPending) {
+    return <p className="py-2 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>;
+  }
+  if (query.error || !query.data?.html) {
     return (
-      <p key={i} className="my-2">
-        {renderInline(b.text, nav, String(i), tctx)}
+      <p className="py-2 text-[var(--dim)]">
+        {tr(UI_LANG, "本文を表示できませんでした。再読み込みしてください。")}
       </p>
     );
-  };
-
-  // 再描画で脚注が重複登録されないよう、最上位描画の開始時にリセットする
-  if (!parentCtx) { tctx.cites.length = 0; if (tctx.notes) tctx.notes.length = 0; }
-  return (
-    <div className="mw-parser-output leading-[1.65]">
-      {sections.map((sec, si) => {
-        if (!sec.heading) {
-          if (!showToc)
-            return <div key={si}>{sec.blocks.map(({ block, index }) => renderBlock(block, index))}</div>;
-          // 目次は本文内（リード後・最初の見出し前）に本家旧Vector形式で置く。
-          // 左サイドバーには出さない。__TOC__ 指定時は本文中の位置が優先される。
-          const firstHeading = sec.blocks.findIndex(({ block }) => /^h[1-6]$/.test(block.kind));
-          const lead = firstHeading === -1 ? sec.blocks : sec.blocks.slice(0, firstHeading);
-          const rest = firstHeading === -1 ? [] : sec.blocks.slice(firstHeading);
-          return (
-            <div key={si}>
-              {lead.map(({ block, index }) => renderBlock(block, index))}
-              <div>
-                <Toc body={body} lang={effLang} />
-              </div>
-              {rest.map(({ block, index }) => renderBlock(block, index))}
-            </div>
-          );
-        }
-        const isCollapsed = collapsed.has(si);
-        return (
-          <section key={si}>
-            <h2 id={sectionAnchors[si] ?? headingAnchor(sec.heading)} className={`${H2_CLASS} scroll-mt-[70px]`}>
-              <span id={`sec-${sec.heading}`} aria-hidden="true" />
-              <button
-                type="button"
-                aria-expanded={!isCollapsed}
-                aria-label={tr(UI_LANG, "「{0}」セクションを開閉する", sec.heading)}
-                className="flex min-w-0 flex-1 items-center gap-1 text-left md:cursor-default"
-                onClick={() =>
-                  setCollapsed((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(si)) next.delete(si);
-                    else next.add(si);
-                    return next;
-                  })
-                }
-              >
-                <span
-                  aria-hidden="true"
-                  className={`-ms-1 shrink-0 text-[var(--dim)] transition-transform md:hidden ${isCollapsed ? "-rotate-90" : ""}`}
-                >
-                  <Icon d={ICONS.chevron} className="h-5 w-5" />
-                </span>
-                <span className="min-w-0">{renderInline(sec.heading, nav, `h2-${si}`, tctx)}</span>
-              </button>
-              {!noEditSection && <EditMark nav={nav} section={sec.heading} />}
-            </h2>
-            <div className={isCollapsed ? "hidden md:block" : undefined}>
-              {sec.blocks.map(({ block, index }) => renderBlock(block, index))}
-            </div>
-          </section>
-        );
-      })}
-      {!hasReflist && tctx.cites.length > 0 && (
-        <section>
-          <h2 id={headingAnchor(t(effLang, "references"))} className={`${H2_CLASS} scroll-mt-[70px]`}>
-            <span id="sec-参考文献" aria-hidden="true" />
-            <span>{t(effLang, "references")}</span>
-            {!noEditSection && <EditMark nav={nav} section={t(effLang, "references")} />}
-          </h2>
-          <ReferenceList cites={tctx.cites} nav={nav} ctx={tctx} />
-        </section>
-      )}
-    </div>
-  );
+  }
+  return <ServerHtml html={query.data.html} />;
 }
 
 function headings(body: string): { level: number; text: string }[] {
@@ -8110,140 +7188,6 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
 
 /* ---------- article ---------- */
 
-function Infobox({ data, nav, body }: { data: ArticleData; nav: Nav; body?: string }) {
-  /* 本家Infoboxは記事内容の情報だけ。カテゴリ・版・最終編集者等の記事情報は
-     フッター（最終更新・カテゴリ）と特別:ページ情報に寄せる。 */
-  const a = data.article;
-  const img = data.files.find((f) => f.placement === "infobox");
-  if (!img) return null;
-  // 本文記法 [[ファイル:名前|thumb|...]] で埋め込み済みなら二重表示しない
-  const src = body ?? data.body;
-  if (src.includes(`[[ファイル:${img.filename}`) || src.includes(`[[File:${img.filename}`)
-    || src.includes(`画像=${img.filename}`) || src.includes(`image=${img.filename}`)
-    || src.includes(`国旗=${img.filename}`)) return null;
-  const url = fileUrl(img);
-  return (
-    <aside
-      aria-label={tr(UI_LANG, "{0}の情報ボックス", a.title)}
-      className="infobox mb-4 w-full border border-[var(--border)] bg-[var(--surface)] text-[14px] leading-[1.5] md:float-end md:clear-end md:ms-5 md:w-[300px] md:text-[0.9em]"
-    >
-      <p className="bg-[var(--infobox-head)] px-2 py-1.5 text-center font-bold">{a.title}</p>
-      <figure className="px-2 py-2">
-        {url && mediaKind(img) !== "image" ? (
-          <MediaPlayer file={img} />
-        ) : (
-          <button
-            type="button"
-            className="block w-full"
-            aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", img.filename)}
-            onClick={() => nav.go({ type: "file", filename: img.filename })}
-          >
-            {url ? (
-              <img src={url} alt={img.caption} className="block h-auto w-full bg-white" loading="lazy" />
-            ) : (
-              <span className="flex h-28 items-center justify-center bg-[var(--surface-2)] text-[var(--dim)]">
-                <Icon d={ICONS.image} className="h-10 w-10" />
-              </span>
-            )}
-          </button>
-        )}
-        <figcaption className="px-1 pt-1.5 text-center text-[12.5px] leading-[1.45]">
-          {img.placement_caption ?? img.caption}
-        </figcaption>
-      </figure>
-    </aside>
-  );
-}
-
-function Toc({ body, lang = UI_LANG, force = false }: { body: string; lang?: string; force?: boolean }) {
-  const [open, setOpen] = useState(
-    () => typeof window === "undefined" || window.innerWidth >= 768,
-  );
-  const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
-  const mode = tocMode(body);
-  const items = tocEntries(body);
-  // __NOTOC__ は常に非表示。__TOC__ は本文中の位置（force）でのみ表示し、
-  // 通常位置では二重表示しない。自動表示は見出し4つ以上（本家）。
-  if (mode === "none" || items.length === 0) return null;
-  if (mode === "inline" && !force) return null;
-  if (!force && !tocVisible(body)) return null;
-  const hasChildren = (idx: number) => (items[idx + 1]?.level ?? 0) > (items[idx]?.level ?? 0);
-  const visible: { entry: TocEntry; idx: number }[] = [];
-  let hideBelow = Infinity;
-  items.forEach((entry, idx) => {
-    if (entry.level > hideBelow) return;
-    hideBelow = Infinity;
-    visible.push({ entry, idx });
-    if (collapsed.has(idx)) hideBelow = entry.level;
-  });
-  return (
-    <nav
-      id="toc"
-      aria-label={t(lang, "contents")}
-      className="toc my-3 border-y border-[var(--border-light)] py-1 md:my-4 md:inline-block md:min-w-[240px] md:max-w-full md:border md:border-[var(--border)] md:bg-[var(--surface)] md:px-4 md:py-2.5 md:text-[0.95em]"
-    >
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen(!open)}
-        className="flex h-11 w-full items-center justify-between text-[15px] font-bold md:hidden"
-      >
-        {t(lang, "contents")}
-        <span aria-hidden="true" className={`text-[var(--dim)] transition-transform ${open ? "rotate-180" : ""}`}>
-          <Icon d={ICONS.chevron} className="h-5 w-5" />
-        </span>
-      </button>
-      <p className="hidden text-center font-bold md:block">
-        {t(lang, "contents")}{" "}
-        <button
-          type="button"
-          className="wiki-link text-[0.85em] font-normal"
-          aria-expanded={open}
-          onClick={() => setOpen(!open)}
-        >
-          [{open ? t(lang, "hide") : t(lang, "show")}]
-        </button>
-      </p>
-      {open && (
-        <ol className="pb-2 md:mt-1.5 md:space-y-0.5 md:pb-0">
-          {visible.map(({ entry, idx }) => (
-            <li
-              key={`${entry.anchor}-${idx}`}
-              className="toclevel flex items-baseline gap-1"
-              style={{ paddingInlineStart: `${Math.max(0, entry.level - 2) * 1.4}em` }}
-            >
-              {hasChildren(idx) ? (
-                <button
-                  type="button"
-                  aria-expanded={!collapsed.has(idx)}
-                  aria-label={tr(UI_LANG, collapsed.has(idx) ? "「{0}」の小節を展開する" : "「{0}」の小節を折りたたむ", entry.text)}
-                  className="shrink-0 text-[0.8em] text-[var(--dim)]"
-                  onClick={() =>
-                    setCollapsed((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(idx)) next.delete(idx);
-                      else next.add(idx);
-                      return next;
-                    })
-                  }
-                >
-                  {collapsed.has(idx) ? "▸" : "▾"}
-                </button>
-              ) : (
-                <span aria-hidden="true" className="w-[0.8em] shrink-0" />
-              )}
-              <a href={`#${entry.anchor}`} className="wiki-link block py-1.5 text-[15px] md:py-0 md:text-[1em]">
-                <span className="tocnumber me-1.5 text-[var(--dim)] md:text-[var(--text)]">{entry.number}</span>
-                <span className="toctext">{entry.text}</span>
-              </a>
-            </li>
-          ))}
-        </ol>
-      )}
-    </nav>
-  );
-}
-
 function diffLines(oldText: string, newText: string): { kind: "same" | "del" | "add"; text: string }[] {
   const a = oldText.split("\n");
   const b = newText.split("\n");
@@ -8547,13 +7491,6 @@ function revisionHidden(r: ArticleData["revisions"][number]): Required<Pick<Revi
     hidden_author: Boolean(x.hidden_author ?? x.user_hidden ?? hidden),
   };
 }
-type CategoryInfo = {
-  name: string;
-  parents?: string[];
-  children?: string[];
-  members?: { slug: string; title: string; sort_key?: string | null }[];
-  subcategories?: { name: string; page_slug?: string | null }[];
-};
 
 /* Minerva下部固定バー（モバイルのみ）: 目次 / 履歴 / 言語 / ウォッチ / 共有 */
 function MobileBottomBar({ slug, title, body, translations, nav, onHistory }: {
@@ -8751,13 +7688,6 @@ function ArticleView({
   const bodyHidden = Boolean((data as ArticleData & { body_hidden?: boolean }).body_hidden);
   const shownBody = oldHidden?.hidden_text || bodyHidden ? "" : oldRevision?.body ?? data.body;
   const articleExtra = a as typeof a & ArticleExtra;
-  const categoryInfo = (data as ArticleData & { category_info?: CategoryInfo | null }).category_info ?? null;
-  const related = (home?.articles ?? []).filter((x) => categoryNames(x).some((c) => categoryNames(a).includes(c)) && x.language === a.language && x.id !== a.id);
-  const embeddedInBody = (f: WikiFile) =>
-    shownBody.includes(`[[ファイル:${f.filename}`) || shownBody.includes(`[[File:${f.filename}`);
-  const thumbs = data.files.filter((f) => f.placement === "thumb" && !embeddedInBody(f));
-  const galleryFiles = data.files.filter((f) => f.placement === "gallery" && !embeddedInBody(f));
-  const isStub = a.page_type === "article" && a.body_length < 900 && !/\{\{\s*([^}|]*-stub|Stub|スタブ|書きかけ)/i.test(shownBody);
 
   if (a.page_type === "redirect" && a.redirect_to && tab === "body" && depth < 3 && !redirectNo) {
     return <ArticleView slug={a.redirect_to} home={home} nav={nav} redirectFrom={a.title} depth={depth + 1} />;
@@ -8775,7 +7705,6 @@ function ArticleView({
 
   const displayTitle = tab === "talk" && namespaceOfTitle(a.title) !== "talk" ? `${t(L, "talk")}:${a.title}` : a.title;
   const titleCoord = tab === "body" ? extractTitleCoord(shownBody) : null;
-  const moduleSummaries = (home?.articles ?? []).filter((x) => isModuleTitle(x.title));
   return (
     <article lang={a.language} dir={isRTL(a.language) ? "rtl" : "ltr"} className="pb-16 md:pb-0">
       <PageTabs
@@ -8946,52 +7875,6 @@ function ArticleView({
               {tr(UI_LANG, "このページの最新版は非表示になっています。本文は表示されません。版履歴で非表示の記録を確認できます。")}
             </NoticeBox>
           )}
-          {categoryInfo && (
-            <div className="mt-3 border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2.5 text-[0.95em]">
-              {(categoryInfo.parents?.length ?? 0) > 0 && (
-                <p>
-                  <span className="font-bold">{tr(UI_LANG, "上位カテゴリ:")}</span>{" "}
-                  {categoryInfo.parents?.map((parent, i) => (
-                    <span key={parent}>
-                      {i > 0 && <span className="mx-1 text-[var(--dim)]">|</span>}
-                      <ALink nav={nav} view={{ type: "category", name: parent }} className="wiki-link">
-                        {tr(UI_LANG, "カテゴリ:{0}", parent)}
-                      </ALink>
-                    </span>
-                  ))}
-                </p>
-              )}
-              {((categoryInfo.subcategories?.length ?? 0) > 0 || (categoryInfo.children?.length ?? 0) > 0) && (
-                <>
-                  <h2 className={H2_CLASS}><span>{tr(UI_LANG, "「{0}」カテゴリにあるサブカテゴリ", categoryInfo.name)}</span></h2>
-                  <ul className="list-disc space-y-1 pl-6">
-                    {(categoryInfo.subcategories?.length ? categoryInfo.subcategories : (categoryInfo.children ?? []).map((name) => ({ name }))).map((sub) => (
-                      <li key={sub.name}>
-                        <ALink nav={nav} view={{ type: "category", name: sub.name }} className="wiki-link">
-                          {tr(UI_LANG, "カテゴリ:{0}", sub.name)}
-                        </ALink>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-              {(categoryInfo.members?.length ?? 0) > 0 && (
-                <>
-                  <h2 className={H2_CLASS}><span>{tr(UI_LANG, "「{0}」カテゴリにあるページ", categoryInfo.name)}</span></h2>
-                  <ul className="list-disc space-y-1 pl-6">
-                    {[...(categoryInfo.members ?? [])].sort((x, y) => (x.sort_key ?? x.title).localeCompare(y.sort_key ?? y.title, UI_LANG)).map((member) => (
-                      <li key={member.slug}>
-                        <ALink nav={nav} view={{ type: "article", slug: member.slug }} className="wiki-link">
-                          {member.title}
-                        </ALink>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-            </div>
-          )}
-
           {oldRevision && (
             <p className="mt-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[0.95em]">
               {tr(UI_LANG, "これは版{0}（{1}、{2}）の表示です。", oldRevision.version, oldHidden?.hidden_author ? tr(UI_LANG, "非表示") : oldRevision.author, fmtDateLang(oldRevision.created_at, L))}
@@ -9002,97 +7885,18 @@ function ArticleView({
             </p>
           )}
 
-          <div className="mt-3 flex flex-col md:block">
-            <div className="order-2 md:order-none">
-              <Infobox data={data} nav={nav} body={shownBody} />
-            </div>
-            <p className="order-1 my-2 leading-[1.65] md:order-none">
-              <strong>{a.title}</strong>
-              {a.language === "ja" ? tr(UI_LANG, "は、{0}", plainSummary(a.summary)) : ` — ${plainSummary(a.summary)}`}
-            </p>
-            <div className="order-3 md:order-none">
-              {thumbs.map((f) => (
-                <ThumbFigure key={f.id} file={f} nav={nav} />
-              ))}
-              <Markdown body={shownBody} nav={nav} files={home?.files ?? data.files} lang={L} pageTitle={a.title} templates={templateMapOf(home)} modules={moduleSummaries} showToc />
-              <div className="clear-both" />
-              {galleryFiles.length > 0 && (
-                <>
-                  <h2 id={headingAnchor(lbl(L, "gallery"))} className={`${H2_CLASS} scroll-mt-[70px]`}>
-                    <span id="sec-ギャラリー" aria-hidden="true" />
-                    <span>{lbl(L, "gallery")}</span>
-                    <EditMark nav={nav} />
-                  </h2>
-                  <Gallery files={galleryFiles} nav={nav} />
-                </>
-              )}
-              {isStub && (
-                <NoticeBox icon={ICONS.pencil} tone="stub">
-                  {L === "ja" ? (
-                    <>
-                      {tr(UI_LANG, "この項目は")}<strong>{tr(UI_LANG, "書きかけ")}</strong>{tr(UI_LANG, "です（本文{0}文字）。加筆・訂正できるMuseは", a.body_length)}
-                      <ALink nav={nav} view={{ type: "join" }} className="wiki-link">
-                        参加方法
-                      </ALink>
-                      {tr(UI_LANG, "を参照してください。")}
-                    </>
-                  ) : (
-                    <>This article is a <strong>stub</strong> ({fmtNumLang(a.body_length, L)} {lbl(L, "characters")}).</>
-                  )}
-                </NoticeBox>
-              )}
-              {data.incoming_links.length > 0 && (
-                <p className="mt-4 text-[0.9em] text-[var(--dim)]">
-                  {lbl(L, "incoming")}:{" "}
-                  {data.incoming_links.map((t, i) => (
-                    <span key={t}>
-                      {i > 0 && " ・ "}
-                      <WLink title={t} nav={nav} />
-                    </span>
-                  ))}
-                </p>
-              )}
-              {categoryNames(a).map((c) => (<Navbox key={c} title={c} articles={(home?.articles ?? []).filter((x) => inCategory(x, c) && x.language === a.language)} nav={nav} />))}
-            </div>
-            <div className="clear-both" />
-          </div>
-
-          {related.length > 0 && (
-            <>
-                            <h2 id={headingAnchor(t(L, "seeAlso"))} className={`${H2_CLASS} scroll-mt-[70px]`}>
-                <span id="sec-関連項目" aria-hidden="true" />
-                <span>{t(L, "seeAlso")}</span>
-                <EditMark nav={nav} />
-              </h2>
-              <ul className="list-disc space-y-0.5 pl-6">
-                {related.map((r) => (
-                  <li key={r.id}>
-                    <WLink title={r.title} nav={nav} />
-                  </li>
-                ))}
-              </ul>
-            </>
+          {/* 描画一本化: 要約リード・Infobox・本文・目次・カテゴリ情報・
+              ギャラリー・スタブ告知・被リンク・Navbox・関連項目・最終更新・
+              カテゴリ行まで、SSRと同一のサーバー生成HTMLを表示する。
+              Reactは記事本文を再パース・再描画しない。旧版だけ
+              renderWikitext で同じ描画器のHTMLを受け取る。 */}
+          {oldRevision ? (
+            <Markdown body={shownBody} nav={nav} lang={L} pageTitle={a.title} />
+          ) : data.html ? (
+            <ServerHtml html={data.html} />
+          ) : (
+            <Markdown body={shownBody} nav={nav} lang={L} pageTitle={a.title} />
           )}
-
-          <p className="mt-8 flex items-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-[13px] text-[var(--dim)] md:border-t-0 md:pt-0 md:text-[0.85em]">
-            <span aria-hidden="true" className="md:hidden">
-              <Icon d={ICONS.clock} className="h-4 w-4" />
-            </span>
-            <span>
-              {t(L, "lastUpdated")} {fmtDateLang(a.updated_at, L)} （{a.last_author} ・ {lbl(L, "version")}{fmtNumLang(a.version, L)}）
-            </span>
-          </p>
-          <p className="mt-2 border-t border-[var(--border-subtle)] pt-3 text-[14px] md:border md:border-[var(--border)] md:bg-[var(--surface)] md:px-3 md:py-1.5 md:text-[0.9em]">
-            {t(L, "category")}:{" "}
-            {categoryNames(a).map((c, i) => (
-              <span key={c}>
-                {i > 0 && <span className="mx-1 text-[var(--dim)]">|</span>}
-                <ALink nav={nav} view={{ type: "category", name: c }} className="wiki-link">
-                  {c}
-                </ALink>
-              </span>
-            ))}
-          </p>
         </div>
       )}
 
@@ -14697,7 +13501,7 @@ function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav })
   );
 }
 
-function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) {
+function PrintView({ slug, nav }: { slug: string; home: Home; nav: Nav }) {
   const query = useQuery({
     queryKey: ["article", slug],
     queryFn: () => api.getArticle({ slug }),
@@ -14760,47 +13564,11 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
           {tr(UI_LANG, "出典: Museだけが編集できる百科事典『Musepedia』「{0}」版{1}（{2}、{3}）", a.title, a.version, fmtDate(a.updated_at), a.last_author)}
         </p>
       </section>
-      {tocEntries(data.body).length > 0 && (
-        <nav className="print-toc mt-6" aria-label={t(nav.lang, "contents")}>
-          <h2 className="font-serif-jp border-b border-[#a2a9b1] pb-1 text-[1.4em] font-normal">{t(nav.lang, "contents")}</h2>
-          <ol className="mt-2 space-y-1">
-            {tocEntries(data.body).map((entry, i) => (
-              <li key={`${entry.anchor}-${i}`} style={{ paddingInlineStart: `${Math.max(0, entry.level - 2) * 1.4}em` }}>
-                <span className="me-2 text-[#54595d]">{entry.number}</span>{entry.text}
-              </li>
-            ))}
-          </ol>
-        </nav>
-      )}
-      {!data.body.includes(plainSummary(a.summary).slice(0, 40)) && (
-        <p className="mt-3 leading-[1.7]">
-          <strong>{a.title}</strong>{tr(UI_LANG, "は、{0}", plainSummary(a.summary))}
-        </p>
-      )}
-      {data.files
-        .filter((f) => f.placement !== "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`))
-        .map((f) => (
-          <ThumbFigure key={f.id} file={f} nav={nav} />
-        ))}
-      <Markdown body={data.body} nav={nav} files={home.files} templates={templateMapOf(home)} modules={home.articles.filter((x) => isModuleTitle(x.title))} pageTitle={a.title} />
-      <div className="clear-both" />
-      {data.files.some((f) => f.placement === "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`)) && (
-        <>
-          <h2 className={H2_CLASS}><span>{tr(UI_LANG, "ギャラリー")}</span></h2>
-          <Gallery files={data.files.filter((f) => f.placement === "gallery" && !data.body.includes(`[[ファイル:${f.filename}`) && !data.body.includes(`[[File:${f.filename}`))} nav={nav} />
-        </>
-      )}
-      {data.sources.length > 0 && (
-        <section className="print-sources">
-          <h2 className={H2_CLASS}><span>{tr(UI_LANG, "出典")}</span></h2>
-          <ol className="list-decimal space-y-1 pl-8 text-[0.95em]">
-            {data.sources.map((x, i) => (
-              <li key={i}>
-                {x.url ? <ExtLink href={x.url}>{x.label}</ExtLink> : x.label}
-              </li>
-            ))}
-          </ol>
-        </section>
+      {/* 描画一本化: 印刷表示もサーバー生成の記事フラグメントを使う */}
+      {data.html ? (
+        <ServerHtml html={data.html} />
+      ) : (
+        <Markdown body={data.body} nav={nav} lang={a.language} pageTitle={a.title} />
       )}
       <footer className="print-footer mt-6 border-t border-[#c8ccd1] pt-3 text-[0.85em] text-[#54595d]">
         <p>{tr(UI_LANG, "カテゴリ: {0} ・ ※ Meta公式サイトではありません。", categoryNames(a).join("、"))}</p>
