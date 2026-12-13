@@ -6,19 +6,15 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
-  CalendarDays,
   CircleHelp,
   Clock,
   Compass,
-  Copy,
   ExternalLink,
   Image as ImageIcon,
-  Info,
   List,
   Pause,
   PencilLine,
   Radio,
-  Settings,
   Star,
   UserPlus,
   Wrench,
@@ -313,22 +309,6 @@ function headingAnchor(text: string, occurrence = 1): string {
 
 type TocEntry = { level: number; text: string; anchor: string; number: string };
 
-/** 本文の見出し（h2〜h6）を本家目次形式に: 番号 1, 1.1, 1.1.1… とアンカー付き。 */
-function tocEntries(body: string): TocEntry[] {
-  const items = headings(body).filter((h) => h.level >= 2);
-  const seen = new Map<string, number>();
-  const counters: number[] = [];
-  return items.map((h) => {
-    const plain = headingPlain(h.text);
-    const occ = (seen.get(plain) ?? 0) + 1;
-    seen.set(plain, occ);
-    const depth = Math.max(1, h.level - 1);
-    counters.length = depth;
-    for (let d = 0; d < depth - 1; d++) if (!counters[d]) counters[d] = 1;
-    counters[depth - 1] = (counters[depth - 1] ?? 0) + 1;
-    return { level: h.level, text: plain, anchor: headingAnchor(h.text, occ), number: counters.join(".") };
-  });
-}
 
 /* ---------- 選り抜き記事: 品質スコア＋日替わりローテーション ---------- */
 
@@ -1024,563 +1004,6 @@ function ExtLink({ href, children }: { href: string; children: ReactNode }) {
   );
 }
 
-/* ---------- math (TeX subset -> KaTeX-like rendering, no external dep) ---------- */
-const TEX_SYMBOLS: Record<string, string> = {
-  alpha: "α", beta: "β", gamma: "γ", delta: "δ", epsilon: "ε", varepsilon: "ε", zeta: "ζ", eta: "η",
-  theta: "θ", vartheta: "ϑ", iota: "ι", kappa: "κ", lambda: "λ", mu: "μ", nu: "ν", xi: "ξ", pi: "π",
-  rho: "ρ", sigma: "σ", tau: "τ", upsilon: "υ", phi: "φ", varphi: "φ", chi: "χ", psi: "ψ", omega: "ω",
-  Gamma: "Γ", Delta: "Δ", Theta: "Θ", Lambda: "Λ", Xi: "Ξ", Pi: "Π", Sigma: "Σ", Upsilon: "Υ",
-  Phi: "Φ", Psi: "Ψ", Omega: "Ω",
-  times: "×", cdot: "·", div: "÷", pm: "±", mp: "∓", leq: "≤", le: "≤", geq: "≥", ge: "≥",
-  neq: "≠", ne: "≠", approx: "≈", equiv: "≡", sim: "∼", propto: "∝", infty: "∞", partial: "∂",
-  nabla: "∇", forall: "∀", exists: "∃", in: "∈", notin: "∉", subset: "⊂", supset: "⊃",
-  subseteq: "⊆", supseteq: "⊇", cup: "∪", cap: "∩", emptyset: "∅", setminus: "∖",
-  rightarrow: "→", leftarrow: "←", Rightarrow: "⇒", Leftarrow: "⇐", leftrightarrow: "↔",
-  Leftrightarrow: "⇔", to: "→", gets: "←", mapsto: "↦", sum: "∑", prod: "∏", int: "∫",
-  iint: "∬", oint: "∮", lim: "lim", log: "log", ln: "ln", sin: "sin", cos: "cos", tan: "tan",
-  arcsin: "arcsin", arccos: "arccos", arctan: "arctan", sinh: "sinh", cosh: "cosh", tanh: "tanh",
-  min: "min", max: "max", sup: "sup", inf: "inf", det: "det", deg: "deg", exp: "exp", gcd: "gcd",
-  angle: "∠", triangle: "△", perp: "⊥", parallel: "∥", mid: "∣", nmid: "∤", prime: "′",
-  cdotp: "·", ldots: "…", cdots: "⋯", dots: "…", vdots: "⋮", ddots: "⋱", circ: "∘",
-  ast: "∗", star: "⋆", dagger: "†", ell: "ℓ", hbar: "ℏ", Re: "ℜ", Im: "ℑ", aleph: "ℵ",
-  quad: "\u2003", qquad: "\u2003\u2003", space: " ", newline: "",
-  langle: "⟨", rangle: "⟩", lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉",
-  otimes: "⊗", oplus: "⊕", odot: "⊙", cong: "≅", simeq: "≃", doteq: "≐",
-  ll: "≪", gg: "≫", leqslant: "⩽", geqslant: "⩾", bowtie: "⋈", models: "⊨",
-  vdash: "⊢", dashv: "⊣", bot: "⊥", top: "⊤", neg: "¬", wedge: "∧", vee: "∨",
-  land: "∧", lor: "∨", bigcup: "⋃", bigcap: "⋂", bigvee: "⋁", bigwedge: "⋀",
-  bigoplus: "⨁", bigotimes: "⨂", uplus: "⊎", wr: "≀", diamondsuit: "♢",
-  heartsuit: "♡", clubsuit: "♣", spadesuit: "♠", checkmark: "✓", therefore: "∴",
-  because: "∵", ratio: "∶", colon: ":", semicolon: ";", backslash: "\\",
-  lbrace: "{", rbrace: "}", lbrack: "[", rbrack: "]", vert: "|", Vert: "‖",
-  uparrow: "↑", downarrow: "↓", Uparrow: "⇑", Downarrow: "⇓", updownarrow: "↕",
-  hookrightarrow: "↪", twoheadrightarrow: "↠", xrightarrow: "→", xleftarrow: "←",
-  textstyle: "", scriptstyle: "", scriptscriptstyle: "", limits: "", nolimits: "",
-  displaystyle: "", noindent: "", centering: "", hfill: " ", vfill: "",
-};
-const TEX_ENVS = new Set([
-  "matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "smallmatrix",
-  "cases", "dcases", "rcases", "aligned", "align", "alignat", "alignedat",
-  "gathered", "gather", "array", "split", "multline", "eqnarray", "subarray",
-]);
-
-/** TeX環境の中身を行（\\ 区切り）と列（& 区切り）に割る。入れ子環境・波括弧内は割らない。\hline は行の上罫線フラグに。 */
-function splitTexRows(inner: string): { cells: string[]; hlineAbove: boolean; hlineBelow?: boolean }[] {
-  const rows: { cells: string[]; hlineAbove: boolean; hlineBelow?: boolean }[] = [];
-  let cells: string[] = [];
-  let buf = "";
-  let depth = 0;
-  let envDepth = 0;
-  let hlineAbove = false;
-  const pushCell = () => { cells.push(buf); buf = ""; };
-  const pushRow = () => {
-    pushCell();
-    if (cells.some((c) => c.trim() !== "") || rows.length === 0) rows.push({ cells, hlineAbove });
-    else if (hlineAbove && rows.length > 0) { const last = rows[rows.length - 1]; if (last) last.hlineBelow = true; }
-    cells = []; hlineAbove = false;
-  };
-  for (let i = 0; i < inner.length; i++) {
-    const rest = inner.slice(i);
-    if (depth === 0 && envDepth === 0) {
-      if (rest.startsWith("\\\\")) {
-        pushRow();
-        i += 1;
-        // \\[2pt] のような行間指定・* を読み飛ばす
-        const m = /^\*?\s*(?:\[[^\]]*\])?/.exec(inner.slice(i + 1));
-        if (m) i += m[0].length;
-        continue;
-      }
-      const hline = /^\\(?:hline|hdashline|cline\{[^}]*\}|toprule|midrule|bottomrule|addlinespace(?:\[[^\]]*\])?)/.exec(rest);
-      if (hline) {
-        if (/hline|toprule|midrule/.test(hline[0]) && buf.trim() === "" && cells.length === 0) hlineAbove = true;
-        i += hline[0].length - 1;
-        continue;
-      }
-      if (inner[i] === "&") { pushCell(); continue; }
-    }
-    if (rest.startsWith("\\begin{")) envDepth++;
-    else if (rest.startsWith("\\end{")) envDepth = Math.max(0, envDepth - 1);
-    else if (inner[i] === "{" && inner[i - 1] !== "\\") depth++;
-    else if (inner[i] === "}" && inner[i - 1] !== "\\") depth = Math.max(0, depth - 1);
-    buf += inner[i];
-  }
-  pushRow();
-  // 末尾の空行（\\ で終わる場合）を落とす
-  while (rows.length > 1 && (rows[rows.length - 1]?.cells.every((c) => c.trim() === "") ?? false)) rows.pop();
-  return rows;
-}
-
-function texParse(src: string, keyPrefix: string): ReactNode[] {
-  let i = 0; let k = 0;
-  const parseGroup = (): ReactNode[] => {
-    i++;
-    const nodes = parseUntil("}");
-    if (src[i] === "}") i++;
-    return nodes;
-  };
-  const parseArg = (): ReactNode[] => {
-    while (src[i] === " ") i++;
-    if (src[i] === "{") return parseGroup();
-    if (src[i] === "\\") return [parseCommand()];
-    const ch = src[i] ?? ""; i++;
-    return [ch];
-  };
-  const rawArg = (): string => {
-    while (src[i] === " ") i++;
-    if (src[i] !== "{") { const ch = src[i] ?? ""; i++; return ch; }
-    i++;
-    let depth = 1; let out = "";
-    while (i < src.length && depth > 0) {
-      const ch = src[i] ?? "";
-      if (ch === "{") depth++;
-      else if (ch === "}") { depth--; if (depth === 0) { i++; break; } }
-      out += ch; i++;
-    }
-    return out;
-  };
-  /** \begin{env} … \end{env} を行列・整列・場合分けとして描画する。 */
-  const parseEnvironment = (env: string, key: string): ReactNode => {
-    let colSpec = "";
-    if (env === "array" || env === "subarray") {
-      // \begin{array}{cc|c} / \begin{array}[t]{...}
-      while (src[i] === " ") i++;
-      if (src[i] === "[") { while (i < src.length && src[i] !== "]") i++; i++; }
-      colSpec = rawArg();
-    } else if (env === "alignedat" || env === "alignat") {
-      rawArg();
-    }
-    // 対応する \end{env} までを生テキストで取り出す（入れ子環境を数える）
-    const start = i;
-    let depth = 1;
-    let endPos = src.length;
-    while (i < src.length) {
-      const beginAt = src.indexOf("\\begin{", i);
-      const endAt = src.indexOf("\\end{", i);
-      if (endAt === -1) { i = src.length; break; }
-      if (beginAt !== -1 && beginAt < endAt) { depth++; i = beginAt + 7; continue; }
-      depth--;
-      if (depth === 0) { endPos = endAt; i = endAt; break; }
-      i = endAt + 5;
-    }
-    const inner = src.slice(start, endPos);
-    // \end{env} を読み飛ばす
-    if (src.startsWith("\\end{", i)) { i += 5; rawArg(); }
-    const rows = splitTexRows(inner);
-    const aligns: ("left" | "center" | "right")[] = [];
-    const vlines = new Set<number>();
-    if (colSpec) {
-      let col = 0;
-      for (const ch of colSpec.replace(/@\{[^}]*\}/g, "").replace(/p\{[^}]*\}/g, "l")) {
-        if (ch === "|") vlines.add(col);
-        else if (ch === "l" || ch === "c" || ch === "r") { aligns.push(ch === "l" ? "left" : ch === "r" ? "right" : "center"); col++; }
-      }
-    }
-    const alignOf = (ci: number): "left" | "center" | "right" => {
-      if (aligns[ci]) return aligns[ci] as "left" | "center" | "right";
-      if (env === "aligned" || env === "align" || env === "alignedat" || env === "alignat" || env === "split" || env === "eqnarray")
-        return ci % 2 === 0 ? "right" : "left";
-      if (env === "cases" || env === "dcases" || env === "rcases") return "left";
-      return "center";
-    };
-    const table = (
-      <table key={`${key}-t`} className="inline-table border-collapse align-middle" role="presentation">
-        <tbody>
-          {rows.map((row, ri) => (
-            <tr key={ri} className={`${row.hlineAbove ? "border-t border-current" : ""} ${row.hlineBelow ? "border-b border-current" : ""}`}>
-              {row.cells.map((cell, ci) => (
-                <td
-                  key={ci}
-                  className={`px-[0.35em] py-[0.12em] whitespace-nowrap ${vlines.has(ci) ? "border-l border-current" : ""} ${ci === row.cells.length - 1 && vlines.has(row.cells.length) ? "border-r border-current" : ""}`}
-                  style={{ textAlign: alignOf(ci) }}
-                >
-                  {texParse(cell.trim(), `${key}-${ri}-${ci}`)}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    );
-    const delims: Record<string, [string, string]> = {
-      pmatrix: ["(", ")"], bmatrix: ["[", "]"], Bmatrix: ["{", "}"],
-      vmatrix: ["|", "|"], Vmatrix: ["‖", "‖"],
-      cases: ["{", ""], dcases: ["{", ""], rcases: ["", "}"],
-    };
-    const delim = delims[env];
-    if (!delim) return <span key={key} className="mx-[0.2em] inline-block align-middle">{table}</span>;
-    const scale = Math.max(1, rows.length * 0.85);
-    const delimSpan = (ch: string, side: string) =>
-      ch ? (
-        <span
-          key={side}
-          aria-hidden="true"
-          className="inline-block self-center font-light"
-          style={{ transform: `scaleY(${scale})`, lineHeight: 1 }}
-        >
-          {ch}
-        </span>
-      ) : null;
-    return (
-      <span key={key} className="mx-[0.2em] inline-flex items-stretch align-middle">
-        {delimSpan(delim[0], "l")}
-        {table}
-        {delimSpan(delim[1], "r")}
-      </span>
-    );
-  };
-  const parseCommand = (): ReactNode => {
-    const key = `${keyPrefix}-c${k++}`;
-    i++; // backslash
-    const m = /^[a-zA-Z]+/.exec(src.slice(i));
-    if (!m) {
-      const ch = src[i] ?? ""; i++;
-      if (ch === "\\") return <br key={key} />;
-      return <span key={key}>{ch === "," || ch === ";" || ch === ":" ? " " : ch === " " ? " " : ch}</span>;
-    }
-    const cmd = m[0]; i += cmd.length;
-    if (cmd === "begin") {
-      const env = rawArg().trim().replace(/\*$/, "");
-      if (TEX_ENVS.has(env)) return parseEnvironment(env, key);
-      return <span key={key} />;
-    }
-    if (cmd === "end") { rawArg(); return <span key={key} />; }
-    if (cmd === "hline" || cmd === "cline" || cmd === "toprule" || cmd === "midrule" || cmd === "bottomrule") {
-      if (cmd === "cline") rawArg();
-      return <span key={key} />;
-    }
-    if (cmd === "frac" || cmd === "dfrac" || cmd === "tfrac" || cmd === "cfrac") {
-      const num = parseArg(); const den = parseArg();
-      return (
-        <span key={key} className="mx-[0.15em] inline-flex flex-col items-center align-middle leading-[1.15]">
-          <span className="border-b border-current px-[0.3em] pb-[0.05em]">{num}</span>
-          <span className="px-[0.3em] pt-[0.05em]">{den}</span>
-        </span>
-      );
-    }
-    if (cmd === "binom" || cmd === "dbinom" || cmd === "tbinom") {
-      const top = parseArg(); const bottom = parseArg();
-      return (
-        <span key={key} className="mx-[0.15em] inline-flex items-center align-middle">
-          <span aria-hidden="true" className="font-light">(</span>
-          <span className="inline-flex flex-col items-center px-[0.2em] leading-[1.15]">
-            <span>{top}</span>
-            <span>{bottom}</span>
-          </span>
-          <span aria-hidden="true" className="font-light">)</span>
-        </span>
-      );
-    }
-    if (cmd === "sqrt") {
-      let root: ReactNode[] | null = null;
-      if (src[i] === "[") { i++; root = parseUntil("]"); if (src[i] === "]") i++; }
-      const body = parseArg();
-      return (
-        <span key={key} className="inline-flex items-start">
-          {root && <sup className="me-[-0.4em] text-[0.7em]">{root}</sup>}
-          <span aria-hidden="true">√</span>
-          <span className="border-t border-current px-[0.15em]">{body}</span>
-        </span>
-      );
-    }
-    if (cmd === "text" || cmd === "mathrm" || cmd === "operatorname" || cmd === "mbox" || cmd === "textnormal") {
-      return <span key={key} className="font-sans not-italic">{parseArg()}</span>;
-    }
-    if (cmd === "mathbf" || cmd === "boldsymbol" || cmd === "bm" || cmd === "textbf") return <strong key={key}>{parseArg()}</strong>;
-    if (cmd === "mathit" || cmd === "textit" || cmd === "emph") return <em key={key}>{parseArg()}</em>;
-    if (cmd === "mathbb" || cmd === "mathcal" || cmd === "mathfrak" || cmd === "mathscr") {
-      return <span key={key} className="font-bold">{parseArg()}</span>;
-    }
-    if (cmd === "mathsf" || cmd === "mathtt" || cmd === "texttt") return <span key={key} className="font-mono not-italic">{parseArg()}</span>;
-    if (cmd === "overline" || cmd === "bar" || cmd === "overbrace") return <span key={key} className="border-t border-current">{parseArg()}</span>;
-    if (cmd === "underline" || cmd === "underbrace") return <span key={key} className="underline">{parseArg()}</span>;
-    if (cmd === "hat" || cmd === "widehat" || cmd === "tilde" || cmd === "widetilde" || cmd === "dot" || cmd === "ddot" || cmd === "vec" || cmd === "check" || cmd === "breve" || cmd === "acute" || cmd === "grave") {
-      const mark = cmd.startsWith("hat") ? "^" : cmd.startsWith("tilde") ? "~" : cmd === "vec" ? "→" : cmd === "dot" ? "˙" : cmd === "ddot" ? "¨" : cmd === "check" ? "ˇ" : cmd === "breve" ? "˘" : cmd === "acute" ? "´" : "`";
-      return <span key={key} className="relative inline-block">{parseArg()}<span className="absolute -top-[0.55em] left-1/2 -translate-x-1/2 text-[0.8em]">{mark}</span></span>;
-    }
-    if (cmd === "left" || cmd === "right" || cmd === "big" || cmd === "Big" || cmd === "bigg" || cmd === "Bigg" || cmd === "bigl" || cmd === "bigr" || cmd === "Bigl" || cmd === "Bigr") {
-      while (src[i] === " ") i++;
-      if (src[i] === "\\") {
-        i++;
-        const dm = /^[a-zA-Z]+/.exec(src.slice(i));
-        if (dm) {
-          i += dm[0].length;
-          return <span key={key}>{TEX_SYMBOLS[dm[0]] ?? dm[0]}</span>;
-        }
-        const ch = src[i] ?? ""; i++;
-        return <span key={key}>{ch}</span>;
-      }
-      const ch = src[i] ?? ""; i++;
-      return <span key={key}>{ch === "." ? "" : ch}</span>;
-    }
-    if (cmd === "hspace" || cmd === "vspace" || cmd === "kern" || cmd === "mkern" || cmd === "phantom" || cmd === "color" || cmd === "label" || cmd === "tag") {
-      const arg = rawArg();
-      if (cmd === "tag") return <span key={key} className="ms-4 not-italic">({arg})</span>;
-      return <span key={key}>{cmd === "hspace" ? " " : ""}</span>;
-    }
-    if (cmd === "overset" || cmd === "stackrel") {
-      const top = parseArg(); const bottom = parseArg();
-      return (
-        <span key={key} className="inline-flex flex-col items-center align-middle leading-[1.1]">
-          <span className="text-[0.75em]">{top}</span>
-          <span>{bottom}</span>
-        </span>
-      );
-    }
-    if (cmd === "underset") {
-      const bottom = parseArg(); const top = parseArg();
-      return (
-        <span key={key} className="inline-flex flex-col items-center align-middle leading-[1.1]">
-          <span>{top}</span>
-          <span className="text-[0.75em]">{bottom}</span>
-        </span>
-      );
-    }
-    if (TEX_SYMBOLS[cmd] !== undefined) {
-      const sym = TEX_SYMBOLS[cmd] ?? cmd;
-      const upright = ["lim","log","ln","sin","cos","tan","arcsin","arccos","arctan","sinh","cosh","tanh","min","max","sup","inf","det","deg","exp","gcd"].includes(cmd);
-      return <span key={key} className={upright ? "not-italic" : undefined}>{sym}</span>;
-    }
-    return <span key={key}>{cmd}</span>;
-  };
-  const parseUntil = (end: string): ReactNode[] => {
-    const out: ReactNode[] = [];
-    let buf = "";
-    const flush = () => { if (buf) { out.push(buf); buf = ""; } };
-    while (i < src.length && src[i] !== end) {
-      const ch = src[i] ?? "";
-      if (ch === "\\") { flush(); out.push(parseCommand()); continue; }
-      if (ch === "{") { flush(); out.push(<span key={`${keyPrefix}-g${k++}`}>{parseGroup()}</span>); continue; }
-      if (ch === "^" || ch === "_") {
-        flush(); i++;
-        const arg = parseArg();
-        out.push(ch === "^"
-          ? <sup key={`${keyPrefix}-s${k++}`} className="text-[0.72em]">{arg}</sup>
-          : <sub key={`${keyPrefix}-s${k++}`} className="text-[0.72em]">{arg}</sub>);
-        continue;
-      }
-      if (ch === "&") { flush(); out.push(<span key={`${keyPrefix}-a${k++}`} className="mx-2" />); i++; continue; }
-      buf += ch; i++;
-    }
-    flush();
-    return out;
-  };
-  return parseUntil("\0");
-}
-function MathTex({ tex, display = false }: { tex: string; display?: boolean }) {
-  const clean = tex.replace(/\\displaystyle/g, "").trim();
-  if (!display && /\\begin\{(aligned|align|gathered|gather|split|multline|eqnarray)\}/.test(clean)) display = true;
-  const nodes = texParse(clean, `math-${clean.slice(0, 24)}`);
-  if (display) {
-    return (
-      <span className="wiki-math-display my-3 block overflow-x-auto text-center font-serif-jp text-[1.15em]" role="math" aria-label={clean}>
-        {nodes}
-      </span>
-    );
-  }
-  return (
-    <span className="wiki-math font-serif-jp italic" role="math" aria-label={clean}>
-      {nodes}
-    </span>
-  );
-}
-
-/* ---------- mini markdown ---------- */
-
-function renderInline(text: string, nav: Nav, keyPrefix: string, ctx?: TemplateCtx): ReactNode[] {
-  const out: ReactNode[] = [];
-  let buf = "";
-  let i = 0;
-  let k = 0;
-  const flush = () => {
-    if (!buf) return;
-    // HTMLコメント除去・実体参照
-    buf = buf.replace(/<!--[\s\S]*?-->/g, "");
-    const pattern = /(\\[\\`*_{}\[\]()#+\-.!|~>]|<mapframe(?:\s[^>]*)?>[\s\S]*?<\/mapframe>|<mapframe(?:\s[^>]*)?\/>|<nowiki>[\s\S]*?<\/nowiki>|<ref(?:\s+[^>]*)?\/>|<ref(?:\s+[^>]*)?>[\s\S]*?<\/ref>|<references(?:\s+[^>]*)?\/>|<references(?:\s+[^>]*)?>[\s\S]*?<\/references>|<math(?:\s[^>]*)?>[\s\S]*?<\/math>|<br\s*\/?>|<(?:small|big|sub|sup|code|kbd|s|u|del|ins|center|b|i|em|strong|span|abbr|cite|q|var|samp|mark|font)(?:\s[^>]*)?>[\s\S]*?<\/(?:small|big|sub|sup|code|kbd|s|u|del|ins|center|b|i|em|strong|span|abbr|cite|q|var|samp|mark|font)>|<wbr\s*\/?>|<hr\s*\/?>|<ruby>[^<]*<rt>[^<]*<\/rt><\/ruby>|!\[[^\]]*\]\([^)]+\)|\[\^[^\]]+\]|~~[^~]+~~|\*\*[^*]+\*\*|__[^_]+__|'''''[^']+'''''|'''[^']+'''|''[^']+''|\*[^*\s][^*]*\*|(?<![\w])_[^_\s][^_]*_(?![\w])|\[\[[^\]]+\]\]|\[[^\]]+\]\([^)]+\)|\[https?:\/\/[^\s\]]+(?:\s+[^\]]+)?\]|<https?:\/\/[^>\s]+>|https?:\/\/[^\s<）)]+|ISBN\s*[\d-]{10,17}|DOI\s*10\.\S+|PMID\s*\d+|RFC\s*\d+|`[^`]+`|~~~~?~?)/g;
-    for (const part of buf.split(pattern).filter((x) => x !== "")) {
-      const key = `${keyPrefix}-${k++}`;
-      const refMatch = /^<ref([^>]*)>([\s\S]*?)<\/ref>$/.exec(part);
-      const refSelf = /^<ref([^>]*)\/>$/.exec(part);
-      const refAttr = (attrs: string | undefined, key2: string) => new RegExp(`${key2}="([^"]*)"`).exec(attrs ?? "")?.[1] ?? new RegExp(`${key2}='([^']*)'`).exec(attrs ?? "")?.[1];
-      if (part.startsWith("<mapframe")) {
-        const mm = /^<mapframe([^>]*)>([\s\S]*?)<\/mapframe>$/.exec(part) ?? /^<mapframe([^>]*)\/>$/.exec(part);
-        out.push(<MapFrame key={key} attrsRaw={mm?.[1] ?? ""} inner={mm?.[2] ?? ""} nav={nav} />);
-      }
-      else if (part.startsWith("<nowiki>")) out.push(<span key={key}>{part.slice(8, -9)}</span>);
-      else if (refMatch || refSelf) {
-        const tctx: TemplateCtx = ctx ?? { nav, files: [], cites: [], lang: nav.lang };
-        const refName = refAttr(refMatch?.[1] ?? refSelf?.[1], "name");
-        const refGroup = refAttr(refMatch?.[1] ?? refSelf?.[1], "group");
-        const follow = refAttr(refMatch?.[1] ?? refSelf?.[1], "follow");
-        let entry = (follow ?? refName) ? tctx.cites.find((c) => c.refName === (follow ?? refName) && (c.group ?? "") === (refGroup ?? "")) : undefined;
-        if (!entry) {
-          const innerText = (refMatch?.[2] ?? "").trim();
-          const citeM = /^\{\{\s*(cite\s+\w+|citation)\s*(?:\|([\s\S]*))?\}\}$/i.exec(innerText);
-          if (citeM) {
-            const cargs = parseTemplateArgs(splitTemplate(innerText.slice(2, -2)).slice(1));
-            const c = citeText(canonicalTemplate(citeM[1] ?? "cite web"), cargs);
-            entry = { n: tctx.cites.filter((c2) => (c2.group ?? "") === (refGroup ?? "")).length + 1, text: c.text, url: c.url, errors: c.errors, refName: follow ?? refName, group: refGroup, uses: 0 };
-          } else {
-            entry = { n: tctx.cites.filter((c) => (c.group ?? "") === (refGroup ?? "")).length + 1, text: refMatch?.[2] ?? "", refName: follow ?? refName, group: refGroup, uses: 0 };
-          }
-          tctx.cites.push(entry);
-        } else if (refMatch?.[2]) {
-          entry.text = entry.text ? `${entry.text} ${refMatch[2]}` : refMatch[2];
-        }
-        entry.uses = (entry.uses ?? 0) + 1;
-        out.push(citeMarker(key, entry));
-      }
-      else if (part.startsWith("<references")) {
-        const tctx: TemplateCtx = ctx ?? { nav, files: [], cites: [], lang: nav.lang };
-        const group = /group="([^"]*)"/.exec(part)?.[1];
-        for (const m of part.matchAll(/<ref([^>]*)>([\s\S]*?)<\/ref>/g)) {
-          const nm = /name="([^"]*)"/.exec(m[1] ?? "")?.[1];
-          const existing = nm ? tctx.cites.find((c) => c.refName === nm && (c.group ?? "") === (group ?? "")) : undefined;
-          if (existing) { if (!existing.text) existing.text = m[2] ?? ""; }
-          else tctx.cites.push({ n: tctx.cites.filter((c) => (c.group ?? "") === (group ?? "")).length + 1, text: m[2] ?? "", refName: nm, group, uses: 0 });
-        }
-        out.push(<ReferenceList key={key} cites={tctx.cites} group={group} nav={nav} ctx={tctx} />);
-      }
-      else if (part.startsWith("<math")) { const mm = /^<math([^>]*)>([\s\S]*?)<\/math>$/.exec(part); out.push(<MathTex key={key} tex={mm?.[2] ?? ""} display={/display\s*=\s*"(block|display)"/.test(mm?.[1] ?? "")} />); }
-      else if (/^<br/.test(part)) out.push(<br key={key} />);
-      else if (part.startsWith("<ruby>")) {
-        const m = /^<ruby>([^<]*)<rt>([^<]*)<\/rt><\/ruby>$/.exec(part);
-        out.push(<ruby key={key}>{m?.[1]}<rp>（</rp><rt>{m?.[2]}</rt><rp>）</rp></ruby>);
-      }
-      else if (/^<wbr/.test(part)) out.push(<wbr key={key} />);
-      else if (/^<hr/.test(part)) out.push(<hr key={key} className="my-3 border-[var(--border-light)]" />);
-      else if (/^<(small|big|sub|sup|code|kbd|s|u|del|ins|center|b|i|em|strong|span|abbr|cite|q|var|samp|mark|font)(\s|>)/.test(part)) {
-        const m = /^<(\w+)([^>]*)>([\s\S]*)<\/\w+>$/.exec(part);
-        const tagName = m?.[1] ?? "span";
-        const Tag = (tagName === "font" || tagName === "center" ? "span" : tagName) as "small";
-        const styleAttr = /style="([^"]*)"/.exec(m?.[2] ?? "")?.[1] ?? "";
-        const style: Record<string, string> = {};
-        for (const decl of styleAttr.split(";")) {
-          const [kk, ...vv] = decl.split(":");
-          const prop = (kk ?? "").trim().replace(/-([a-z])/g, (_x, c: string) => c.toUpperCase());
-          const val = vv.join(":").trim();
-          if (val && ["color", "backgroundColor", "fontSize", "fontWeight", "fontStyle", "textAlign", "textDecoration"].includes(prop) && !/url\(|expression/i.test(val)) style[prop] = val;
-        }
-        const titleAttr = /title="([^"]*)"/.exec(m?.[2] ?? "")?.[1];
-        out.push(<Tag key={key} style={style} title={titleAttr} className={tagName === "center" ? "block text-center" : undefined}>{renderInline(m?.[3] ?? "", nav, `${key}h`, ctx)}</Tag>);
-      }
-      else if (part.startsWith("\\")) out.push(<span key={key}>{part.slice(1)}</span>);
-      else if (part.startsWith("![") ) {
-        const m = /^!\[([^\]]*)\]\((\S+?)(?:\s+"[^"]*")?\)$/.exec(part);
-        if (m && /^https?:\/\//i.test(m[2] ?? "")) out.push(<img key={key} src={m[2]} alt={m[1] ?? ""} className="my-2 max-w-full" loading="lazy" />);
-        else out.push(<span key={key}>{part
-          .replace(/&#(\d+);/g, (_m, n: string) => String.fromCodePoint(Number(n)))
-          .replace(/&#x([0-9a-fA-F]+);/g, (_m, n: string) => String.fromCodePoint(parseInt(n, 16)))
-          .replace(/&nbsp;/g, "\u00a0").replace(/&copy;/g, "©").replace(/&reg;/g, "®")
-          .replace(/&trade;/g, "™").replace(/&hellip;/g, "…").replace(/&mdash;/g, "—")
-          .replace(/&ndash;/g, "–").replace(/&laquo;/g, "«").replace(/&raquo;/g, "»")
-          .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"')
-          .replace(/&apos;/g, "'").replace(/&amp;/g, "&")}</span>);
-      }
-      else if (part.startsWith("[^")) out.push(<sup key={key} className="reference text-[0.78em]"><a href={`#cite_note-${part.slice(2, -1)}`} className="wiki-link">[{part.slice(2, -1)}]</a></sup>);
-      else if (part.startsWith("~~") && part.endsWith("~~")) out.push(<del key={key}>{renderInline(part.slice(2, -2), nav, `${key}s`, ctx)}</del>);
-      else if (part.startsWith("**") && part.endsWith("**")) out.push(<strong key={key}>{renderInline(part.slice(2, -2), nav, `${key}b`, ctx)}</strong>);
-      else if (part.startsWith("__") && part.endsWith("__")) out.push(<strong key={key}>{renderInline(part.slice(2, -2), nav, `${key}b`, ctx)}</strong>);
-      else if (part.startsWith("'''''")) out.push(<strong key={key}><em>{part.slice(5, -5)}</em></strong>);
-      else if (part.startsWith("'''")) out.push(<strong key={key}>{part.slice(3, -3)}</strong>);
-      else if (part.startsWith("''")) out.push(<em key={key}>{part.slice(2, -2)}</em>);
-      else if (part.startsWith("*") && !part.startsWith("**") && part.endsWith("*")) out.push(<em key={key}>{renderInline(part.slice(1, -1), nav, `${key}i`, ctx)}</em>);
-      else if (part.startsWith("_") && !part.startsWith("__") && part.endsWith("_")) out.push(<em key={key}>{renderInline(part.slice(1, -1), nav, `${key}i`, ctx)}</em>);
-      else if (part.startsWith("[[") && part.endsWith("]]")) {
-        const inner = part.slice(2, -2);
-        const [rawTarget = inner, rawLabel] = inner.split("|");
-        const target = rawTarget.replace(/^:/, "");
-        // パイプリンク省略: [[記事名 (曖昧さ回避)|]] → 記事名
-        const label = rawLabel === "" ? target.replace(/^[^:：]+[:：]/, "").replace(/\s*\([^)]*\)\s*$/, "").replace(/,.*$/, "") : rawLabel;
-        const [page, section] = target.split("#");
-        if (/^(ファイル|File|Image|画像|Media|メディア):/.test(target)) {
-          const fname = target.replace(/^(ファイル|File|Image|画像|Media|メディア):/, "").trim();
-          const opts = parseFileOptions(inner.split("|").slice(1));
-          out.push(<FileEmbed key={key} filename={fname} options={opts} nav={nav} ctx={ctx} />);
-        }
-        else if (/^(カテゴリ|Category):/.test(target)) {
-          if (rawTarget.startsWith(":")) out.push(<WLink key={key} title={target} nav={nav}>{label ?? target}</WLink>);
-        }
-        else if (/^[a-z]{2,3}(-[a-z0-9]+)?:/.test(target) && !rawTarget.startsWith(":")) {
-          const langCode = target.split(":")[0] ?? "";
-          const langTitle = target.slice(langCode.length + 1);
-          out.push(
-            <button key={key} type="button" className="wiki-link" title={`${autonym(langCode)}: ${langTitle}`}
-              onClick={() => { nav.setLang(langCode); nav.openArticle(slugOf(langTitle)); }}>
-              {label ?? langTitle}
-            </button>,
-          );
-        }
-        else if (!page && section) out.push(<a key={key} href={`#${headingAnchor(section)}`} className="wiki-link">{label ?? section}</a>);
-        else out.push(<WLink key={key} title={page ?? target} nav={nav} section={section || undefined}>{label !== undefined && label.includes("{{") ? renderInline(label, nav, `${key}lb`, ctx) : (label ?? target)}</WLink>);
-      } else {
-        const link = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(part);
-        const extWiki = /^\[(https?:\/\/[^\s\]]+)(?:\s+([^\]]+))?\]$/.exec(part);
-        if (link && /^https?:\/\//i.test(link[2] ?? "")) out.push(<ExtLink key={key} href={(link[2] ?? "").split(/\s+/)[0] ?? ""}>{renderInline(link[1] ?? "", nav, `${key}l`, ctx)}</ExtLink>);
-        else if (/^<https?:\/\//.test(part)) out.push(<ExtLink key={key} href={part.slice(1, -1)}>{part.slice(1, -1)}</ExtLink>);
-        else if (extWiki) out.push(<ExtLink key={key} href={extWiki[1] ?? ""}>{extWiki[2] ?? extWiki[1]}</ExtLink>);
-        else if (/^https?:\/\//.test(part)) out.push(<ExtLink key={key} href={part}>{part}</ExtLink>);
-        else if (/^ISBN/.test(part)) out.push(<a key={key} href={wikiPath(`特別:文献資料/${part.replace(/^ISBN\s*/, "")}`)} className="wiki-link">{part}</a>);
-        else if (/^PMID/.test(part)) out.push(<ExtLink key={key} href={`https://pubmed.ncbi.nlm.nih.gov/${part.replace(/^PMID\s*/, "")}/`}>{part}</ExtLink>);
-        else if (/^RFC/.test(part)) out.push(<ExtLink key={key} href={`https://www.rfc-editor.org/rfc/rfc${part.replace(/^RFC\s*/, "")}`}>{part}</ExtLink>);
-        else if (/^DOI/.test(part)) out.push(<ExtLink key={key} href={`https://doi.org/${part.replace(/^DOI\s*/, "")}`}>{part}</ExtLink>);
-        else if (/^~{3,5}$/.test(part)) out.push(<span key={key} className="text-[var(--dim)]">— {part.length >= 4 ? new Date().toLocaleString("ja-JP") : ""}</span>);
-        else if (part.startsWith("`") && part.endsWith("`")) out.push(<code key={key} className="border border-[var(--border-subtle)] bg-[var(--surface)] px-1 text-[0.9em]">{part.slice(1, -1)}</code>);
-        else out.push(<span key={key}>{part}</span>);
-      }
-    }
-    buf = "";
-  };
-  while (i < text.length) {
-    const unitMatch = /^<(nowiki|ref|math|pre|poem|syntaxhighlight|source)(\s[^>]*)?>/i.exec(text.slice(i))
-      ?? (text.startsWith("<!--", i) ? ["<!--", "!--"] as unknown as RegExpExecArray : null);
-    if (unitMatch) {
-      const tag = (unitMatch[1] ?? "").toLowerCase();
-      const close = tag === "!--" ? "-->" : `</${tag}>`;
-      const end = text.toLowerCase().indexOf(close, i);
-      if (end !== -1) {
-        buf += text.slice(i, end + close.length);
-        i = end + close.length;
-        continue;
-      }
-    }
-    if (text.startsWith("[[", i)) {
-      let depth = 0; let j = i;
-      while (j < text.length && text[j] !== "\n") {
-        if (text.startsWith("[[", j)) { depth++; j += 2; continue; }
-        if (text.startsWith("]]", j)) { depth--; j += 2; if (depth === 0) break; continue; }
-        j++;
-      }
-      if (depth === 0 && j > i + 4) { buf += text.slice(i, j); i = j; continue; }
-    }
-    if (text.startsWith("{{", i)) {
-      let depth = 0;
-      let j = i;
-      while (j < text.length) {
-        if (text.startsWith("{{", j)) { depth++; j += 2; continue; }
-        if (text.startsWith("}}", j)) { depth--; j += 2; if (depth === 0) break; continue; }
-        j++;
-      }
-      if (depth === 0) {
-        flush();
-        const inner = text.slice(i + 2, j - 2);
-        const tctx: TemplateCtx = ctx ?? { nav, files: [], cites: [], lang: nav.lang };
-        const name = canonicalTemplate(splitTemplate(inner)[0] ?? "");
-        if (name === "要出典" && splitTemplate(inner).length === 1) {
-          out.push(<sup key={`${keyPrefix}-${k++}`} className="text-[var(--accent)]">{tr(UI_LANG, "[要出典]")}</sup>);
-        } else {
-          out.push(renderTemplate(inner, tctx, `${keyPrefix}-${k++}`));
-        }
-        i = j;
-        continue;
-      }
-    }
-    buf += text[i];
-    i++;
-  }
-  flush();
-  return out;
-}
-
 /* ---------- icons (Wikimedia-style silhouettes, drawn inline) ---------- */
 
 function Icon({ d, className = "h-5 w-5" }: { d: string; className?: string }) {
@@ -1761,130 +1184,6 @@ function userIsBlocked(user: Home["users"][number] | undefined): boolean {
   return userGroupsOf(user).includes("blocked");
 }
 
-type FileOptions = {
-  thumb: boolean; frame: boolean; border: boolean; frameless: boolean;
-  align: "right" | "left" | "center" | "none";
-  width?: number; upright?: number; link?: string; alt?: string; caption?: string;
-};
-
-/** [[ファイル:名前|thumb|right|upright=1.2|300px|link=記事|alt=代替|キャプション]] のオプション解析。 */
-function parseFileOptions(parts: string[]): FileOptions {
-  const o: FileOptions = { thumb: false, frame: false, border: false, frameless: false, align: "right" };
-  const captions: string[] = [];
-  for (const raw of parts) {
-    const part = raw.trim();
-    const low = part.toLowerCase();
-    if (low === "thumb" || low === "thumbnail" || part === "サムネイル") o.thumb = true;
-    else if (low === "frame") o.frame = true;
-    else if (low === "border") o.border = true;
-    else if (low === "frameless") o.frameless = true;
-    else if (low === "right" || part === "右") o.align = "right";
-    else if (low === "left" || part === "左") o.align = "left";
-    else if (low === "center" || low === "centre" || part === "中央") o.align = "center";
-    else if (low === "none") o.align = "none";
-    else if (/^upright(=([\d.]+))?$/.test(low)) o.upright = Number(/^upright(?:=([\d.]+))?$/.exec(low)?.[1] ?? 0.75);
-    else if (/^\d+(x\d+)?px$/.test(low)) o.width = Number(low.split("x")[0]?.replace("px", ""));
-    else if (low.startsWith("link=")) o.link = part.slice(5);
-    else if (low.startsWith("alt=")) o.alt = part.slice(4);
-    else if (low.startsWith("page=") || low.startsWith("lang=") || low.startsWith("start=") || low.startsWith("end=")) { /* 動画等の補助指定は保持のみ */ }
-    else if (part) captions.push(part);
-  }
-  if (captions.length) o.caption = captions.join("|");
-  return o;
-}
-
-function fileDisplayWidth(o: FileOptions): number {
-  if (o.width) return o.width;
-  if (o.upright) return Math.round(220 * o.upright);
-  return 240;
-}
-
-function ThumbFigure({ file, nav, caption, options, captionNode }: { file: WikiFile; nav: Nav; caption?: string | null; options?: FileOptions; captionNode?: ReactNode }) {
-  const url = fileUrl(file);
-  const o = options;
-  const width = o ? fileDisplayWidth(o) : 240;
-  const alignClass = !o || o.align === "right"
-    ? "md:float-end md:clear-end md:ms-4 md:me-0"
-    : o.align === "left"
-      ? "md:float-start md:clear-start md:me-4 md:ms-0"
-      : o.align === "center"
-        ? "md:mx-auto"
-        : "";
-  const framed = !o || o.thumb || o.frame || o.border;
-  return (
-    <figure
-      className={`my-3 w-full ${framed ? "md:border md:border-[var(--border-light)] md:bg-[var(--surface)] md:p-1.5" : ""} ${o?.border ? "border border-[var(--border)]" : ""} md:mt-1 md:mb-3 ${alignClass}`}
-      style={{ maxWidth: width }}
-    >
-      {url && mediaKind(file) !== "image" ? (
-        <MediaPlayer file={file} />
-      ) : (
-      <button
-        type="button"
-        className="block w-full"
-        aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", file.filename)}
-        onClick={() => nav.go({ type: "file", filename: file.filename })}
-      >
-        {url ? (
-          <img src={url} alt={o?.alt ?? caption ?? file.caption} width={file.width ?? undefined} height={file.height ?? undefined} className="block h-auto w-full bg-white" loading="lazy" decoding="async" />
-        ) : (
-          <span className="flex h-32 items-center justify-center bg-[var(--surface-2)] text-[var(--dim)]">
-            <Icon d={mediaKind(file) === "video" ? ICONS.play : mediaKind(file) === "audio" ? ICONS.music : ICONS.image} className="h-10 w-10" />
-          </span>
-        )}
-      </button>
-      )}
-      {(captionNode || caption || file.placement_caption || file.caption) && (
-      <figcaption className="pt-1.5 pb-1 text-[13px] leading-[1.5] text-[var(--dim)] md:px-1 md:text-[var(--text)]">
-        <button
-          type="button"
-          aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", file.filename)}
-          className="float-end ms-1 text-[var(--dim)]"
-          onClick={() => nav.go({ type: "file", filename: file.filename })}
-        >
-          <Copy aria-hidden="true" className="h-4 w-4" />
-        </button>
-        {captionNode ?? caption ?? file.placement_caption ?? file.caption}
-      </figcaption>
-      )}
-    </figure>
-  );
-}
-
-/** インライン/ブロック共通のファイル埋め込み（オプション対応）。 */
-function FileEmbed({ filename, options, nav, ctx, block }: { filename: string; options: FileOptions; nav: Nav; ctx?: TemplateCtx; block?: boolean }) {
-  const file = (ctx?.files ?? []).find((f) => f.filename === filename);
-  if (!file) {
-    return (
-      <span className="wiki-redlink">
-        <ALink nav={nav} view={{ type: "files" }} className="wiki-link wiki-redlink">ファイル:{filename}</ALink>
-        <span className="text-[var(--dim)]">{tr(UI_LANG, "（未アップロード）")}</span>
-      </span>
-    );
-  }
-  const captionNode = options.caption && ctx ? renderInline(options.caption, nav, `cap-${filename}`, ctx) : options.caption;
-  if (options.thumb || options.frame || block) {
-    return <ThumbFigure file={file} nav={nav} options={options} caption={options.caption} captionNode={captionNode} />;
-  }
-  const url = fileUrl(file);
-  const width = fileDisplayWidth(options);
-  const img = url && mediaKind(file) === "image"
-    ? <img src={url} alt={options.alt ?? options.caption ?? file.caption} width={width} className={`inline-block h-auto max-w-full align-middle ${options.border ? "border border-[var(--border)]" : ""}`} loading="lazy" />
-    : <span className="inline-block align-middle"><MediaPlayer file={file} /></span>;
-  const linked = options.link === ""
-    ? img
-    : options.link
-      ? /^https?:\/\//i.test(options.link)
-        ? <a href={options.link} target="_blank" rel="noreferrer">{img}</a>
-        : <WLink title={options.link} nav={nav}>{img}</WLink>
-      : (
-        <button type="button" className="inline-block align-middle" aria-label={`ファイル:${filename} の説明ページを開く`} onClick={() => nav.go({ type: "file", filename })}>
-          {img}
-        </button>
-      );
-  if (options.align === "center") return <span className="block text-center">{linked}</span>;
-  return <span className={options.align === "left" ? "float-start me-3" : options.align === "right" && options.frameless ? "float-end ms-3" : undefined}>{linked}</span>;
-}
 
 function Gallery({ files, nav }: { files: WikiFile[]; nav: Nav }) {
   if (files.length === 0) return null;
@@ -2130,8 +1429,6 @@ function categoryGraph(home: Home): Map<string, CategoryNode> {
 }
 
 
-
-
 /** 上位・主要カテゴリの抽出: 階層が浅い順、同階層では配下記事数の多い順。
     メインページ・ポータル一覧・カテゴリ一覧で全件を並べないための絞り込み。 */
 function rankedCategories(home: Home): { name: string; pages: number; subtree: number; depth: number }[] {
@@ -2197,7 +1494,7 @@ function rankedCategories(home: Home): { name: string; pages: number; subtree: n
     );
 }
 
-/* ---------- templates ({{...}} wikitext) ---------- */
+/* ---------- テンプレート名・告知文データ（特別ページ・テンプレート一覧用。展開はサーバー側） ---------- */
 
 type TemplateArgs = { positional: string[]; named: Record<string, string> };
 
@@ -2234,8 +1531,6 @@ function splitTemplate(inner: string): string[] {
   return parts;
 }
 
-type CiteEntry = { n: number; text: string; url?: string; refName?: string; group?: string; uses?: number; anchorId?: string; errors?: string[]; linkAnchor?: string };
-type TemplateCtx = { nav: Nav; files: WikiFile[]; cites: CiteEntry[]; lang: string; notes?: { n: number; text: string }[]; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; depth?: number; stack?: string[]; articleCount?: number; userCount?: number; editCount?: number; revisionId?: number; revisionUser?: string; parentArgs?: TemplateArgs; articles?: Summary[] };
 
 /** getHome.templates（Template:名前 の記事本文）から展開用マップを作る。 */
 function templateMapOf(home: Home | undefined): Record<string, string> {
@@ -2244,119 +1539,6 @@ function templateMapOf(home: Home | undefined): Record<string, string> {
   return out;
 }
 
-/** {{{引数}}} / {{{名前|既定値}}} を置換する（既定値内の入れ子テンプレートも保持）。 */
-function substituteParams(body: string, args: TemplateArgs): string {
-  let out = "";
-  let i = 0;
-  while (i < body.length) {
-    if (body.startsWith("{{{", i)) {
-      let depth = 0; let j = i;
-      while (j < body.length) {
-        if (body.startsWith("{{{", j)) { depth++; j += 3; continue; }
-        if (body.startsWith("}}}", j)) { depth--; j += 3; if (depth === 0) break; continue; }
-        if (body.startsWith("{{", j)) { depth++; j += 2; continue; }
-        if (body.startsWith("}}", j)) { depth--; j += 2; if (depth === 0) break; continue; }
-        j++;
-      }
-      if (depth === 0 && j - i >= 6) {
-        const inner = body.slice(i + 3, j - 3);
-        const parts = splitTemplate(inner);
-        const key = (parts[0] ?? "").trim();
-        const value = /^\d+$/.test(key) ? args.positional[Number(key) - 1] : args.named[key];
-        out += value !== undefined && value !== "" ? value : parts.slice(1).join("|");
-        i = j;
-        continue;
-      }
-    }
-    out += body[i];
-    i++;
-  }
-  return out;
-}
-
-/** ユーザー定義テンプレート（Template:名前 の記事）を展開する。再帰・循環は制限。 */
-function expandUserTemplate(rawName: string, args: TemplateArgs, ctx: TemplateCtx, key: string): ReactNode | null {
-  const templates = ctx.templates ?? {};
-  const name = rawName.replace(/^(Template|テンプレート):/, "");
-  const body = templates[name] ?? templates[canonicalTemplate(name)];
-  if (body === undefined) return null;
-  const depth = ctx.depth ?? 0;
-  const stack = ctx.stack ?? [];
-  if (depth >= 10 || stack.includes(name)) {
-    return (
-      <span key={key} className="border border-[#b32424] bg-[#fee7e6] px-1 text-[#b32424]">
-        テンプレート「{name}」の展開が循環または深すぎるため停止しました
-      </span>
-    );
-  }
-  const onlyParts = [...body.matchAll(/<onlyinclude>([\s\S]*?)<\/onlyinclude>/g)].map((m) => m[1] ?? "");
-  const included = (onlyParts.length > 0 ? onlyParts.join("\n") : body)
-    .replace(/<noinclude>[\s\S]*?<\/noinclude>/g, "")
-    .replace(/<\/?includeonly>/g, "");
-  const expanded = substituteParams(included, args).trim();
-  const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, name], parentArgs: args };
-  if (/\n/.test(expanded) || /^(={2,6}|\{\||\[\[(ファイル|File):)/.test(expanded)) {
-    return <Markdown key={key} body={expanded} nav={ctx.nav} files={ctx.files} lang={ctx.lang} pageTitle={ctx.pageTitle} parentCtx={childCtx} />;
-  }
-  return <span key={key}>{renderInline(expanded, ctx.nav, key, childCtx)}</span>;
-}
-
-/** {{:記事名}} トランスクルージョン（表示言語版の中だけ。onlyinclude/noinclude対応、循環防止）。 */
-function Transclusion({ title, args, ctx }: { title: string; args: TemplateArgs; ctx: TemplateCtx }) {
-  const [page, section] = title.split("#");
-  const pageTitle = (page ?? "").trim();
-  const slug = ctx.nav.resolveTitle(pageTitle);
-  const exists = ctx.nav.existing.has(pageTitle) || ctx.nav.existing.has(slug);
-  const depth = ctx.depth ?? 0;
-  const stack = ctx.stack ?? [];
-  const query = useQuery({
-    queryKey: ["article", slug],
-    queryFn: () => api.getArticle({ slug }),
-    enabled: exists && depth < 10 && !stack.includes(pageTitle),
-  });
-  if (depth >= 10 || stack.includes(pageTitle)) {
-    return (
-      <span className="border border-[#b32424] bg-[#fee7e6] px-1 text-[#b32424]">
-        {tr(UI_LANG, "トランスクルージョン「{0}」が循環または深すぎるため停止しました", pageTitle)}
-      </span>
-    );
-  }
-  if (!exists) {
-    return (
-      <span>
-        <WLink title={pageTitle} nav={ctx.nav} />
-        <span className="text-[var(--dim)]"> {tr(UI_LANG, "（トランスクルージョン先がこの言語版にありません）")}</span>
-      </span>
-    );
-  }
-  if (query.isPending) return <span className="text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</span>;
-  if (query.error || !query.data) return <span className="wiki-redlink">{pageTitle}</span>;
-  if (query.data.article.language !== ctx.lang) {
-    return <span className="text-[var(--dim)]">{tr(UI_LANG, "（別言語版の記事はトランスクルージョンしません）")}</span>;
-  }
-  let body = query.data.body;
-  const only = [...body.matchAll(/<onlyinclude>([\s\S]*?)<\/onlyinclude>/g)].map((m) => m[1] ?? "");
-  if (only.length > 0) body = only.join("\n");
-  body = body.replace(/<noinclude>[\s\S]*?<\/noinclude>/g, "").replace(/<\/?includeonly>/g, "");
-  if (section) {
-    const lines = body.split("\n");
-    const start = lines.findIndex((l) => new RegExp(`^#{1,6}\\s*${section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`).test(l.trim()) || new RegExp(`^={2,6}\\s*${section.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*={2,6}$`).test(l.trim()));
-    if (start >= 0) {
-      const level = (lines[start]?.match(/^(#{1,6}|={2,6})/)?.[1]?.length ?? 2);
-      let end = lines.length;
-      for (let j = start + 1; j < lines.length; j++) {
-        const m = /^(#{1,6}|={2,6})\s/.exec(lines[j]?.trim() ?? "");
-        if (m && (m[1]?.length ?? 9) <= level) { end = j; break; }
-      }
-      body = lines.slice(start, end).join("\n");
-    }
-  }
-  const expanded = substituteParams(body, args).trim();
-  const childCtx: TemplateCtx = { ...ctx, depth: depth + 1, stack: [...stack, pageTitle], parentArgs: args };
-  return (
-    <Markdown body={expanded} nav={ctx.nav} files={ctx.files} lang={ctx.lang} pageTitle={pageTitle} parentCtx={childCtx} />
-  );
-}
 
 const AMBOX: Record<string, { tone: AmboxTone; icon: string; text: string; en: string }> = {
   "曖昧さ回避": { tone: "content", icon: "talk", text: "この項目は曖昧さ回避のためのページです。同名の項目を一覧しています。", en: "This disambiguation page lists articles associated with the same title." },
@@ -2726,195 +1908,6 @@ const INFOBOX_TYPES: Record<string, { fields: string; color?: string }> = {
   "Infobox動物園": { fields: tr(UI_LANG, "名前, 画像, 所在地, 面積, 開園, 飼育動物数, 運営者") },
 };
 
-/* Infobox本家形式: フィールド名→表示ラベル（ja版Wikipediaの各Infobox準拠）。
-   英語キー（birth_date等）を生表示せず本家ラベルへ変換する。
-   原典: ja.wikipedia.org の各 Template:基礎情報/Infobox 系（CC BY-SA）。 */
-const INFOBOX_LABELS: Record<string, string> = {
-  // 人物
-  birth_date: "生年月日", birth_place: "出生地", death_date: "没年月日", death_place: "没地",
-  death_cause: "死因", nationality: "国籍", citizenship: "市民権", occupation: "職業",
-  spouse: "配偶者", partner: "パートナー", children: "子女", parents: "両親",
-  father: "父", mother: "母", relatives: "親族", education: "学歴", alma_mater: "出身校",
-  employer: "雇用者", known_for: "業績", notable_works: "代表作", awards: "受賞歴",
-  title: "称号", term_start: "在任開始", term_end: "在任終了", predecessor: "前任者",
-  successor: "後任者", party: "政党", office: "役職", height: "身長", weight: "体重",
-  blood_type: "血液型", genre: "ジャンル", years_active: "活動期間", label: "レーベル",
-  instrument: "担当楽器", instruments: "担当楽器", voice_type: "声種", agent: "事務所",
-  // 軍事紛争（Infobox military conflict）
-  conflict: "名称", partof: "戦争", date: "年月日", place: "場所", result: "結果",
-  combatant1: "交戦勢力", combatant2: "交戦勢力", commander1: "指揮官", commander2: "指揮官",
-  strength1: "戦力", strength2: "戦力", casualties1: "損害", casualties2: "損害",
-  territory: "領土の変化", campaign: "作戦", units1: "部隊", units2: "部隊",
-  // 国・自治体
-  conventional_long_name: "正式名称", common_name: "通称", native_name: "現地名",
-  capital: "首都", largest_city: "最大の都市", official_languages: "公用語",
-  government_type: "政体", leader_title1: "元首", leader_name1: "元首",
-  area_km2: "面積", population_estimate: "人口", population_density_km2: "人口密度",
-  currency: "通貨", timezone: "時間帯", calling_code: "国際電話番号", cctld: "ccTLD",
-  subdivision_type: "区分", subdivision_name: "所在地", leader_name: "首長",
-  area_total_km2: "面積", population_total: "人口", elevation_m: "標高",
-  // 生物
-  taxon: "学名", binomial: "学名", regnum: "界", phylum: "門", classis: "綱",
-  ordo: "目", familia: "科", genus: "属", species: "種", authority: "命名者",
-  conservation_status: "保全状況", synonyms: "シノニム",
-  // 映画・書籍・音楽
-  director: "監督", producer: "製作", writer: "脚本", screenplay: "脚本",
-  starring: "出演者", music: "音楽", cinematography: "撮影", editing: "編集",
-  studio: "製作会社", distributor: "配給", released: "公開", runtime: "上映時間",
-  country: "製作国", language: "言語", budget: "製作費", gross: "興行収入",
-  author: "著者", illustrator: "イラスト", publisher: "発行元", pub_date: "発行日",
-  pages: "ページ数", isbn: "ISBN", translator: "翻訳者", artist: "アーティスト",
-  album: "収録アルバム", released_date: "リリース", recorded: "録音", length: "時間",
-  // 駅・河川・山・地理
-  location: "所在地", operator: "運営者", line: "路線", lines: "路線",
-  distance: "キロ程", opened: "開業年月日", passengers: "乗車人員",
-  source1: "水源", mouth: "河口", length_km: "延長", basin_size_km2: "流域面積",
-  discharge: "流量", tributaries: "支流", prominence: "突出度", first_ascent: "初登頂",
-  mountain_range: "山系", coordinates: "座標", elevation: "標高",
-  // 組織・企業・一般
-  founded: "設立", founder: "創業者", headquarters: "本社所在地", industry: "業種",
-  products: "製品", revenue: "売上高", num_employees: "従業員数", website: "ウェブサイト",
-  type: "種類", status: "現在の状態", url: "URL", owner: "所有者", ceo: "代表者",
-  key_people: "代表者", native_name_lang: "現地名", former_name: "旧称",
-  etymology: "語源", motto: "モットー", anthem: "国歌", demonym: "住民呼称",
-  // 日本語キーで本家と表記が異なるもの
-  生誕地: "出生地", 死去日: "没年月日", 死没地: "没地", 出身地: "出生地",
-  最大都市: "最大の都市", 長さ: "延長", 源流: "水源", 関係国: "流域国",
-};
-/* 本家Infoboxの表示順（使用頻度の高い型）。ここに無い項目は元の順で後ろに付く。 */
-const INFOBOX_FIELD_ORDER: Record<string, string[]> = {
-  "Infobox人物": ["生年月日", "birth_date", "出生地", "birth_place", "生誕地", "出身地", "没年月日", "death_date", "死去日", "没地", "death_place", "死没地", "死因", "death_cause", "国籍", "nationality", "職業", "occupation", "称号", "title", "配偶者", "spouse", "子女", "children", "父母", "parents", "学歴", "education", "代表作", "notable_works", "業績", "known_for", "受賞歴", "awards"],
-  "Infobox国": ["正式名称", "conventional_long_name", "英語名", "現地名", "native_name", "首都", "capital", "最大の都市", "最大都市", "largest_city", "公用語", "official_languages", "政体", "government_type", "元首", "leader_name1", "面積", "area_km2", "人口", "population_estimate", "人口密度", "通貨", "currency", "時間帯", "timezone"],
-  "Infobox市区町村": ["所在地", "subdivision_name", "区分", "subdivision_type", "首長", "leader_name", "市長", "面積", "area_total_km2", "人口", "population_total", "人口密度", "標高", "elevation_m"],
-  "Infobox生物": ["学名", "binomial", "分類", "界", "regnum", "門", "phylum", "綱", "classis", "目", "ordo", "科", "familia", "属", "genus", "種", "species", "保全状況", "conservation_status"],
-  "Infobox動物": ["学名", "binomial", "分類", "界", "門", "綱", "目", "科", "属", "種", "保全状況", "conservation_status"],
-  "Infobox植物": ["学名", "binomial", "分類", "界", "門", "綱", "目", "科", "属", "種"],
-  "Infobox映画": ["監督", "director", "脚本", "screenplay", "製作", "producer", "出演者", "starring", "音楽", "music", "撮影", "cinematography", "編集", "editing", "製作会社", "studio", "配給", "distributor", "公開", "released", "上映時間", "runtime", "製作国", "country", "言語", "language", "製作費", "budget", "興行収入", "gross"],
-  "Infobox書籍": ["著者", "author", "イラスト", "illustrator", "発行日", "pub_date", "発行元", "publisher", "ページ数", "pages", "ISBN", "isbn"],
-  "Infobox駅": ["所在地", "location", "所属事業者", "operator", "路線", "line", "キロ程", "distance", "電報略号", "開業年月日", "opened", "乗車人員", "passengers"],
-  "Infobox川": ["水系", "延長", "長さ", "length_km", "流域面積", "basin_size_km2", "水源", "源流", "source1", "河口", "mouth", "流量", "discharge", "流域", "関係国"],
-  "Infobox山": ["標高", "elevation", "所在地", "location", "位置", "coordinates", "山系", "mountain_range", "初登頂", "first_ascent"],
-  "Infobox企業": ["種類", "type", "本社所在地", "headquarters", "設立", "founded", "業種", "industry", "事業内容", "代表者", "key_people", "資本金", "売上高", "revenue", "従業員数", "num_employees", "ウェブサイト", "website"],
-  "Infobox料理": ["発祥地", "地域", "主な材料", "材料", "類似料理", "関連"],
-  "Infobox食品": ["種類", "発祥地", "地域", "主な材料", "材料", "関連"],
-  "Infobox楽器": ["分類", "音域", "関連楽器", "起源", "地域"],
-  "Infobox天体": ["分類", "星座", "赤経", "赤緯", "視等級", "距離", "直径", "質量"],
-  "Infobox惑星": ["分類", "母天体", "軌道長半径", "公転周期", "自転周期", "赤道半径", "質量", "衛星"],
-  "Infobox都道府県": ["所在地", "県庁所在地", "知事", "面積", "人口", "人口密度", "県の木", "県の花", "県の鳥"],
-  "Infoboxソフトウェア": ["作者", "開発元", "開発者", "初版", "最新版", "対応OS", "種別", "分類", "ライセンス", "公式サイト", "ウェブサイト"],
-  "Infoboxプログラミング言語": ["登場年", "時期", "設計者", "開発者", "最新リリース", "最新版", "型付け", "分類", "影響を受けた言語", "影響を与えた言語", "ライセンス", "公式サイト"],
-  "Infoboxスポーツ競技": ["統括団体", "特徴", "用具", "選手数", "チーム人数", "オリンピック競技", "起源", "地域"],
-  "Infobox歴史的国家": ["時代", "時期", "首都", "言語", "宗教", "政体", "面積", "人口", "通貨", "現在の国", "地域"],
-  "Infobox都市": ["所在地", "位置", "行政区分", "面積", "人口", "人口密度", "標高", "市長", "主要駅", "河川", "空港", "気候", "座標"],
-  "Infobox海域": ["位置", "面積", "平均水深", "最大水深", "沿岸国", "関連"],
-  "Infobox山脈": ["所在地", "位置", "最高峰", "標高", "全長", "長さ"],
-  "Infobox病気": ["分野", "分類", "症状", "原因", "診断", "治療", "予防", "関連"],
-  "Infobox祭り": ["開催地", "所在地", "開催時期", "時期", "主催", "由来", "起源"],
-  "Infobox動物園": ["所在地", "位置", "面積", "開園", "飼育動物数", "運営者"],
-  "Infobox言語": ["話される国", "地域", "話者数", "言語系統", "分類", "公的地位", "言語コード"],
-  "Infobox宗教": ["教祖", "開祖", "成立", "起源", "信者数", "聖典", "宗教的指導者", "地域"],
-  "Infobox化学物質": ["別名", "分類", "CAS登録番号", "化学式", "モル質量", "外観", "密度", "融点", "沸点", "関連"],
-  "Infobox島": ["所在地", "位置", "面積", "人口", "最高標高", "座標"],
-  "Infobox湖": ["所在地", "位置", "面積", "最大水深", "標高", "流入河川", "流出河川"],
-  "Infobox空港": ["所在地", "位置", "空港コード", "運営者", "開港", "滑走路", "旅客数"],
-  "Infobox城": ["所在地", "位置", "築城年", "築城者", "城主", "構造", "遺構"],
-  "Infobox公園": ["所在地", "位置", "面積", "開園", "運営者"],
-  "Infobox事件": ["日付", "時期", "場所", "概要", "原因", "死者", "負傷者", "結果"],
-  "Infobox学校": ["所在地", "設立", "設置者", "校長", "生徒数", "課程"],
-  "Infobox大学": ["所在地", "設立", "設置者", "学長", "学生数", "学部"],
-  "Infobox組織": ["設立", "所在地", "活動地域", "代表者", "活動内容", "会員数"],
-  "Infobox政党": ["党首", "代表", "設立", "本部", "政治的思想", "議員数"],
-  "Infobox通貨": ["ISO 4217コード", "使用国・地域", "中央銀行", "補助単位", "硬貨", "紙幣"],
-  "Infobox民族": ["総人口", "人口", "居住地域", "地域", "言語", "宗教"],
-  "Infobox博物館": ["所在地", "位置", "開館", "館長", "収蔵品", "来館者数", "運営者"],
-  "Infobox図書館": ["所在地", "位置", "開館", "蔵書数", "運営者"],
-  "Infobox寺院": ["所在地", "位置", "宗派", "本尊", "創建", "開基"],
-  "Infobox神社": ["所在地", "位置", "主祭神", "社格", "創建", "例祭"],
-};
-/** Infoboxの行を本家順序に並べ、ラベルを変換する。緯度/経度は座標行に統合。 */
-function infoboxRows(name: string, named: Record<string, string>): { key: string; label: string; value: string }[] {
-  const skip = new Set(["title", "名前", "名称", "題名", "name", "image", "画像", "caption", "説明", "正式名称",
-    "image2", "画像2", "caption2", "説明2", "below", "下部", "footnote", "脚注",
-    "alt", "alt2", "代替テキスト", "imagesize", "image_size", "image_upright", "child", "subbox", "module",
-    "conflict", "flag", "国旗", "image_flag", "image_coat", "国章", "symbol", "latd", "longd"]);
-  const entries = Object.entries(named).filter(([k, v]) => !skip.has(k) && v.trim() !== "");
-  const order = INFOBOX_FIELD_ORDER[name] ?? [];
-  const rank = (k: string) => { const i = order.indexOf(k); return i === -1 ? order.length + 1 : i; };
-  const lat = named["緯度"] ?? named.latitude, lon = named["経度"] ?? named.longitude;
-  const rows: { key: string; label: string; value: string; orig: number }[] = [];
-  entries.forEach(([k, v], i) => {
-    if ((k === "緯度" || k === "latitude") && lat && lon) {
-      rows.push({ key: "座標", label: "座標", value: `北緯${lat}度 東経${lon}度`, orig: i });
-      return;
-    }
-    if (k === "経度" || k === "longitude") { if (lat && lon) return; }
-    rows.push({ key: k, label: INFOBOX_LABELS[k] ?? k, value: v, orig: i });
-  });
-  rows.sort((a, b) => rank(a.key) - rank(b.key) || a.orig - b.orig);
-  return rows.map(({ key, label, value }) => ({ key, label, value }));
-}
-/** 旧形式の戦争Infobox（交戦勢力=A 対 B 等）を本家正式フィールドへ分解する。
-    誤分解を避けるため「 対 」で明示された場合のみ2列に分ける。 */
-function decomposeMilitary(named: Record<string, string>): Record<string, string> {
-  const out = { ...named };
-  const splitVs = (v?: string): [string, string] | null => {
-    if (!v) return null;
-    const m = v.split(/\s*対\s*/);
-    if (m.length === 2 && m[0] && m[1] && m[0].length >= 2 && m[1].length >= 2) return [m[0].trim(), m[1].trim()];
-    return null;
-  };
-  // 「AとB」形式（交戦勢力のみ）: 括弧の外の最後の「と」で分ける
-  const splitTo = (v?: string): [string, string] | null => {
-    if (!v || v.includes("対")) return null;
-    let depth = 0, idx = -1;
-    for (let i = 0; i < v.length; i++) {
-      const c = v[i];
-      if (c === "（" || c === "(" || c === "[") depth++;
-      else if (c === "）" || c === ")" || c === "]") depth--;
-      else if (c === "と" && depth === 0) idx = i;
-    }
-    if (idx < 2 || idx >= v.length - 1) return null;
-    return [v.slice(0, idx).trim(), v.slice(idx + 1).trim()];
-  };
-  for (const ja of ["交戦勢力", "交戦国"]) {
-    if (!out.combatant1 && out[ja]) {
-      const sp = splitVs(out[ja]) ?? splitTo(out[ja]);
-      if (sp) { out.combatant1 = sp[0]; out.combatant2 = sp[1]; delete out[ja]; }
-    }
-  }
-  if (!out.commander1 && out["指揮官"]) {
-    const sp = splitVs(out["指揮官"]);
-    if (sp) { out.commander1 = sp[0]; out.commander2 = sp[1]; delete out["指揮官"]; }
-  }
-  for (const [ja, f1, f2] of [["戦力", "strength1", "strength2"], ["兵力", "strength1", "strength2"], ["損害", "casualties1", "casualties2"]] as [string, string, string][]) {
-    if (!out[f1] && out[ja]) {
-      const sp = splitVs(out[ja]);
-      if (sp) { out[f1] = sp[0]; out[f2] = sp[1]; delete out[ja]; continue; }
-      // 「イギリス側約45万人、ボーア側約8万8千人」形式: 「、」で2分割し両方に「側」を含む場合のみ。
-      // 列順が交戦勢力と逆なら入れ替える（例: 中国側…、日本側… で combatant1=日本）。
-      const parts = out[ja].split("、");
-      if (parts.length >= 2 && parts[0]?.includes("側") && parts.slice(1).join("、").includes("側")) {
-        let a = (parts[0] ?? "").trim(), b = parts.slice(1).join("、").trim();
-        const prefix = (x: string) => x.split("側")[0]?.replace(/[\[\]]/g, "") ?? "";
-        const pa = prefix(a), pb = prefix(b);
-        const c1 = (out.combatant1 ?? "").replace(/[\[\]]/g, ""), c2 = (out.combatant2 ?? "").replace(/[\[\]]/g, "");
-        if (pa && pb && c1 && c2 && !c1.includes(pa) && c2.includes(pa) && (c1.includes(pb) || !c2.includes(pb))) {
-          [a, b] = [b, a];
-        }
-        out[f1] = a; out[f2] = b; delete out[ja];
-      }
-    }
-  }
-  if (!out.date && (out["期間"] ?? out["時期"])) { out.date = (out["期間"] ?? out["時期"]) as string; delete out["期間"]; delete out["時期"]; }
-  if (!out.place && (out["場所"] ?? out["地域"])) { out.place = (out["場所"] ?? out["地域"]) as string; delete out["場所"]; delete out["地域"]; }
-  if (!out.result && out["結果"]) { out.result = out["結果"]; delete out["結果"]; }
-  if (!out.partof && out["戦争"]) { out.partof = out["戦争"]; delete out["戦争"]; }
-  if (!out.conflict) out.conflict = (out["名前"] ?? out["名称"] ?? out.title ?? "") as string;
-  if (!out.conflict) delete out.conflict;
-  return out;
-}
-const MILITARY_INFOBOXES = new Set(["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"]);
-
 const TEMPLATE_ALIASES: Record<string, string> = {
   stub: "Stub", スタブ: "Stub", 書きかけ: "Stub",
   npov: "中立的な観点", pov: "中立的な観点",
@@ -3084,382 +2077,7 @@ const INLINE_TAGS: Record<string, { ja: string; en: string }> = {
 };
 
 
-function Hatnote({ children }: { children: ReactNode }) {
-  return <p className="hatnote my-1.5 ps-6 text-[0.95em] italic">{children}</p>;
-}
-
-/* ---------- CS1引用（cite web/book/journal/news 細部＋エラー表示） ---------- */
-
-const CS1_KNOWN_PARAMS = new Set([
-  "author", "author1", "author2", "author3", "author4", "author5", "authors", "last", "first", "last1", "first1",
-  "last2", "first2", "last3", "first3", "last4", "first4", "last5", "first5", "editor", "editor1", "editor2",
-  "editor-last", "editor-first", "translator", "contributor", "title", "trans-title", "chapter", "trans-chapter",
-  "journal", "work", "website", "newspaper", "magazine", "publisher", "location", "place", "edition", "volume", "encyclopedia", "conference", "series", "network", "program", "map", "scale", "season", "episode", "air-date", "airdate", "degree", "sign", "institution", "agency", "type", "number",
-  "issue", "number", "pages", "page", "at", "series", "isbn", "issn", "doi", "pmid", "pmc", "arxiv", "bibcode",
-  "url", "archive-url", "archive-date", "access-date", "accessdate", "date", "year", "month", "language",
-  "quote", "via", "agency", "format", "type", "id", "ref", "name", "url-status", "dead-url", "df", "mode",
-  "display-authors", "author-link", "authorlink", "editor-link", "title-link", "chapter-url", "conference",
-  "book-title", "encyclopedia", "institution", "degree", "oclc", "lccn", "jstor", "hdl", "s2cid", "ssrn",
-  "著者", "タイトル", "題名", "出版社", "誌名", "日付", "年", "閲覧日", "ページ", "巻", "号", "版", "場所", "編集者", "訳者",
-]);
-
-/** CS1日付の妥当性（YYYY / YYYY-MM-DD / YYYY年M月D日 / Month D, YYYY 等）。 */
-function cs1DateValid(raw: string): boolean {
-  const s = raw.trim();
-  if (!s) return true;
-  const ja = /^(\d{4})年(\d{1,2})月(\d{1,2})日$/.exec(s) ?? /^(\d{4})年(\d{1,2})月$/.exec(s) ?? /^(\d{4})年$/.exec(s);
-  if (ja) {
-    const y = Number(ja[1]), m = Number(ja[2] ?? 1), d = Number(ja[3] ?? 1);
-    return m >= 1 && m <= 12 && d >= 1 && d <= new Date(y, m, 0).getDate();
-  }
-  const iso = /^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?$/.exec(s);
-  if (iso) {
-    const y = Number(iso[1]), m = Number(iso[2] ?? 1), d = Number(iso[3] ?? 1);
-    return m >= 1 && m <= 12 && d >= 1 && d <= new Date(y, m, 0).getDate();
-  }
-  const months: Record<string, number> = {
-    january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8,
-    september: 9, october: 10, november: 11, december: 12,
-    jan: 1, feb: 2, mar: 3, apr: 4, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12,
-  };
-  const en = /^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/.exec(s) ?? /^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/.exec(s);
-  if (en) {
-    const mName = (Number.isNaN(Number(en[1])) ? en[1] : en[2])?.toLowerCase() ?? "";
-    const d = Number(Number.isNaN(Number(en[1])) ? en[2] : en[1]);
-    const y = Number(en[3]);
-    const m = months[mName];
-    return m !== undefined && d >= 1 && d <= new Date(y, m, 0).getDate();
-  }
-  // 年だけ含む自由記述（例: 2026年春）は本家では警告対象。数字が無ければ不正。
-  return false;
-}
-
-function isbnValid(raw: string): boolean {
-  const s = raw.replace(/[-\s]/g, "").toUpperCase();
-  if (/^\d{9}[\dX]$/.test(s)) {
-    let sum = 0;
-    for (let i = 0; i < 10; i++) sum += (10 - i) * (s[i] === "X" ? 10 : Number(s[i]));
-    return sum % 11 === 0;
-  }
-  if (/^\d{13}$/.test(s)) {
-    let sum = 0;
-    for (let i = 0; i < 13; i++) sum += Number(s[i]) * (i % 2 === 0 ? 1 : 3);
-    return sum % 10 === 0;
-  }
-  return false;
-}
-
-/** author / last+first / author1..5 を著者リストに。 */
-function cs1People(a: Record<string, string>, base: string): string[] {
-  const out: string[] = [];
-  const one = (last?: string, first?: string, full?: string) => {
-    const v = full ?? [last, first].filter(Boolean).join(" ");
-    if (v) out.push(v);
-  };
-  if (base === "author") one(a.last, a.first, a.author ?? a.著者);
-  else if (base === "editor") one(a["editor-last"], a["editor-first"], a.editor ?? a.編集者);
-  for (let i = 1; i <= 5; i++) {
-    one(a[`${base === "author" ? "last" : `${base}-last`}${i}`], a[`${base === "author" ? "first" : `${base}-first`}${i}`], a[`${base}${i}`]);
-  }
-  if (base === "author" && a.authors) out.push(...a.authors.split(/[、,;]/).map((x) => x.trim()).filter(Boolean));
-  return [...new Set(out)];
-}
-
-function citeText(kind: string, args: TemplateArgs): { text: string; url?: string; errors: string[]; authors: string[]; year?: string } {
-  const a = args.named;
-  const errors: string[] = [];
-  const authors = cs1People(a, "author");
-  const editors = cs1People(a, "editor");
-  const title = a.title ?? a.タイトル ?? a.題名 ?? args.positional[0] ?? "";
-  const url = a.url ?? a.URL;
-  const work = a.journal ?? a.誌名 ?? a.work ?? a.website ?? a.newspaper ?? a.magazine ?? a.encyclopedia
-    ?? a["book-title"] ?? a.conference ?? a.series ?? a.network ?? a.program ?? a.map ?? a.sign ?? "";
-  const publisher = a.publisher ?? a.出版社 ?? a.institution ?? "";
-  const location = a.location ?? a.place ?? a.場所 ?? "";
-  const date = a.date ?? a.日付 ?? a.year ?? a.年 ?? "";
-  const access = a["access-date"] ?? a.accessdate ?? a.閲覧日 ?? "";
-  const archiveUrl = a["archive-url"] ?? "";
-  const archiveDate = a["archive-date"] ?? "";
-  const year = date.match(/\d{4}/)?.[0];
-
-  if (!title) errors.push(tr(UI_LANG, "|title= が必要です"));
-  for (const [param, value] of [["date", a.date], ["access-date", access || undefined], ["archive-date", archiveDate || undefined]] as const) {
-    if (value && !cs1DateValid(value)) errors.push(tr(UI_LANG, "日付の値を確認してください: |{0}={1}", param, value));
-  }
-  if (access && !url) errors.push(tr(UI_LANG, "|access-date= には |url= が必要です"));
-  if (archiveUrl && !archiveDate) errors.push(tr(UI_LANG, "|archive-url= には |archive-date= が必要です"));
-  if (archiveDate && !archiveUrl) errors.push(tr(UI_LANG, "|archive-date= には |archive-url= が必要です"));
-  if (a.isbn && !isbnValid(a.isbn)) errors.push(tr(UI_LANG, "ISBNの値を確認してください: |isbn={0}", a.isbn));
-  if (a.doi && !/^10\.\d{4,9}\/\S+$/.test(a.doi.trim())) errors.push(tr(UI_LANG, "DOIの値を確認してください: |doi={0}", a.doi));
-  if (a.pmid && !/^\d+$/.test(a.pmid.trim())) errors.push(tr(UI_LANG, "PMIDの値を確認してください: |pmid={0}", a.pmid));
-  if (url && !/^https?:\/\//i.test(url)) errors.push(tr(UI_LANG, "URLの値を確認してください: |url={0}", url));
-  if (a.language && !/^[A-Za-z]{2,3}(-[A-Za-z0-9]+)?$/.test(a.language.trim())) {
-    errors.push(tr(UI_LANG, "言語コードの値を確認してください: |language={0}", a.language));
-  }
-  for (const k of Object.keys(a)) {
-    if (!CS1_KNOWN_PARAMS.has(k) && k !== "URL") errors.push(tr(UI_LANG, "不明な引数 |{0}= は無視されます", k));
-  }
-
-  const ja = UI_LANG === "ja";
-  const joinPeople = (list: string[]) =>
-    list.length > 3 && a["display-authors"] !== "all"
-      ? `${list.slice(0, 3).join(ja ? "、" : ", ")}${ja ? tr(UI_LANG, "ほか") : " et al."}`
-      : list.join(ja ? "、" : ", ");
-  const parts: string[] = [];
-  if (authors.length > 0) parts.push(joinPeople(authors) + (date ? ` (${date})` : ""));
-  else if (date) parts.push(`(${date})`);
-  if (a.chapter) parts.push(`「${a.chapter}」${a["trans-chapter"] ? `〔${a["trans-chapter"]}〕` : ""}`);
-  if (title) {
-    const quoted = kind === "cite book" && !a.chapter ? `『${title}』` : `「${title}」`;
-    parts.push(quoted + (a["trans-title"] ? `〔${a["trans-title"]}〕` : ""));
-  }
-  if (editors.length > 0) parts.push(ja ? tr(UI_LANG, "{0}編", joinPeople(editors)) : `${joinPeople(editors)} (ed.)`);
-  if (a.translator ?? a.訳者) parts.push(ja ? tr(UI_LANG, "{0}訳", a.translator ?? a.訳者 ?? "") : `trans. ${a.translator}`);
-  if (work && work !== title) parts.push(kind === "cite journal" || kind === "cite book" ? `『${work}』` : work);
-  if (a.series) parts.push(a.series);
-  const volIssue = [
-    a.volume ?? a.巻 ? tr(UI_LANG, "{0}巻", a.volume ?? a.巻 ?? "") : "",
-    a.issue ?? a.number ?? a.号 ? tr(UI_LANG, "{0}号", a.issue ?? a.number ?? a.号 ?? "") : "",
-  ].filter(Boolean).join(" ");
-  if (volIssue) parts.push(volIssue);
-  if (a.edition ?? a.版) parts.push(tr(UI_LANG, "第{0}版", a.edition ?? a.版 ?? ""));
-  if (location && publisher) parts.push(`${location}: ${publisher}`);
-  else if (publisher) parts.push(publisher);
-  else if (location) parts.push(location);
-  const pages = a.pages ?? a.page ?? a.at ?? a.ページ;
-  if (pages) parts.push(/^\d/.test(pages) ? `p. ${pages}` : pages);
-  if (a.agency) parts.push(a.agency);
-  if (kind === "cite thesis") parts.push(a.type ?? tr(UI_LANG, "学位論文"));
-  else if (kind === "cite report") parts.push(a.type ?? tr(UI_LANG, "報告書"));
-  else if (kind === "cite map" && a.scale) parts.push(tr(UI_LANG, "縮尺{0}", a.scale));
-  else if (kind === "cite episode") {
-    const se = [a.season ? tr(UI_LANG, "シーズン{0}", a.season) : "", a.episode ?? a.number ? tr(UI_LANG, "第{0}話", a.episode ?? a.number ?? "") : ""].filter(Boolean).join(" ");
-    if (se) parts.push(se);
-    if (a["air-date"] ?? a.airdate) parts.push(tr(UI_LANG, "{0}放送", a["air-date"] ?? a.airdate ?? ""));
-  }
-  else if (kind === "cite patent" && a.number) parts.push(tr(UI_LANG, "特許番号{0}", a.number));
-  else if (kind === "cite conference" && a.conference && a["book-title"]) parts.push(a.conference);
-  else if (a.type) parts.push(a.type);
-  if (a.degree) parts.push(a.degree);
-  if (a.number && kind === "cite report") parts.push(tr(UI_LANG, "報告書番号{0}", a.number));
-  if (a.format) parts.push(`(${a.format})`);
-  if (a.language) parts.push(`（${langNameJa(a.language.trim().toLowerCase())}）`);
-  let text = parts.filter(Boolean).join(ja ? "、" : ". ") || tr(UI_LANG, "出典");
-  if (a.isbn) text += `、ISBN ${a.isbn}`;
-  if (a.issn) text += `、ISSN ${a.issn}`;
-  if (a.doi) text += `、DOI ${a.doi}`;
-  if (a.pmid) text += `、PMID ${a.pmid}`;
-  if (a.pmc) text += `、PMC ${a.pmc}`;
-  if (a.arxiv) text += `、arXiv:${a.arxiv}`;
-  if (a.bibcode) text += `、Bibcode: ${a.bibcode}`;
-  if (a.oclc) text += `、OCLC ${a.oclc}`;
-  if (a.id) text += `、${a.id}`;
-  if (archiveUrl) text += ja ? `（${archiveDate}${tr(UI_LANG, "にアーカイブ")}: ${archiveUrl}）` : ` (archived ${archiveDate}: ${archiveUrl})`;
-  if (access) text += tr(UI_LANG, "（{0}閲覧）", access);
-  if (a.via) text += ja ? `（${a.via}経由）` : ` (via ${a.via})`;
-  if (a.quote) text += `「${a.quote}」`;
-  return { text, url: url && /^https?:\/\//i.test(url) ? url : undefined, errors, authors, year };
-}
-
-
-/* ---------- 図表テンプレート（SVG生成） ---------- */
-
-const CHART_COLORS = ["#3366cc", "#dc3912", "#ff9900", "#109618", "#990099", "#0099c6", "#dd4477", "#66aa00", "#b82e2e", "#316395"];
-
-function parsePairs(raw: string): { label: string; value: number; color?: string }[] {
-  return raw.split(/[;,]/).map((s) => s.trim()).filter(Boolean).map((s, i) => {
-    const [label, v, color] = s.split(":").map((x) => x.trim());
-    return { label: label ?? "", value: Number(v) || 0, color: color || CHART_COLORS[i % CHART_COLORS.length] };
-  }).filter((d) => d.label && d.value > 0);
-}
-
-function FigureShell({ title, caption, children }: { title?: string; caption?: string; children: ReactNode }) {
-  return (
-    <figure className="my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-left">
-      {title && <figcaption className="mb-1 text-left font-bold">{title}</figcaption>}
-      <div className="flex justify-start">{children}</div>
-      {caption && <figcaption className="mt-1 text-left text-[0.85em] text-[var(--dim)]">{caption}</figcaption>}
-    </figure>
-  );
-}
-
-function LocationMapSvg({ args }: { args: TemplateArgs }) {
-  const a = args.named;
-  const lat = Number(a.lat ?? a.緯度 ?? args.positional[1] ?? args.positional[0]) || 0;
-  const lon = Number(a.lon ?? a.lng ?? a.経度 ?? args.positional[2] ?? args.positional[1]) || 0;
-  const span = Number(a.span ?? a.範囲 ?? 1) || 1;
-  const label = a.label ?? a.ラベル ?? a.mark ?? "";
-  const width = Math.min(600, Math.max(200, Number(a.width ?? a.幅 ?? 320) || 320));
-  const float = (a.float ?? "").toLowerCase();
-  // 初期ズーム: zoom指定 > type指定 > spanから換算（都市規模は最低9）
-  const zoom = Number(a.zoom) || zoomForCoordType(a.type)
-    || Math.max(9, Math.min(16, Math.round(Math.log2(360 / (span * 2))) + 2));
-  return (
-    <div className={float === "left" ? "md:float-start md:me-4" : float === "none" || float === "center" ? "" : "md:float-end md:ms-4"}>
-      <FigureShell title={a.title ?? a.題名} caption={a.caption ?? tr(UI_LANG, "緯度 {0}、経度 {1}", lat, lon)}>
-        <OsmMap lat={lat} lon={lon} zoom={zoom} span={span} label={label} width={width} height={Math.round(width * 0.6875)} />
-      </FigureShell>
-    </div>
-  );
-}
-
-function ParliamentSvg({ args }: { args: TemplateArgs }) {
-  const data = parsePairs(args.named.data ?? args.positional.join(";"));
-  const total = data.reduce((s, d) => s + d.value, 0) || 1;
-  const rows = Math.max(3, Math.min(12, Math.round(Math.sqrt(total / 2))));
-  const seats: { x: number; y: number; color: string }[] = [];
-  const cx = 200, cy = 190, rMax = 170, rMin = 70;
-  let placed = 0;
-  const counts = data.map((d) => d.value);
-  for (let row = 0; row < rows && placed < total; row++) {
-    const r = rMin + ((rMax - rMin) * row) / Math.max(1, rows - 1);
-    const inRow = Math.min(total - placed, Math.round((Math.PI * r) / 16));
-    for (let i = 0; i < inRow && placed < total; i++) {
-      const angle = Math.PI - (Math.PI * (i + 0.5)) / inRow;
-      let party = 0;
-      let acc = 0;
-      for (let k = 0; k < counts.length; k++) {
-        acc += counts[k] ?? 0;
-        if (placed < acc) { party = k; break; }
-        party = counts.length - 1;
-      }
-      seats.push({ x: cx + r * Math.cos(angle), y: cy - r * Math.sin(angle), color: data[party]?.color ?? "#999" });
-      placed++;
-    }
-  }
-  return (
-    <FigureShell title={args.named.title ?? args.named.題名 ?? tr(UI_LANG, "議席図")} caption={args.named.caption ?? tr(UI_LANG, "定数 {0}", total)}>
-      <div>
-        <svg viewBox="0 0 400 210" className="max-w-full" role="img" aria-label={tr(UI_LANG, "議席図")}>
-          {seats.map((s, i) => <circle key={i} cx={s.x} cy={s.y} r={6} fill={s.color} stroke="#fff" strokeWidth={0.8} />)}
-          <text x={cx} y={cy - 6} textAnchor="middle" fontSize={20} fontWeight="bold" fill="#202122">{total}</text>
-        </svg>
-        <ul className="flex flex-wrap justify-start gap-x-4 gap-y-1 text-left text-[0.9em]">
-          {data.map((d) => (
-            <li key={d.label}><span aria-hidden="true" className="mr-1 inline-block h-3 w-3 align-middle" style={{ background: d.color }} />{d.label} {d.value}</li>
-          ))}
-        </ul>
-      </div>
-    </FigureShell>
-  );
-}
-
-function GraphSvg({ args, kind }: { args: TemplateArgs; kind: string }) {
-  const type = (args.named.type ?? kind).toLowerCase();
-  const data = parsePairs(args.named.data ?? args.positional.join(";"));
-  const title = args.named.title ?? args.named.題名;
-  const caption = args.named.caption;
-  if (data.length === 0) return <FigureShell title={title}><p className="text-[var(--dim)]">{tr(UI_LANG, "データがありません（data=ラベル:値;…）")}</p></FigureShell>;
-  if (type === "pie" || type === "円") {
-    const total = data.reduce((s, d) => s + d.value, 0) || 1;
-    let angle = -Math.PI / 2;
-    const slices = data.map((d) => {
-      const sweep = (d.value / total) * Math.PI * 2;
-      const x1 = 110 + 90 * Math.cos(angle), y1 = 110 + 90 * Math.sin(angle);
-      angle += sweep;
-      const x2 = 110 + 90 * Math.cos(angle), y2 = 110 + 90 * Math.sin(angle);
-      return { d, path: `M110,110 L${x1},${y1} A90,90 0 ${sweep > Math.PI ? 1 : 0} 1 ${x2},${y2} Z` };
-    });
-    return (
-      <FigureShell title={title} caption={caption}>
-        <div className="flex flex-wrap items-center justify-start gap-4 text-left">
-          <svg viewBox="0 0 220 220" className="max-w-full" role="img" aria-label={tr(UI_LANG, "円グラフ")}>
-            {slices.map((s) => <path key={s.d.label} d={s.path} fill={s.d.color} stroke="#fff" strokeWidth={1.5} />)}
-          </svg>
-          <ul className="text-[0.9em]">
-            {data.map((d) => (
-              <li key={d.label}><span aria-hidden="true" className="mr-1 inline-block h-3 w-3 align-middle" style={{ background: d.color }} />{d.label} {d.value}（{Math.round((d.value / total) * 100)}%）</li>
-            ))}
-          </ul>
-        </div>
-      </FigureShell>
-    );
-  }
-  const max = Math.max(...data.map((d) => d.value), 1);
-  const w = 420, h = 240, base = 200;
-  if (type === "line" || type === "折れ線") {
-    const pts = data.map((d, i) => `${40 + (i * (w - 70)) / Math.max(1, data.length - 1)},${base - (d.value / max) * 160}`).join(" ");
-    return (
-      <FigureShell title={title} caption={caption}>
-        <svg viewBox={`0 0 ${w} ${h}`} className="max-w-full" role="img" aria-label={tr(UI_LANG, "折れ線グラフ")}>
-          <line x1={40} y1={base} x2={w - 20} y2={base} stroke="#54595d" />
-          <line x1={40} y1={30} x2={40} y2={base} stroke="#54595d" />
-          <polyline points={pts} fill="none" stroke="#3366cc" strokeWidth={2.5} />
-          {data.map((d, i) => (
-            <g key={d.label}>
-              <circle cx={40 + (i * (w - 70)) / Math.max(1, data.length - 1)} cy={base - (d.value / max) * 160} r={4} fill="#3366cc" />
-              <text x={40 + (i * (w - 70)) / Math.max(1, data.length - 1)} y={base + 16} textAnchor="middle" fontSize={11} fill="#202122">{d.label}</text>
-              <text x={40 + (i * (w - 70)) / Math.max(1, data.length - 1)} y={base - (d.value / max) * 160 - 8} textAnchor="middle" fontSize={11} fill="#202122">{d.value}</text>
-            </g>
-          ))}
-        </svg>
-      </FigureShell>
-    );
-  }
-  const bw = Math.min(56, (w - 70) / data.length - 10);
-  return (
-    <FigureShell title={title} caption={caption}>
-      <svg viewBox={`0 0 ${w} ${h}`} className="max-w-full" role="img" aria-label={tr(UI_LANG, "棒グラフ")}>
-        <line x1={40} y1={base} x2={w - 20} y2={base} stroke="#54595d" />
-        <line x1={40} y1={30} x2={40} y2={base} stroke="#54595d" />
-        {data.map((d, i) => {
-          const x = 50 + i * ((w - 70) / data.length);
-          const bh = (d.value / max) * 160;
-          return (
-            <g key={d.label}>
-              <rect x={x} y={base - bh} width={bw} height={bh} fill={d.color} />
-              <text x={x + bw / 2} y={base - bh - 5} textAnchor="middle" fontSize={11} fill="#202122">{d.value}</text>
-              <text x={x + bw / 2} y={base + 16} textAnchor="middle" fontSize={11} fill="#202122">{d.label}</text>
-            </g>
-          );
-        })}
-      </svg>
-    </FigureShell>
-  );
-}
-
-function TimelineSvg({ args }: { args: TemplateArgs }) {
-  const items = (args.named.data ?? args.positional.join(";")).split(/[;,]/).map((s) => s.trim()).filter(Boolean).map((s) => {
-    const [when, ...rest] = s.split(":");
-    return { when: (when ?? "").trim(), text: rest.join(":").trim() };
-  });
-  return (
-    <FigureShell title={args.named.title ?? args.named.題名 ?? tr(UI_LANG, "年表")} caption={args.named.caption}>
-      <ol className="relative ml-3 w-full border-l-2 border-[var(--border)] pl-5 text-left">
-        {items.map((it, i) => (
-          <li key={i} className="relative pb-3 last:pb-0">
-            <span aria-hidden="true" className="absolute top-1.5 -left-[27px] h-3 w-3 rounded-full border-2 border-white bg-[var(--accent)]" />
-            <strong>{it.when}</strong> {it.text}
-          </li>
-        ))}
-      </ol>
-    </FigureShell>
-  );
-}
-
-function FamilyTreeSvg({ args }: { args: TemplateArgs }) {
-  const gens = (args.named.data ?? args.positional.join(";")).split(";").map((g) =>
-    g.split(",").map((s) => s.trim()).filter(Boolean),
-  ).filter((g) => g.length > 0);
-  return (
-    <FigureShell title={args.named.title ?? args.named.題名 ?? tr(UI_LANG, "系図")} caption={args.named.caption}>
-      <div className="w-full space-y-0 text-center">
-        {gens.map((gen, gi) => (
-          <div key={gi}>
-            {gi > 0 && <div aria-hidden="true" className="mx-auto h-5 w-px bg-[var(--border)]" />}
-            <div className="flex flex-wrap justify-center gap-2">
-              {gen.map((name) => (
-                <span key={name} className="border border-[var(--border)] bg-[var(--bg)] px-3 py-1">{name}</span>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    </FigureShell>
-  );
-}
-
-/* ---------- 座標・地図（{{coord}} / <mapframe> / {{Location map}} 共通） ---------- */
+/* ---------- 座標・地図（特別:座標付き記事のフォールバック抽出とOSM地図） ---------- */
 
 type Coord = { lat: number; lon: number; display: Set<string>; name?: string; format?: string; type?: string; error?: string };
 
@@ -3552,14 +2170,6 @@ function osmUrl(lat: number, lon: number, zoom = 12): string {
   return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=${zoom}/${lat}/${lon}`;
 }
 
-/** 本文中の {{coord|…|display=title}}（記事右上表示用）。 */
-function extractTitleCoord(body: string): Coord | null {
-  for (const m of body.matchAll(/\{\{\s*(?:coord|座標)\s*\|([^{}]*)\}\}/gi)) {
-    const c = parseCoordArgs(parseTemplateArgs(splitTemplate(m[1] ?? "")));
-    if (!c.error && c.display.has("title")) return c;
-  }
-  return null;
-}
 
 /** 本文中の全座標（特別:座標付き記事用）。coord / Location map / mapframe から拾う。 */
 function extractAllCoords(body: string): { lat: number; lon: number; label?: string }[] {
@@ -3654,18 +2264,6 @@ function worldXToLon(x: number, zoom: number): number {
 function worldYToLat(y: number, zoom: number): number {
   const n = Math.PI - (2 * Math.PI * y) / (256 * 2 ** zoom);
   return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
-}
-/** 座標種別（type:city 等）から初期ズームを決める（本家GeoHack寄せ）。 */
-function zoomForCoordType(type?: string): number | undefined {
-  const t = (type ?? "").toLowerCase();
-  const table: Record<string, number> = {
-    country: 6, state: 8, adm1st: 8, adm2nd: 10, adm3rd: 12,
-    city: 11, town: 12, village: 13, island: 10, isle: 10,
-    mountain: 12, waterbody: 10, river: 10, glacier: 11, forest: 11,
-    landmark: 16, building: 16, airport: 13, railwaystation: 15,
-    edu: 15, pass: 13, event: 12, camera: 14,
-  };
-  return table[t];
 }
 function OsmMap({ lat, lon, zoom: initialZoom, markers, width = 320, height = 220, label, span }: {
   lat: number; lon: number; zoom?: number; markers?: MapMarker[];
@@ -3833,844 +2431,9 @@ function OsmMap({ lat, lon, zoom: initialZoom, markers, width = 320, height = 22
   );
 }
 
-/** <mapframe latitude= longitude= zoom= width= height= text=>GeoJSON</mapframe> */
-function MapFrame({ attrsRaw, inner, nav }: { attrsRaw: string; inner: string; nav: Nav }) {
-  const attr = (k: string) => new RegExp(`${k}\\s*=\\s*"([^"]*)"|${k}\\s*=\\s*([^\\s>]+)`, "i").exec(attrsRaw);
-  const get = (k: string) => { const m = attr(k); return m?.[1] ?? m?.[2]; };
-  const markers: MapMarker[] = [];
-  try {
-    const geo = JSON.parse(inner.trim()) as unknown;
-    const walk = (v: unknown) => {
-      if (Array.isArray(v)) { v.forEach(walk); return; }
-      if (v && typeof v === "object") {
-        const o = v as Record<string, unknown>;
-        const geom = o.geometry as Record<string, unknown> | undefined;
-        const coords = (geom?.coordinates ?? o.coordinates) as unknown;
-        if (Array.isArray(coords) && typeof coords[0] === "number" && typeof coords[1] === "number") {
-          const props = (o.properties ?? {}) as Record<string, unknown>;
-          markers.push({
-            lon: coords[0], lat: coords[1],
-            label: typeof props.title === "string" ? props.title : undefined,
-          });
-        }
-        Object.values(o).forEach(walk);
-      }
-    };
-    walk(geo);
-  } catch { /* GeoJSONでなければ属性の座標だけ使う */ }
-  const lat = Number(get("latitude") ?? markers[0]?.lat ?? 0);
-  const lon = Number(get("longitude") ?? markers[0]?.lon ?? 0);
-  const zoom = Math.min(18, Math.max(1, Number(get("zoom") ?? 12) || 12));
-  const span = 360 / 2 ** zoom;
-  const width = Math.min(800, Math.max(200, Number(get("width") ?? 400) || 400));
-  const height = Math.min(600, Math.max(150, Number(get("height") ?? 300) || 300));
-  const text = get("text");
-  const align = (get("align") ?? "").toLowerCase();
-  const caption = text ?? tr(UI_LANG, "緯度 {0}、経度 {1}", lat.toFixed(5), lon.toFixed(5));
-  return (
-    <figure className={`mapframe my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 ${align === "left" ? "md:float-start md:me-4" : align === "center" ? "mx-auto w-fit" : "md:float-end md:ms-4"}`}>
-      <OsmMap lat={lat} lon={lon} zoom={zoom} span={span} markers={markers} width={width} height={height} />
-      <figcaption className="mt-1 text-center text-[0.85em] text-[var(--dim)]">
-        {caption}{" "}
-        <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(lat, lon, zoom)}>
-          {tr(UI_LANG, "OpenStreetMapで開く")}
-        </a>
-        <span className="sr-only">{nav.lang}</span>
-      </figcaption>
-    </figure>
-  );
-}
 
+/* ---------- モジュール（関数一覧の抽出・名前空間判定。実行はサーバー側） ---------- */
 
-/* ---------- モジュール（Scribunto/Lua簡易実行＋POST /api/invoke） ---------- */
-
-type LuaValue = null | boolean | number | string | Map<unknown, unknown> | LuaFn;
-type LuaFn =
-  | { kind: "lua"; params: string[]; body: LuaStmt[]; env: LuaEnv }
-  | { kind: "builtin"; fn: (args: LuaValue[]) => LuaValue };
-type LuaEnv = { vars: Map<string, LuaValue>; parent: LuaEnv | null };
-type LuaStmt =
-  | { t: "local"; names: string[]; exprs: LuaExpr[] }
-  | { t: "assign"; targets: LuaExpr[]; exprs: LuaExpr[] }
-  | { t: "return"; exprs: LuaExpr[] }
-  | { t: "if"; arms: { cond: LuaExpr | null; body: LuaStmt[] }[] }
-  | { t: "fornum"; name: string; from: LuaExpr; to: LuaExpr; step?: LuaExpr; body: LuaStmt[] }
-  | { t: "forin"; names: string[]; exprs: LuaExpr[]; body: LuaStmt[] }
-  | { t: "while"; cond: LuaExpr; body: LuaStmt[] }
-  | { t: "do"; body: LuaStmt[] }
-  | { t: "break" }
-  | { t: "expr"; expr: LuaExpr };
-type LuaExpr =
-  | { t: "nil" } | { t: "bool"; v: boolean } | { t: "num"; v: number } | { t: "str"; v: string }
-  | { t: "vararg" } | { t: "name"; name: string }
-  | { t: "index"; obj: LuaExpr; key: LuaExpr }
-  | { t: "call"; fn: LuaExpr; args: LuaExpr[]; selfName?: string }
-  | { t: "table"; items: { key?: LuaExpr; value: LuaExpr }[] }
-  | { t: "func"; params: string[]; body: LuaStmt[] }
-  | { t: "bin"; op: string; l: LuaExpr; r: LuaExpr }
-  | { t: "un"; op: string; e: LuaExpr };
-
-class LuaError extends Error {}
-class LuaReturn { constructor(public values: LuaValue[]) {} }
-class LuaBreak {}
-
-function luaTokenize(src: string): { kind: string; value: string }[] {
-  const out: { kind: string; value: string }[] = [];
-  let i = 0;
-  while (i < src.length) {
-    const c = src[i] ?? "";
-    if (/\s/.test(c)) { i++; continue; }
-    if (src.startsWith("--[[", i)) {
-      const end = src.indexOf("]]", i + 4);
-      i = end < 0 ? src.length : end + 2;
-      continue;
-    }
-    if (src.startsWith("--", i)) {
-      const end = src.indexOf("\n", i);
-      i = end < 0 ? src.length : end;
-      continue;
-    }
-    if (src.startsWith("[[", i)) {
-      const end = src.indexOf("]]", i + 2);
-      if (end < 0) throw new LuaError(tr(UI_LANG, "文字列が閉じていません"));
-      out.push({ kind: "str", value: src.slice(i + 2, end) });
-      i = end + 2;
-      continue;
-    }
-    if (c === '"' || c === "'") {
-      let j = i + 1; let v = "";
-      while (j < src.length && src[j] !== c) {
-        if (src[j] === "\\") {
-          const n = src[j + 1] ?? "";
-          v += n === "n" ? "\n" : n === "t" ? "\t" : n === "r" ? "\r" : n;
-          j += 2;
-        } else { v += src[j]; j++; }
-      }
-      if (j >= src.length) throw new LuaError(tr(UI_LANG, "文字列が閉じていません"));
-      out.push({ kind: "str", value: v });
-      i = j + 1;
-      continue;
-    }
-    const num = /^(?:0[xX][0-9a-fA-F]+|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?|\.\d+(?:[eE][+-]?\d+)?)/.exec(src.slice(i));
-    if (num && /[\d.]/.test(c)) {
-      out.push({ kind: "num", value: num[0] });
-      i += num[0].length;
-      continue;
-    }
-    const name = /^[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF]*/.exec(src.slice(i));
-    if (name) {
-      out.push({ kind: "name", value: name[0] });
-      i += name[0].length;
-      continue;
-    }
-    const three = src.slice(i, i + 3);
-    const two = src.slice(i, i + 2);
-    if (three === "...") { out.push({ kind: "sym", value: "..." }); i += 3; continue; }
-    if (["..", "==", "~=", "<=", ">=", "//"].includes(two)) { out.push({ kind: "sym", value: two }); i += 2; continue; }
-    if ("+-*/%^#<>=(){}[];,:.".includes(c)) { out.push({ kind: "sym", value: c }); i++; continue; }
-    throw new LuaError(tr(UI_LANG, "予期しない文字です: {0}", c));
-  }
-  out.push({ kind: "eof", value: "" });
-  return out;
-}
-
-class LuaParser {
-  private pos = 0;
-  constructor(private toks: { kind: string; value: string }[]) {}
-  private peek() { return this.toks[this.pos] ?? { kind: "eof", value: "" }; }
-  private next() { return this.toks[this.pos++] ?? { kind: "eof", value: "" }; }
-  private is(v: string) { const t = this.peek(); return t.value === v && t.kind !== "str" && t.kind !== "num"; }
-  private accept(v: string) { if (this.is(v)) { this.pos++; return true; } return false; }
-  private expect(v: string) {
-    if (!this.accept(v)) throw new LuaError(tr(UI_LANG, "構文エラー: 「{0}」が必要です（「{1}」がありました）", v, this.peek().value || "EOF"));
-  }
-  private expectName(): string {
-    const t = this.next();
-    if (t.kind !== "name") throw new LuaError(tr(UI_LANG, "構文エラー: 名前が必要です（「{0}」がありました）", t.value || "EOF"));
-    return t.value;
-  }
-  parseChunk(): LuaStmt[] {
-    const body = this.parseBlock([]);
-    if (this.peek().kind !== "eof") throw new LuaError(tr(UI_LANG, "構文エラー: 「{0}」", this.peek().value));
-    return body;
-  }
-  private parseBlock(stops: string[]): LuaStmt[] {
-    const out: LuaStmt[] = [];
-    while (this.peek().kind !== "eof" && !stops.includes(this.peek().value)) {
-      if (this.accept(";")) continue;
-      out.push(this.parseStmt());
-      if (out[out.length - 1]?.t === "return") break;
-    }
-    return out;
-  }
-  private parseParams(): string[] {
-    this.expect("(");
-    const params: string[] = [];
-    if (!this.is(")")) {
-      for (;;) {
-        if (this.accept("...")) params.push("...");
-        else params.push(this.expectName());
-        if (!this.accept(",")) break;
-      }
-    }
-    this.expect(")");
-    return params;
-  }
-  private parseFuncBody(): { params: string[]; body: LuaStmt[] } {
-    const params = this.parseParams();
-    const body = this.parseBlock(["end"]);
-    this.expect("end");
-    return { params, body };
-  }
-  private parseStmt(): LuaStmt {
-    if (this.accept("local")) {
-      if (this.accept("function")) {
-        const name = this.expectName();
-        const { params, body } = this.parseFuncBody();
-        return { t: "local", names: [name], exprs: [{ t: "func", params, body }] };
-      }
-      const names = [this.expectName()];
-      while (this.accept(",")) names.push(this.expectName());
-      const exprs = this.accept("=") ? this.parseExprList() : [];
-      return { t: "local", names, exprs };
-    }
-    if (this.accept("function")) {
-      let target: LuaExpr = { t: "name", name: this.expectName() };
-      while (this.accept(".")) target = { t: "index", obj: target, key: { t: "str", v: this.expectName() } };
-      let self = false;
-      if (this.accept(":")) {
-        target = { t: "index", obj: target, key: { t: "str", v: this.expectName() } };
-        self = true;
-      }
-      const { params, body } = this.parseFuncBody();
-      return { t: "assign", targets: [target], exprs: [{ t: "func", params: self ? ["self", ...params] : params, body }] };
-    }
-    if (this.accept("return")) {
-      const stop = ["end", "else", "elseif", "until"];
-      const exprs = this.peek().kind === "eof" || stop.includes(this.peek().value) || this.is(";")
-        ? [] : this.parseExprList();
-      this.accept(";");
-      return { t: "return", exprs };
-    }
-    if (this.accept("if")) {
-      const arms: { cond: LuaExpr | null; body: LuaStmt[] }[] = [];
-      const cond = this.parseExpr();
-      this.expect("then");
-      arms.push({ cond, body: this.parseBlock(["elseif", "else", "end"]) });
-      while (this.accept("elseif")) {
-        const c = this.parseExpr();
-        this.expect("then");
-        arms.push({ cond: c, body: this.parseBlock(["elseif", "else", "end"]) });
-      }
-      if (this.accept("else")) arms.push({ cond: null, body: this.parseBlock(["end"]) });
-      this.expect("end");
-      return { t: "if", arms };
-    }
-    if (this.accept("for")) {
-      const first = this.expectName();
-      if (this.accept("=")) {
-        const from = this.parseExpr();
-        this.expect(",");
-        const to = this.parseExpr();
-        const step = this.accept(",") ? this.parseExpr() : undefined;
-        this.expect("do");
-        const body = this.parseBlock(["end"]);
-        this.expect("end");
-        return { t: "fornum", name: first, from, to, step, body };
-      }
-      const names = [first];
-      while (this.accept(",")) names.push(this.expectName());
-      this.expect("in");
-      const exprs = this.parseExprList();
-      this.expect("do");
-      const body = this.parseBlock(["end"]);
-      this.expect("end");
-      return { t: "forin", names, exprs, body };
-    }
-    if (this.accept("while")) {
-      const cond = this.parseExpr();
-      this.expect("do");
-      const body = this.parseBlock(["end"]);
-      this.expect("end");
-      return { t: "while", cond, body };
-    }
-    if (this.accept("do")) {
-      const body = this.parseBlock(["end"]);
-      this.expect("end");
-      return { t: "do", body };
-    }
-    if (this.accept("break")) return { t: "break" };
-    const first = this.parseSuffixed();
-    if (this.is("=") || this.is(",")) {
-      const targets = [first];
-      while (this.accept(",")) targets.push(this.parseSuffixed());
-      this.expect("=");
-      return { t: "assign", targets, exprs: this.parseExprList() };
-    }
-    return { t: "expr", expr: first };
-  }
-  private parseExprList(): LuaExpr[] {
-    const out = [this.parseExpr()];
-    while (this.accept(",")) out.push(this.parseExpr());
-    return out;
-  }
-  parseExpr(): LuaExpr { return this.parseOr(); }
-  private parseOr(): LuaExpr {
-    let l = this.parseAnd();
-    while (this.accept("or")) l = { t: "bin", op: "or", l, r: this.parseAnd() };
-    return l;
-  }
-  private parseAnd(): LuaExpr {
-    let l = this.parseCmp();
-    while (this.accept("and")) l = { t: "bin", op: "and", l, r: this.parseCmp() };
-    return l;
-  }
-  private parseCmp(): LuaExpr {
-    let l = this.parseConcat();
-    for (;;) {
-      const op = ["==", "~=", "<=", ">=", "<", ">"].find((o) => this.is(o));
-      if (!op) return l;
-      this.next();
-      l = { t: "bin", op, l, r: this.parseConcat() };
-    }
-  }
-  private parseConcat(): LuaExpr {
-    const l = this.parseAdd();
-    if (this.accept("..")) return { t: "bin", op: "..", l, r: this.parseConcat() };
-    return l;
-  }
-  private parseAdd(): LuaExpr {
-    let l = this.parseMul();
-    for (;;) {
-      if (this.accept("+")) l = { t: "bin", op: "+", l, r: this.parseMul() };
-      else if (this.accept("-")) l = { t: "bin", op: "-", l, r: this.parseMul() };
-      else return l;
-    }
-  }
-  private parseMul(): LuaExpr {
-    let l = this.parseUnary();
-    for (;;) {
-      const op = ["*", "/", "//", "%"].find((o) => this.is(o));
-      if (!op) return l;
-      this.next();
-      l = { t: "bin", op, l, r: this.parseUnary() };
-    }
-  }
-  private parseUnary(): LuaExpr {
-    if (this.accept("not")) return { t: "un", op: "not", e: this.parseUnary() };
-    if (this.accept("-")) return { t: "un", op: "-", e: this.parseUnary() };
-    if (this.accept("#")) return { t: "un", op: "#", e: this.parseUnary() };
-    return this.parsePow();
-  }
-  private parsePow(): LuaExpr {
-    const l = this.parseSuffixed();
-    if (this.accept("^")) return { t: "bin", op: "^", l, r: this.parseUnary() };
-    return l;
-  }
-  private parseSuffixed(): LuaExpr {
-    let e = this.parsePrimary();
-    for (;;) {
-      if (this.accept(".")) {
-        e = { t: "index", obj: e, key: { t: "str", v: this.expectName() } };
-      } else if (this.accept("[")) {
-        const key = this.parseExpr();
-        this.expect("]");
-        e = { t: "index", obj: e, key };
-      } else if (this.accept(":")) {
-        const name = this.expectName();
-        const args = this.parseCallArgs();
-        e = { t: "call", fn: { t: "index", obj: e, key: { t: "str", v: name } }, args: [e, ...args] };
-      } else if (this.is("(") || this.peek().kind === "str" || this.is("{")) {
-        e = { t: "call", fn: e, args: this.parseCallArgs() };
-      } else return e;
-    }
-  }
-  private parseCallArgs(): LuaExpr[] {
-    if (this.peek().kind === "str") return [{ t: "str", v: this.next().value }];
-    if (this.is("{")) return [this.parsePrimary()];
-    this.expect("(");
-    const args = this.is(")") ? [] : this.parseExprList();
-    this.expect(")");
-    return args;
-  }
-  private parsePrimary(): LuaExpr {
-    const t = this.peek();
-    if (this.accept("nil")) return { t: "nil" };
-    if (this.accept("true")) return { t: "bool", v: true };
-    if (this.accept("false")) return { t: "bool", v: false };
-    if (this.accept("...")) return { t: "vararg" };
-    if (t.kind === "num") { this.next(); return { t: "num", v: Number(t.value) }; }
-    if (t.kind === "str") { this.next(); return { t: "str", v: t.value }; }
-    if (this.accept("function")) {
-      const { params, body } = this.parseFuncBody();
-      return { t: "func", params, body };
-    }
-    if (this.accept("{")) {
-      const items: { key?: LuaExpr; value: LuaExpr }[] = [];
-      while (!this.is("}")) {
-        if (this.accept("[")) {
-          const key = this.parseExpr();
-          this.expect("]");
-          this.expect("=");
-          items.push({ key, value: this.parseExpr() });
-        } else if (this.peek().kind === "name" && this.toks[this.pos + 1]?.value === "=") {
-          const key = this.expectName();
-          this.expect("=");
-          items.push({ key: { t: "str", v: key }, value: this.parseExpr() });
-        } else {
-          items.push({ value: this.parseExpr() });
-        }
-        if (!this.accept(",") && !this.accept(";")) break;
-      }
-      this.expect("}");
-      return { t: "table", items };
-    }
-    if (this.accept("(")) {
-      const e = this.parseExpr();
-      this.expect(")");
-      return e;
-    }
-    if (t.kind === "name") { this.next(); return { t: "name", name: t.value }; }
-    throw new LuaError(tr(UI_LANG, "構文エラー: 「{0}」", t.value || "EOF"));
-  }
-}
-
-function luaTruthy(v: LuaValue): boolean { return v !== null && v !== false; }
-function luaToString(v: LuaValue): string {
-  if (v === null) return "nil";
-  if (typeof v === "boolean") return v ? "true" : "false";
-  if (typeof v === "number") return Number.isInteger(v) ? String(v) : String(Math.round(v * 1e10) / 1e10);
-  if (typeof v === "string") return v;
-  if (v instanceof Map) return "table";
-  return "function";
-}
-function luaToNumber(v: LuaValue): number {
-  if (typeof v === "number") return v;
-  if (typeof v === "string" && v.trim() !== "" && Number.isFinite(Number(v))) return Number(v);
-  throw new LuaError(tr(UI_LANG, "数値演算に{0}値を使おうとしました", v === null ? "nil" : typeof v));
-}
-function luaEnvGet(env: LuaEnv, name: string): LuaValue {
-  for (let e: LuaEnv | null = env; e; e = e.parent) {
-    if (e.vars.has(name)) return e.vars.get(name) ?? null;
-  }
-  return null;
-}
-function luaEnvSet(env: LuaEnv, name: string, value: LuaValue) {
-  for (let e: LuaEnv | null = env; e; e = e.parent) {
-    if (e.vars.has(name)) { e.vars.set(name, value); return; }
-  }
-  let root = env;
-  while (root.parent) root = root.parent;
-  root.vars.set(name, value);
-}
-
-let luaSteps = 0;
-function luaStep() {
-  if (++luaSteps > 200000) throw new LuaError(tr(UI_LANG, "実行ステップ数の上限を超えました"));
-}
-
-function luaCall(fn: LuaValue, args: LuaValue[], what: string): LuaValue[] {
-  luaStep();
-  if (!fn || typeof fn !== "object" || fn instanceof Map) {
-    throw new LuaError(tr(UI_LANG, "{0}を呼び出そうとしました（関数ではありません）", what));
-  }
-  if (fn.kind === "builtin") return [fn.fn(args)];
-  const env: LuaEnv = { vars: new Map(), parent: fn.env };
-  fn.params.forEach((p, i) => {
-    if (p === "...") env.vars.set("...", args[i] ?? null);
-    else env.vars.set(p, args[i] ?? null);
-  });
-  try {
-    luaExecBlock(fn.body, env);
-  } catch (e) {
-    if (e instanceof LuaReturn) return e.values;
-    throw e;
-  }
-  return [null];
-}
-
-function luaIndex(obj: LuaValue, key: LuaValue): LuaValue {
-  if (obj instanceof Map) return (obj.get(key) as LuaValue) ?? null;
-  if (typeof obj === "string" && typeof key === "string") {
-    const lib = luaStringLib();
-    return (lib.get(key) as LuaValue) ?? null;
-  }
-  throw new LuaError(tr(UI_LANG, "{0}値にインデックス付けしようとしました", obj === null ? "nil" : typeof obj));
-}
-
-function luaEval(e: LuaExpr, env: LuaEnv): LuaValue {
-  luaStep();
-  switch (e.t) {
-    case "nil": return null;
-    case "bool": return e.v;
-    case "num": return e.v;
-    case "str": return e.v;
-    case "vararg": return luaEnvGet(env, "...");
-    case "name": return luaEnvGet(env, e.name);
-    case "index": return luaIndex(luaEval(e.obj, env), luaEval(e.key, env));
-    case "table": {
-      const table = new Map<unknown, unknown>();
-      let idx = 1;
-      for (const item of e.items) {
-        const value = luaEval(item.value, env);
-        if (item.key) table.set(luaEval(item.key, env), value);
-        else table.set(idx++, value);
-      }
-      return table;
-    }
-    case "func": return { kind: "lua", params: e.params, body: e.body, env };
-    case "call": {
-      const fn = luaEval(e.fn, env);
-      const args = e.args.map((a) => luaEval(a, env));
-      const what = e.fn.t === "name" ? `「${e.fn.name}」` : tr(UI_LANG, "関数でない値");
-      return luaCall(fn, args, what)[0] ?? null;
-    }
-    case "un": {
-      const v = luaEval(e.e, env);
-      if (e.op === "not") return !luaTruthy(v);
-      if (e.op === "-") return -luaToNumber(v);
-      if (typeof v === "string") return [...v].length;
-      if (v instanceof Map) {
-        let n = 0;
-        while (v.has(n + 1)) n++;
-        return n;
-      }
-      throw new LuaError(tr(UI_LANG, "長さ演算子を{0}値に使おうとしました", v === null ? "nil" : typeof v));
-    }
-    case "bin": {
-      if (e.op === "and") { const l = luaEval(e.l, env); return luaTruthy(l) ? luaEval(e.r, env) : l; }
-      if (e.op === "or") { const l = luaEval(e.l, env); return luaTruthy(l) ? l : luaEval(e.r, env); }
-      const l = luaEval(e.l, env);
-      const r = luaEval(e.r, env);
-      switch (e.op) {
-        case "..":
-          if (l === null || r === null) throw new LuaError(tr(UI_LANG, "文字列の連結にnil値を使おうとしました"));
-          return luaToString(l) + luaToString(r);
-        case "==": return l === r;
-        case "~=": return l !== r;
-        case "<": return typeof l === "string" && typeof r === "string" ? l < r : luaToNumber(l) < luaToNumber(r);
-        case ">": return typeof l === "string" && typeof r === "string" ? l > r : luaToNumber(l) > luaToNumber(r);
-        case "<=": return typeof l === "string" && typeof r === "string" ? l <= r : luaToNumber(l) <= luaToNumber(r);
-        case ">=": return typeof l === "string" && typeof r === "string" ? l >= r : luaToNumber(l) >= luaToNumber(r);
-        case "+": return luaToNumber(l) + luaToNumber(r);
-        case "-": return luaToNumber(l) - luaToNumber(r);
-        case "*": return luaToNumber(l) * luaToNumber(r);
-        case "/": return luaToNumber(l) / luaToNumber(r);
-        case "//": return Math.floor(luaToNumber(l) / luaToNumber(r));
-        case "%": return ((luaToNumber(l) % luaToNumber(r)) + luaToNumber(r)) % luaToNumber(r);
-        case "^": return luaToNumber(l) ** luaToNumber(r);
-      }
-      return null;
-    }
-  }
-}
-
-
-/** 式リスト評価。末尾の関数呼び出しは多値を展開する（pairs/ipairs含む）。 */
-function luaEvalList(exprs: LuaExpr[], env: LuaEnv): LuaValue[] {
-  const out: LuaValue[] = [];
-  exprs.forEach((e, i) => {
-    if (i === exprs.length - 1 && e.t === "call") {
-      const fn = luaEval(e.fn, env);
-      const args = e.args.map((a) => luaEval(a, env));
-      if (fn && typeof fn === "object" && !(fn instanceof Map)) {
-        out.push(...luaCall(fn, args, tr(UI_LANG, "関数でない値")));
-        return;
-      }
-    }
-    out.push(luaEval(e, env));
-  });
-  return out;
-}
-
-function luaExecBlock(stmts: LuaStmt[], env: LuaEnv) {
-  for (const stmt of stmts) {
-    luaStep();
-    switch (stmt.t) {
-      case "local": {
-        const values = luaEvalList(stmt.exprs, env);
-        stmt.names.forEach((n, i) => env.vars.set(n, values[i] ?? null));
-        break;
-      }
-      case "assign": {
-        const values = luaEvalList(stmt.exprs, env);
-        stmt.targets.forEach((target, i) => {
-          const value = values[i] ?? null;
-          if (target.t === "name") luaEnvSet(env, target.name, value);
-          else if (target.t === "index") {
-            const obj = luaEval(target.obj, env);
-            if (obj instanceof Map) obj.set(luaEval(target.key, env), value);
-            else throw new LuaError(tr(UI_LANG, "テーブルでない値に代入しようとしました"));
-          }
-        });
-        break;
-      }
-      case "return": throw new LuaReturn(luaEvalList(stmt.exprs, env));
-      case "if": {
-        for (const arm of stmt.arms) {
-          if (arm.cond === null || luaTruthy(luaEval(arm.cond, env))) {
-            luaExecBlock(arm.body, { vars: new Map(), parent: env });
-            break;
-          }
-        }
-        break;
-      }
-      case "fornum": {
-        const from = luaToNumber(luaEval(stmt.from, env));
-        const to = luaToNumber(luaEval(stmt.to, env));
-        const step = stmt.step ? luaToNumber(luaEval(stmt.step, env)) : 1;
-        if (step === 0) throw new LuaError(tr(UI_LANG, "forループのステップが0です"));
-        try {
-          for (let v = from; step > 0 ? v <= to : v >= to; v += step) {
-            luaStep();
-            const child: LuaEnv = { vars: new Map([[stmt.name, v]]), parent: env };
-            luaExecBlock(stmt.body, child);
-          }
-        } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
-        break;
-      }
-      case "forin": {
-        const values = luaEvalList(stmt.exprs, env);
-        let iter: LuaValue = values[0] ?? null;
-        if (iter instanceof Map && iter.has("__pairs")) {
-          const target = iter.get("__pairs") as LuaValue;
-          const ipairsOnly = iter.get("__ipairs") === true;
-          const entries: [LuaValue, LuaValue][] = target instanceof Map
-            ? [...target.entries()]
-                .filter(([k]) => !ipairsOnly || typeof k === "number")
-                .sort((x, y) => (typeof x[0] === "number" && typeof y[0] === "number" ? x[0] - y[0] : 0))
-                .map(([k, v]) => [k as LuaValue, v as LuaValue])
-            : [];
-          let cursor = 0;
-          // 多値を返す反復子はbuiltinの単一戻りでは表せないため、専用に直接回す
-          try {
-            while (cursor < entries.length) {
-              luaStep();
-              const entry = entries[cursor++];
-              if (!entry) break;
-              if (ipairsOnly && entry[0] !== cursor) break;
-              const child: LuaEnv = { vars: new Map(), parent: env };
-              stmt.names.forEach((n, i) => child.vars.set(n, entry[i] ?? null));
-              luaExecBlock(stmt.body, child);
-            }
-          } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
-          break;
-        }
-        const state = values[1] ?? null;
-        let control: LuaValue = values[2] ?? null;
-        try {
-          for (;;) {
-            luaStep();
-            const results = luaCall(iter, [state, control], tr(UI_LANG, "反復子"));
-            if ((results[0] ?? null) === null) break;
-            control = results[0] ?? null;
-            const child: LuaEnv = { vars: new Map(), parent: env };
-            stmt.names.forEach((n, i) => child.vars.set(n, results[i] ?? null));
-            luaExecBlock(stmt.body, child);
-          }
-        } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
-        break;
-      }
-      case "while":
-        try {
-          while (luaTruthy(luaEval(stmt.cond, env))) {
-            luaStep();
-            luaExecBlock(stmt.body, { vars: new Map(), parent: env });
-          }
-        } catch (e) { if (!(e instanceof LuaBreak)) throw e; }
-        break;
-      case "do": luaExecBlock(stmt.body, { vars: new Map(), parent: env }); break;
-      case "break": throw new LuaBreak();
-      case "expr": luaEval(stmt.expr, env); break;
-    }
-  }
-}
-
-function luaBuiltin(fn: (args: LuaValue[]) => LuaValue): LuaFn {
-  return { kind: "builtin", fn };
-}
-function luaStringLib(): Map<unknown, unknown> {
-  const lib = new Map<unknown, unknown>();
-  const str = (v: LuaValue) => luaToString(v);
-  lib.set("upper", luaBuiltin(([s]) => str(s ?? null).toUpperCase()));
-  lib.set("lower", luaBuiltin(([s]) => str(s ?? null).toLowerCase()));
-  lib.set("len", luaBuiltin(([s]) => [...str(s ?? null)].length));
-  lib.set("rep", luaBuiltin(([s, n]) => str(s ?? null).repeat(Math.max(0, Math.min(10000, luaToNumber(n ?? 0))))));
-  lib.set("reverse", luaBuiltin(([s]) => [...str(s ?? null)].reverse().join("")));
-  lib.set("sub", luaBuiltin(([s, i, j]) => {
-    const chars = [...str(s ?? null)];
-    const from = luaToNumber(i ?? 1);
-    const to = j === undefined || j === null ? chars.length : luaToNumber(j);
-    const start = from < 0 ? Math.max(0, chars.length + from) : from - 1;
-    const end = to < 0 ? chars.length + to + 1 : to;
-    return chars.slice(start, end).join("");
-  }));
-  lib.set("format", luaBuiltin((args) => {
-    let fmt = str(args[0] ?? "");
-    let idx = 1;
-    fmt = fmt.replace(/%([-+ 0#]*)(\d*)(?:\.(\d+))?([sdifq%])/g, (_m, _flags: string, _w: string, prec: string | undefined, conv: string) => {
-      if (conv === "%") return "%";
-      const v = args[idx++] ?? null;
-      if (conv === "s") return luaToString(v);
-      if (conv === "q") return `"${luaToString(v).replace(/"/g, '\\"')}"`;
-      if (conv === "d" || conv === "i") return String(Math.trunc(luaToNumber(v)));
-      return luaToNumber(v).toFixed(prec ? Number(prec) : 6);
-    });
-    return fmt;
-  }));
-  lib.set("find", luaBuiltin(([s, pat]) => {
-    const at = str(s ?? null).indexOf(str(pat ?? null));
-    return at < 0 ? null : at + 1;
-  }));
-  return lib;
-}
-
-function luaGlobals(pageTitle: string, frameArgs: Map<unknown, unknown>, parentFrameArgs?: Map<unknown, unknown>): LuaEnv {
-  const g: LuaEnv = { vars: new Map(), parent: null };
-  const set = (k: string, v: LuaValue) => g.vars.set(k, v);
-  set("tostring", luaBuiltin(([v]) => luaToString(v ?? null)));
-  set("tonumber", luaBuiltin(([v]) => {
-    const n = typeof v === "number" ? v : Number(luaToString(v ?? null));
-    return Number.isFinite(n) ? n : null;
-  }));
-  set("type", luaBuiltin(([v]) =>
-    v === null ? "nil" : v instanceof Map ? "table" : typeof v === "object" ? "function" : typeof v));
-  set("error", luaBuiltin(([v]) => { throw new LuaError(luaToString(v ?? null)); }));
-  set("assert", luaBuiltin((args) => {
-    if (!luaTruthy(args[0] ?? null)) throw new LuaError(luaToString(args[1] ?? tr(UI_LANG, "アサーションに失敗しました")));
-    return args[0] ?? null;
-  }));
-  set("print", luaBuiltin(() => null));
-  set("select", luaBuiltin((args) => args[Number(args[0] ?? 1)] ?? null));
-  set("ipairs", luaBuiltin(([t]) => {
-    const iter = luaBuiltin(([tbl, i]) => {
-      const next = luaToNumber(i ?? 0) + 1;
-      if (tbl instanceof Map && tbl.has(next)) return next;
-      return null;
-    });
-    void iter;
-    // pairs/ipairs は多値が要るため専用マーカー関数として扱う（下のラッパー参照）
-    return luaPairsMarker(t ?? null, true);
-  }));
-  set("pairs", luaBuiltin(([t]) => luaPairsMarker(t ?? null, false)));
-  const math = new Map<unknown, unknown>();
-  for (const [k, f] of Object.entries({
-    floor: Math.floor, ceil: Math.ceil, abs: Math.abs, sqrt: Math.sqrt,
-    max: (...xs: number[]) => Math.max(...xs), min: (...xs: number[]) => Math.min(...xs),
-  })) {
-    math.set(k, luaBuiltin((args) => (f as (...xs: number[]) => number)(...args.map((a) => luaToNumber(a)))));
-  }
-  math.set("pi", Math.PI);
-  set("math", math);
-  set("string", luaStringLib());
-  const table = new Map<unknown, unknown>();
-  table.set("concat", luaBuiltin(([t, sep, i, j]) => {
-    if (!(t instanceof Map)) return "";
-    const from = i === undefined || i === null ? 1 : luaToNumber(i);
-    let to = j === undefined || j === null ? 0 : luaToNumber(j);
-    if (to === 0) { while (t.has(to + 1)) to++; }
-    const parts: string[] = [];
-    for (let k = from; k <= to; k++) parts.push(luaToString((t.get(k) as LuaValue) ?? null));
-    return parts.join(sep === undefined || sep === null ? "" : luaToString(sep));
-  }));
-  table.set("insert", luaBuiltin(([t, v]) => {
-    if (t instanceof Map) {
-      let n = 0;
-      while (t.has(n + 1)) n++;
-      t.set(n + 1, v ?? null);
-    }
-    return null;
-  }));
-  set("table", table);
-  const mwText = new Map<unknown, unknown>();
-  mwText.set("trim", luaBuiltin(([s]) => luaToString(s ?? null).trim()));
-  mwText.set("split", luaBuiltin(([s, sep]) => {
-    const out = new Map<unknown, unknown>();
-    luaToString(s ?? null).split(luaToString(sep ?? null)).forEach((part, i) => out.set(i + 1, part));
-    return out;
-  }));
-  mwText.set("encode", luaBuiltin(([s]) => encodeURIComponent(luaToString(s ?? null))));
-  const mwTitle = new Map<unknown, unknown>();
-  mwTitle.set("getCurrentTitle", luaBuiltin(() => {
-    const t = new Map<unknown, unknown>();
-    t.set("text", pageTitle);
-    t.set("fullText", pageTitle);
-    t.set("namespace", namespaceOfTitle(pageTitle) === "main" ? 0 : namespaceLabel(namespaceOfTitle(pageTitle)));
-    return t;
-  }));
-  const mw = new Map<unknown, unknown>();
-  mw.set("text", mwText);
-  mw.set("ustring", luaStringLib());
-  mw.set("title", mwTitle);
-  mw.set("getCurrentFrame", luaBuiltin(() => luaFrame(pageTitle, frameArgs, parentFrameArgs)));
-  set("mw", mw);
-  return g;
-}
-
-/** pairs/ipairs: 反復子・状態・初期値の多値を返すため、呼び出し側で展開するマーカー。 */
-function luaPairsMarker(t: LuaValue, ipairsOnly: boolean): LuaValue {
-  const marker = new Map<unknown, unknown>();
-  marker.set("__pairs", t);
-  marker.set("__ipairs", ipairsOnly);
-  return marker;
-}
-
-function luaFrame(pageTitle: string, frameArgs: Map<unknown, unknown>, parentFrameArgs?: Map<unknown, unknown>): Map<unknown, unknown> {
-  const frame = new Map<unknown, unknown>();
-  frame.set("args", frameArgs);
-  frame.set("getParent", luaBuiltin(() => parentFrameArgs ? luaFrame(pageTitle, parentFrameArgs) : null));
-  frame.set("getTitle", luaBuiltin(() => pageTitle));
-  frame.set("expandTemplate", luaBuiltin(([spec]) => {
-    if (!(spec instanceof Map)) return "";
-    const title = luaToString((spec.get("title") as LuaValue) ?? null);
-    const targs = spec.get("args");
-    const parts: string[] = [];
-    if (targs instanceof Map) {
-      for (const [k, v] of [...targs.entries()].sort((x, y) => String(x[0]).localeCompare(String(y[0])))) {
-        parts.push(typeof k === "number" ? luaToString(v as LuaValue) : `${String(k)}=${luaToString(v as LuaValue)}`);
-      }
-    }
-    return `{{${title}${parts.length ? `|${parts.join("|")}` : ""}}}`;
-  }));
-  frame.set("preprocess", luaBuiltin(([s]) => luaToString(s ?? null)));
-  frame.set("callParserFunction", luaBuiltin(() => ""));
-  void pageTitle;
-  return frame;
-}
-
-/** モジュール本文（Lua）を実行して関数結果の文字列を返す。失敗時はLuaError。 */
-function runLuaModule(body: string, funcName: string, args: TemplateArgs, pageTitle: string, parentArgs?: TemplateArgs): string {
-  const frameArgs = new Map<unknown, unknown>();
-  args.positional.forEach((v, i) => frameArgs.set(i + 1, v));
-  for (const [k, v] of Object.entries(args.named)) frameArgs.set(k, v);
-  const parentFrameArgs = parentArgs ? new Map<unknown, unknown>() : undefined;
-  if (parentFrameArgs && parentArgs) {
-    parentArgs.positional.forEach((v, i) => parentFrameArgs.set(i + 1, v));
-    for (const [k, v] of Object.entries(parentArgs.named)) parentFrameArgs.set(k, v);
-  }
-  const globals = luaGlobals(pageTitle, frameArgs, parentFrameArgs);
-  const chunk = new LuaParser(luaTokenize(body)).parseChunk();
-  luaSteps = 0;
-  let returned: LuaValue = null;
-  try {
-    luaExecBlock(chunk, globals);
-  } catch (e) {
-    if (e instanceof LuaReturn) returned = e.values[0] ?? null;
-    else throw e;
-  }
-  let fn: LuaValue = null;
-  if (returned instanceof Map) fn = (returned.get(funcName) as LuaValue) ?? null;
-  if (fn === null && returned && typeof returned === "object" && !(returned instanceof Map)) fn = returned;
-  if (fn === null) fn = luaEnvGet(globals, funcName);
-  if (fn === null) {
-    throw new LuaError(tr(UI_LANG, "関数「{0}」がモジュールにありません", funcName));
-  }
-  const frame = luaFrame(pageTitle, frameArgs, parentFrameArgs);
-  const result = luaCall(fn, [frame], `「${funcName}」`)[0] ?? null;
-  if (result === null) return "";
-  if (result instanceof Map) throw new LuaError(tr(UI_LANG, "モジュールがテーブルを返しました（文字列が必要です）"));
-  return luaToString(result);
-}
 
 /** モジュール本文から関数名と直前コメント（ドキュメント）を拾う。 */
 function moduleFunctions(body: string): { name: string; doc: string }[] {
@@ -4704,95 +2467,6 @@ function moduleNameOf(title: string): string {
   return title.replace(/^(モジュール|Module):/, "");
 }
 
-const invokeCache = new Map<string, Promise<string>>();
-
-/** {{#invoke:モジュール|関数|引数}} の非同期展開。サーバー優先、無ければクライアント簡易実行。 */
-function InvokeTemplate({ moduleName, funcName, args, ctx }: {
-  moduleName: string; funcName: string; args: TemplateArgs; ctx: TemplateCtx;
-}) {
-  const [state, setState] = useState<{ kind: "loading" } | { kind: "ok"; text: string } | { kind: "error"; message: string }>({ kind: "loading" });
-  const cacheKey = JSON.stringify([ctx.lang, moduleName, funcName, args.positional, args.named, ctx.parentArgs?.positional ?? [], ctx.parentArgs?.named ?? {}, ctx.pageTitle ?? ""]);
-  useEffect(() => {
-    let alive = true;
-    const run = async (): Promise<string> => {
-      // 1) サーバー POST /api/invoke（あれば）
-      try {
-        const res = await fetch("/api/invoke", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            module: moduleName, function: funcName,
-            args: args.positional, named_args: args.named,
-            parent_args: ctx.parentArgs?.positional, parent_named_args: ctx.parentArgs?.named,
-            title: ctx.pageTitle ?? "", language: ctx.lang,
-          }),
-          signal: AbortSignal.timeout(5000),
-        });
-        if (res.ok) {
-          const data = (await res.json()) as Record<string, unknown>;
-          const value = data.result ?? data.output ?? data.wikitext ?? data.text ?? data.value;
-          if (typeof value === "string") return value;
-          const errObj = data.error as { message?: unknown } | string | undefined;
-          if (typeof errObj === "string") throw new LuaError(errObj);
-          if (errObj && typeof errObj.message === "string") throw new LuaError(errObj.message);
-          if (typeof data.message === "string") throw new LuaError(data.message);
-        } else if (res.status !== 404 && res.status !== 405 && res.status !== 501) {
-          const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-          const errObj = data?.error as { message?: unknown } | string | undefined;
-          if (typeof errObj === "string") throw new LuaError(errObj);
-          if (errObj && typeof errObj.message === "string") throw new LuaError(errObj.message);
-          if (data && typeof data.message === "string") throw new LuaError(data.message);
-        }
-      } catch (e) {
-        if (e instanceof LuaError) throw e;
-        /* サーバー未対応・通信失敗はクライアント実行へ */
-      }
-      // 2) モジュール本文を取得して簡易実行（表示言語版の中だけ）
-      const wanted = moduleName.replace(/_/g, " ");
-      const mod = (ctx.modules ?? []).find(
-        (a) => moduleNameOf(a.title) === wanted || moduleNameOf(a.title).replace(/_/g, " ") === wanted,
-      );
-      if (!mod) throw new LuaError(tr(UI_LANG, "モジュール「{0}」は存在しません。", moduleName));
-      const data = await api.getArticle({ slug: mod.slug });
-      if (data.article.language !== ctx.lang) {
-        throw new LuaError(tr(UI_LANG, "モジュール「{0}」はこの言語版にありません。", moduleName));
-      }
-      return runLuaModule(data.body, funcName, args, ctx.pageTitle ?? "", ctx.parentArgs);
-    };
-    let promise = invokeCache.get(cacheKey);
-    if (!promise) {
-      promise = run();
-      invokeCache.set(cacheKey, promise);
-      promise.catch(() => invokeCache.delete(cacheKey));
-    }
-    promise.then(
-      (text) => { if (alive) setState({ kind: "ok", text }); },
-      (e: unknown) => {
-        if (alive) setState({ kind: "error", message: e instanceof Error ? e.message : String(e) });
-      },
-    );
-    return () => { alive = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cacheKey]);
-  if (state.kind === "loading") {
-    return <span className="text-[var(--dim)]" aria-busy="true">{tr(UI_LANG, "モジュール実行中…")}</span>;
-  }
-  if (state.kind === "error") {
-    return (
-      <span className="error mw-scripterror font-bold text-[#b32424]" role="alert">
-        {tr(UI_LANG, "スクリプトエラー: {0}", state.message)}
-      </span>
-    );
-  }
-  if (!state.text) return null;
-  if (/\n/.test(state.text) || /^(={2,6}|\{\||\[\[(ファイル|File):)/.test(state.text.trim())) {
-    return (
-      <Markdown body={state.text} nav={ctx.nav} files={ctx.files} lang={ctx.lang}
-        pageTitle={ctx.pageTitle} parentCtx={ctx} />
-    );
-  }
-  return <span>{renderInline(state.text, ctx.nav, `invoke-${moduleName}-${funcName}`, ctx)}</span>;
-}
 
 /** Luaコードの簡易シンタックスハイライト＋行番号（モジュールページ用）。 */
 function LuaCode({ body }: { body: string }) {
@@ -4823,1486 +2497,6 @@ function LuaCode({ body }: { body: string }) {
   );
 }
 
-
-/** {{Navbox}} 本家細部: 折りたたみ（state=collapsed）、グループ行、above/below行。 */
-function NavboxTemplate({ title, groups, above, below, startCollapsed, ctx, name, image, listclass, evenodd, subgroup, navbar }: {
-  title: string;
-  groups: { label: string; items: string[] }[];
-  above?: string;
-  below?: string;
-  startCollapsed: boolean;
-  ctx: TemplateCtx;
-  name?: string;
-  image?: string;
-  listclass?: string;
-  evenodd?: string;
-  subgroup?: boolean;
-  navbar?: string;
-}) {
-  const [collapsed, setCollapsed] = useState(startCollapsed);
-  const inline = (text: string, key: string) => renderInline(text, ctx.nav, key, ctx);
-  const tplName = name ?? "Navbox";
-  const imageFile = image ? ctx.files.find((f) => f.filename === image) : undefined;
-  const body = (
-    <table className="w-full border-collapse">
-      <tbody>
-        {above && (
-          <tr className="border-t border-[var(--border-subtle)]">
-            <td colSpan={2} className="px-3 py-1.5 text-center leading-[1.7]">{inline(above, "navbox-above")}</td>
-          </tr>
-        )}
-        {groups.map((g, gi) => (
-          <tr key={gi} className={`border-t border-[var(--border-subtle)] ${evenodd && gi % 2 === 1 ? "bg-[var(--surface-2)]" : ""}`}>
-            {g.label && (
-              <th scope="row" className="w-[18%] bg-[var(--surface-2)] px-2 py-1 text-center align-top font-bold">
-                {inline(g.label, `navbox-group-${gi}`)}
-              </th>
-            )}
-            <td className={`px-3 py-1.5 leading-[1.9] ${listclass === "hlist" ? "text-start" : "text-center"}`} colSpan={g.label ? 1 : 2}>
-              {g.items.map((t, i) => (
-                <span key={i}>
-                  {i > 0 && <span className="mx-1.5 text-[var(--dim)]">・</span>}
-                  {inline(t.trim(), `navbox-item-${gi}-${i}`)}
-                </span>
-              ))}
-            </td>
-          </tr>
-        ))}
-        {below && (
-          <tr className="border-t border-[var(--border-subtle)]">
-            <td colSpan={2} className="bg-[var(--surface-2)] px-3 py-1.5 text-center leading-[1.7]">{inline(below, "navbox-below")}</td>
-          </tr>
-        )}
-      </tbody>
-    </table>
-  );
-  if (subgroup) return <div className="navbox-subgroup">{body}</div>;
-  return (
-    <nav aria-label={tr(UI_LANG, "{0}のナビゲーション", title)} className="clear-both mt-6 border border-[var(--border)] text-[0.92em]">
-      <p className="relative bg-[var(--infobox-head)] px-2 py-1 text-center font-bold">
-        {navbar !== "plain" && navbar !== "off" && (
-          <span className="absolute start-2 top-1/2 -translate-y-1/2 text-[0.8em] font-normal text-[var(--dim)]">
-            <ALink nav={ctx.nav} view={{ type: "template", name: tplName }} className="wiki-link" title={`Template:${tplName}`}>{tr(UI_LANG, "表")}</ALink>
-            {"・"}
-            <ALink nav={ctx.nav} view={{ type: "article", slug: slugOf(`Template:${tplName}`), tab: "talk" }} className="wiki-link">{tr(UI_LANG, "話")}</ALink>
-            {"・"}
-            <ALink nav={ctx.nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "編")}</ALink>
-            {"・"}
-            <ALink nav={ctx.nav} view={{ type: "template", name: tplName }} className="wiki-link">{tr(UI_LANG, "歴")}</ALink>
-          </span>
-        )}
-        {inline(title, "navbox-title")}
-        <button
-          type="button"
-          aria-expanded={!collapsed}
-          className="wiki-link absolute end-2 top-1/2 -translate-y-1/2 text-[0.85em] font-normal"
-          onClick={() => setCollapsed(!collapsed)}
-        >
-          [{collapsed ? tr(UI_LANG, "表示") : tr(UI_LANG, "隠す")}]
-        </button>
-      </p>
-      {!collapsed && (
-        imageFile && fileUrl(imageFile) ? (
-          <div className="flex items-start">
-            <div className="min-w-0 flex-1">{body}</div>
-            <img src={fileUrl(imageFile) ?? ""} alt={imageFile.caption} className="m-2 h-auto w-[100px] shrink-0 bg-white" loading="lazy" />
-          </div>
-        ) : body
-      )}
-    </nav>
-  );
-}
-
-function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode {
-
-  const parts = splitTemplate(inner);
-  const rawName = (parts[0] ?? "").trim();
-  const name = canonicalTemplate(rawName);
-  const args = parseTemplateArgs(parts.slice(1));
-  const p = args.positional;
-  const inline = (text: string) => renderInline(text, ctx.nav, key, ctx);
-  // マジックワード
-  const nowD = new Date();
-  const pageTitle = ctx.pageTitle ?? "";
-  const nsKey = namespaceOfTitle(pageTitle);
-  const baseName = pageTitle.replace(/^[^:：]+[:：]/, "");
-  const pad2 = (n: number) => String(n).padStart(2, "0");
-  const MAGIC: Record<string, string> = {
-    PAGENAME: baseName, BASEPAGENAME: baseName.includes("/") ? baseName.slice(0, baseName.lastIndexOf("/")) : baseName,
-    SUBPAGENAME: baseName.split("/").pop() ?? "",
-    FULLPAGENAME: pageTitle, NAMESPACE: nsKey === "main" ? "" : namespaceLabel(nsKey),
-    TALKPAGENAME: `ノート:${baseName}`, SUBJECTPAGENAME: baseName,
-    TALKSPACE: "ノート", SUBJECTSPACE: nsKey === "main" ? "" : namespaceLabel(nsKey),
-    PAGENAMEE: encodeURIComponent(baseName.replace(/ /g, "_")),
-    FULLPAGENAMEE: encodeURIComponent(pageTitle.replace(/ /g, "_")),
-    NAMESPACEE: encodeURIComponent(nsKey === "main" ? "" : namespaceLabel(nsKey)),
-    SITENAME: "Musepedia", SERVERNAME: "musepedia.hikamers.app", SERVER: "https://musepedia.hikamers.app",
-    SCRIPTPATH: "", ARTICLEPATH: "/wiki/$1", CONTENTLANGUAGE: ctx.lang, PAGELANGUAGE: ctx.lang,
-    CURRENTYEAR: String(nowD.getUTCFullYear()), CURRENTMONTH: pad2(nowD.getUTCMonth() + 1),
-    CURRENTMONTH1: String(nowD.getUTCMonth() + 1),
-    CURRENTMONTHNAME: nowD.toLocaleString(ctx.lang === "ja" ? "ja" : ctx.lang, { month: "long", timeZone: "UTC" }),
-    CURRENTMONTHABBREV: nowD.toLocaleString(ctx.lang === "ja" ? "ja" : ctx.lang, { month: "short", timeZone: "UTC" }),
-    CURRENTDAY: String(nowD.getUTCDate()), CURRENTDAY2: pad2(nowD.getUTCDate()),
-    CURRENTDOW: String(nowD.getUTCDay()),
-    CURRENTDAYNAME: nowD.toLocaleString(ctx.lang === "ja" ? "ja" : ctx.lang, { weekday: "long", timeZone: "UTC" }),
-    CURRENTHOUR: pad2(nowD.getUTCHours()), CURRENTTIME: `${pad2(nowD.getUTCHours())}:${pad2(nowD.getUTCMinutes())}`,
-    CURRENTWEEK: String(Math.ceil(((nowD.getTime() - Date.UTC(nowD.getUTCFullYear(), 0, 1)) / 86400000 + 1) / 7)),
-    CURRENTTIMESTAMP: `${nowD.getUTCFullYear()}${pad2(nowD.getUTCMonth() + 1)}${pad2(nowD.getUTCDate())}${pad2(nowD.getUTCHours())}${pad2(nowD.getUTCMinutes())}${pad2(nowD.getUTCSeconds())}`,
-    LOCALYEAR: String(nowD.getFullYear()), LOCALMONTH: pad2(nowD.getMonth() + 1),
-    LOCALMONTH1: String(nowD.getMonth() + 1), LOCALDAY: String(nowD.getDate()), LOCALDAY2: pad2(nowD.getDate()),
-    LOCALHOUR: pad2(nowD.getHours()), LOCALTIME: `${pad2(nowD.getHours())}:${pad2(nowD.getMinutes())}`,
-    NUMBEROFARTICLES: String(ctx.nav.stats?.articles ?? ctx.articleCount ?? (ctx.nav.articles ?? []).length),
-    NUMBEROFPAGES: String(ctx.nav.stats?.pages ?? (ctx.nav.articles ?? []).length),
-    NUMBEROFFILES: String(ctx.nav.stats?.files ?? ctx.files.length),
-    NUMBEROFUSERS: String(ctx.nav.stats?.users ?? ctx.userCount ?? 0),
-    NUMBEROFEDITS: String(ctx.nav.stats?.edits ?? ctx.editCount ?? 0),
-    NUMBEROFADMINS: String(ctx.nav.stats?.admins ?? 0),
-    ...(() => {
-      const self = (ctx.nav.articles ?? []).find((a) => a.title === pageTitle);
-      const revDate = self?.updated_at ? new Date(self.updated_at) : null;
-      const ok = revDate && !Number.isNaN(revDate.getTime());
-      return {
-        REVISIONID: String(ctx.revisionId ?? self?.latest_revision_id ?? ""),
-        REVISIONDAY: ok ? String(revDate.getUTCDate()) : "",
-        REVISIONDAY2: ok ? pad2(revDate.getUTCDate()) : "",
-        REVISIONMONTH: ok ? pad2(revDate.getUTCMonth() + 1) : "",
-        REVISIONMONTH1: ok ? String(revDate.getUTCMonth() + 1) : "",
-        REVISIONYEAR: ok ? String(revDate.getUTCFullYear()) : "",
-        REVISIONTIMESTAMP: ok
-          ? `${revDate.getUTCFullYear()}${pad2(revDate.getUTCMonth() + 1)}${pad2(revDate.getUTCDate())}${pad2(revDate.getUTCHours())}${pad2(revDate.getUTCMinutes())}${pad2(revDate.getUTCSeconds())}`
-          : "",
-        REVISIONUSER: ctx.revisionUser ?? self?.last_author ?? "",
-      };
-    })(),
-    "!": "|", "=": "=", "(": "{{", ")": "}}", "-": "-", " ": " ",
-  };
-  if (MAGIC[rawName] !== undefined) return <span key={key}>{MAGIC[rawName]}</span>;
-  if (/^(subst|safesubst|msgnw|msg|raw):/i.test(rawName)) {
-    const stripped = inner.replace(/^\s*(subst|safesubst|msgnw|msg|raw):/i, "");
-    return renderTemplate(stripped, ctx, key);
-  }
-  if (/^(DISPLAYTITLE|DEFAULTSORT|NOINDEX|INDEX|PROTECTIONLEVEL|PAGESIZE):/i.test(rawName)) {
-    return <span key={key} hidden />;
-  }
-  if (rawName.startsWith(":")) {
-    return <Transclusion key={key} title={rawName.slice(1).trim()} args={args} ctx={ctx} />;
-  }
-  // パーサー関数
-  if (rawName.startsWith("#")) {
-    const fn = rawName.slice(1).split(":")[0]?.trim().toLowerCase() ?? "";
-    if (fn === "invoke") {
-      const moduleName = rawName.slice(rawName.indexOf(":") + 1).trim();
-      const funcName = (p[0] ?? "").trim();
-      const invokeArgs: TemplateArgs = { positional: p.slice(1), named: args.named };
-      if (!moduleName || !funcName) {
-        return (
-          <span key={key} className="error mw-scripterror font-bold text-[#b32424]" role="alert">
-            {tr(UI_LANG, "スクリプトエラー: #invokeにはモジュール名と関数名が必要です")}
-          </span>
-        );
-      }
-      return <InvokeTemplate key={key} moduleName={moduleName} funcName={funcName} args={invokeArgs} ctx={ctx} />;
-    }
-    const first = rawName.slice(rawName.indexOf(":") + 1).trim();
-    if (fn === "if") return <span key={key}>{inline(first ? (p[0] ?? "") : (p[1] ?? ""))}</span>;
-    if (fn === "ifeq") return <span key={key}>{inline(first === (p[0] ?? "") ? (p[1] ?? "") : (p[2] ?? ""))}</span>;
-    if (fn === "switch") {
-      const rawCases = parts.slice(1);
-      let result = "";
-      let matched = false;
-      for (let i = 0; i < rawCases.length; i++) {
-        const c = rawCases[i] ?? "";
-        const eq = c.indexOf("=");
-        if (eq === -1) {
-          if (c.trim() === first) {
-            const nxt = rawCases[i + 1] ?? "";
-            result = nxt.includes("=") ? nxt.slice(nxt.indexOf("=") + 1) : nxt;
-            matched = true; break;
-          }
-          continue;
-        }
-        const k = c.slice(0, eq).trim();
-        if (k === first) { result = c.slice(eq + 1); matched = true; break; }
-      }
-      if (!matched) {
-        const def = rawCases.find((x) => x.trim().startsWith("#default=") || x.trim().startsWith("#default ="));
-        result = def ? def.slice(def.indexOf("=") + 1) : "";
-      }
-      return <span key={key}>{inline(result.trim())}</span>;
-    }
-    const evalExpr = (expr: string): number => {
-      // 数値式専用パーサー（Function/evalは使わない。記事本文からの任意JS実行を防ぐ）
-      const tokens: (number | string)[] = [];
-      let i = 0;
-      while (i < expr.length) {
-        const c = expr[i] ?? "";
-        if (/\s/.test(c)) { i++; continue; }
-        const num = /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/.exec(expr.slice(i));
-        if (num) { tokens.push(Number(num[0])); i += num[0].length; continue; }
-        const word = /^[A-Za-z]+/.exec(expr.slice(i));
-        if (word) { tokens.push(word[0].toLowerCase()); i += word[0].length; continue; }
-        const two = expr.slice(i, i + 2);
-        if (["<=", ">=", "<>", "!="].includes(two)) { tokens.push(two); i += 2; continue; }
-        if ("+-*/%^()<>=".includes(c)) { tokens.push(c); i++; continue; }
-        return NaN;
-      }
-      let pos = 0;
-      const peek = () => tokens[pos];
-      const next = () => tokens[pos++];
-      const FUNCS: Record<string, (x: number) => number> = {
-        abs: Math.abs, ceil: Math.ceil, floor: Math.floor, sqrt: Math.sqrt,
-        sin: Math.sin, cos: Math.cos, tan: Math.tan, asin: Math.asin,
-        acos: Math.acos, atan: Math.atan, exp: Math.exp, ln: Math.log,
-        log: Math.log10, trunc: Math.trunc,
-      };
-      const parseOr = (): number => {
-        let v = parseAnd();
-        while (peek() === "or") { next(); const r = parseAnd(); v = v !== 0 || r !== 0 ? 1 : 0; }
-        return v;
-      };
-      const parseAnd = (): number => {
-        let v = parseCmp();
-        while (peek() === "and") { next(); const r = parseCmp(); v = v !== 0 && r !== 0 ? 1 : 0; }
-        return v;
-      };
-      const parseCmp = (): number => {
-        let v = parseAdd();
-        while (["=", "<>", "!=", "<", "<=", ">", ">="].includes(String(peek()))) {
-          const op = String(next()); const r = parseAdd();
-          v = op === "=" ? (v === r ? 1 : 0) : op === "<>" || op === "!=" ? (v !== r ? 1 : 0)
-            : op === "<" ? (v < r ? 1 : 0) : op === "<=" ? (v <= r ? 1 : 0)
-            : op === ">" ? (v > r ? 1 : 0) : (v >= r ? 1 : 0);
-        }
-        return v;
-      };
-      const parseAdd = (): number => {
-        let v = parseMul();
-        while (peek() === "+" || peek() === "-") { const op = next(); const r = parseMul(); v = op === "+" ? v + r : v - r; }
-        return v;
-      };
-      const parseMul = (): number => {
-        let v = parsePow();
-        for (;;) {
-          const op = peek();
-          if (op === "*" || op === "/" || op === "%" || op === "mod" || op === "div" || op === "round") {
-            next(); const r = parsePow();
-            v = op === "*" ? v * r : op === "/" ? v / r : op === "%" || op === "mod" ? v % r
-              : op === "div" ? Math.trunc(v / r)
-              : Math.round(v * 10 ** r) / 10 ** r;
-          } else return v;
-        }
-      };
-      const parsePow = (): number => {
-        const base = parseUnary();
-        if (peek() === "^") { next(); return base ** parsePow(); }
-        return base;
-      };
-      const parseUnary = (): number => {
-        if (peek() === "-") { next(); return -parseUnary(); }
-        if (peek() === "+") { next(); return parseUnary(); }
-        if (peek() === "not") { next(); return parseUnary() === 0 ? 1 : 0; }
-        return parseAtom();
-      };
-      const parseAtom = (): number => {
-        const t = next();
-        if (typeof t === "number") return t;
-        if (t === "(") { const v = parseOr(); if (next() !== ")") return NaN; return v; }
-        if (t === "pi") return Math.PI;
-        if (t === "e") return Math.E;
-        if (typeof t === "string" && FUNCS[t]) {
-          if (next() !== "(") return NaN;
-          const v = parseOr();
-          if (next() !== ")") return NaN;
-          return FUNCS[t]!(v);
-        }
-        return NaN;
-      };
-      const value = parseOr();
-      return pos === tokens.length ? value : NaN;
-    };
-    if (fn === "expr") {
-      const expr = [first, ...p].join("|");
-      const val = evalExpr(expr);
-      return <span key={key}>{Number.isFinite(val) ? String(Math.round(val * 1e10) / 1e10) : tr(UI_LANG, "式エラー: {0}", expr)}</span>;
-    }
-    if (fn === "ifexpr") {
-      const val = evalExpr(first);
-      return <span key={key}>{inline(Number.isFinite(val) && val !== 0 ? (p[0] ?? "") : (p[1] ?? ""))}</span>;
-    }
-    if (fn === "ifexist") {
-      const t = first.trim();
-      const exists = ctx.nav.existing.has(t) || ctx.nav.existing.has(slugOf(t)) || ctx.nav.existing.has(t.replace(/_/g, " "));
-      return <span key={key}>{inline(exists ? (p[0] ?? "") : (p[1] ?? ""))}</span>;
-    }
-    if (fn === "iferror") {
-      const bad = /エラー|error/i.test(first) || first.trim() === "";
-      return <span key={key}>{inline(bad ? (p[0] ?? "") : (p[1] ?? first))}</span>;
-    }
-    if (fn === "tag") {
-      const tagName = first.trim().toLowerCase();
-      const bodyText = p[0] ?? "";
-      if (tagName === "ref") return <sup key={key} className="reference text-[0.78em]">[{inline(bodyText)}]</sup>;
-      if (tagName === "nowiki") return <span key={key}>{bodyText}</span>;
-      if (tagName === "math") return <MathTex key={key} tex={bodyText} display={false} />;
-      return <span key={key}>{inline(bodyText)}</span>;
-    }
-    if (fn === "time" || fn === "formatdate") {
-      const fmt = first;
-      const dateArg = (p[0] ?? "").trim();
-      const d = dateArg ? new Date(dateArg.replace(/ /g, "T")) : new Date();
-      const dd = Number.isNaN(d.getTime()) ? new Date() : d;
-      const pad = (n: number) => String(n).padStart(2, "0");
-      const out = fmt
-        .replace(/Y/g, String(dd.getUTCFullYear())).replace(/y/g, String(dd.getUTCFullYear()).slice(2))
-        .replace(/m/g, pad(dd.getUTCMonth() + 1)).replace(/n/g, String(dd.getUTCMonth() + 1))
-        .replace(/d/g, pad(dd.getUTCDate())).replace(/j/g, String(dd.getUTCDate()))
-        .replace(/H/g, pad(dd.getUTCHours())).replace(/i/g, pad(dd.getUTCMinutes()))
-        .replace(/s/g, pad(dd.getUTCSeconds()))
-        .replace(/F/g, dd.toLocaleString(ctx.lang === "ja" ? "ja" : ctx.lang, { month: "long", timeZone: "UTC" }))
-        .replace(/l/g, dd.toLocaleString(ctx.lang === "ja" ? "ja" : ctx.lang, { weekday: "long", timeZone: "UTC" }));
-      return <span key={key}>{out}</span>;
-    }
-    if (fn === "formatnum") {
-      const raw = first.trim();
-      if ((p[0] ?? "").trim() === "R") return <span key={key}>{raw.replace(/,/g, "")}</span>;
-      const num = Number(raw.replace(/,/g, ""));
-      return <span key={key}>{Number.isFinite(num) ? fmtNum(num) : raw}</span>;
-    }
-    if (fn === "titleparts") {
-      const title = first.trim();
-      const count = Number(p[0] ?? 0);
-      const offset = Number(p[1] ?? 0);
-      const segs = title.split("/");
-      const from = offset > 0 ? offset - 1 : Math.max(0, segs.length + offset);
-      const slice = count === 0 ? segs.slice(from) : count > 0 ? segs.slice(from, from + count) : segs.slice(from, segs.length + count);
-      return <span key={key}>{slice.join("/")}</span>;
-    }
-    if (fn === "padleft" || fn === "padright") {
-      // 本家MediaWiki準拠: 長さ上限500、pad空文字列は既定の"0"にフォールバック
-      // （空padのままwhileを回すと無限ループ＝保存型DoSになる）
-      const len = Math.min(500, Math.max(0, Math.floor(Number(p[0] ?? 0)) || 0));
-      const padStr = p[1] ? p[1] : "0";
-      let out = first;
-      while (out.length < len) out = fn === "padleft" ? padStr + out : out + padStr;
-      return <span key={key}>{out.slice(0, Math.max(len, first.length))}</span>;
-    }
-    if (fn === "urlencode") return <span key={key}>{encodeURIComponent(first).replace(/%20/g, (p[0] ?? "").trim() === "QUERY" ? "+" : "_")}</span>;
-    if (fn === "anchorencode") return <span key={key}>{headingAnchor(first)}</span>;
-    if (fn === "fullurl" || fn === "canonicalurl") return <span key={key}>{`https://musepedia.hikamers.app${wikiPath(first.trim())}`}</span>;
-    if (fn === "localurl") return <span key={key}>{wikiPath(first.trim())}</span>;
-    if (fn === "ns" || fn === "nse") {
-      const nsMap: Record<string, string> = { "0": "", "1": "ノート", "2": "利用者", "3": "利用者・トーク", "4": "Musepedia", "5": "Musepedia・ノート", "6": "ファイル", "7": "ファイル・ノート", "10": "Template", "11": "Template・ノート", "14": "カテゴリ", "15": "カテゴリ・ノート", "-1": "特別", "-2": "メディア" };
-      const v = nsMap[first.trim()] ?? first.trim();
-      return <span key={key}>{fn === "nse" ? encodeURIComponent(v) : v}</span>;
-    }
-    if (fn === "plural") {
-      const n = Number(first);
-      return <span key={key}>{inline(n === 1 ? (p[0] ?? "") : (p[1] ?? p[0] ?? ""))}</span>;
-    }
-    if (fn === "language") return <span key={key}>{autonym(first.trim())}</span>;
-    if (fn === "filepath") {
-      const f = ctx.files.find((x) => x.filename === first.trim());
-      return <span key={key}>{f ? (fileUrl(f) ?? "") : ""}</span>;
-    }
-    if (fn === "rel2abs") return <span key={key}>{first.trim().startsWith("/") ? `${ctx.pageTitle ?? ""}${first.trim()}` : first.trim()}</span>;
-    if (fn === "int") return <span key={key}>{tr(UI_LANG, first.trim())}</span>;
-    if (fn === "special") return <span key={key}>{`特別:${first.trim()}`}</span>;
-    if (fn === "pagesincategory") {
-      const cat = first.trim().replace(/^(カテゴリ|Category):/i, "");
-      const count = (ctx.nav.articles ?? []).filter((a) => categoryNames(a).includes(cat)).length;
-      return <span key={key}>{count}</span>;
-    }
-    if (fn === "pagesize") {
-      const target = (ctx.nav.articles ?? []).find((a) => a.title === first.trim());
-      return <span key={key}>{target ? target.body_length : 0}</span>;
-    }
-    if (fn === "protectionlevel") {
-      const target = (ctx.nav.articles ?? []).find((a) => a.title === (ctx.pageTitle ?? ""));
-      return <span key={key}>{target?.protected ? "sysop" : ""}</span>;
-    }
-    if (fn === "lst" || fn === "lsth" || fn === "lstx") {
-      return <span key={key}><WLink title={first.trim()} nav={ctx.nav} /></span>;
-    }
-    if (fn === "babel") {
-      return <span key={key}>{[first, ...p].filter(Boolean).map((c) => autonym(c.trim())).join("・")}</span>;
-    }
-    if (fn === "gender") return <span key={key}>{inline(p[0] ?? "")}</span>;
-    if (fn === "grammar") return <span key={key}>{inline(p[0] ?? "")}</span>;
-    if (fn === "coordinates") return <span key={key} hidden />;
-  }
-  if (/^lang-[a-z-]+$/i.test(rawName)) {
-    return <span key={key} lang={rawName.slice(5)} className="italic">{p[0] ?? ""}</span>;
-  }
-
-  if (name === "要出典" && p.length === 0 && Object.keys(args.named).length === 0) {
-    // inline use is handled by caller context; block form falls through to ambox
-  }
-  if (INLINE_TAGS[name]) {
-    const tag = INLINE_TAGS[name] as (typeof INLINE_TAGS)[string];
-    const label = tr(ctx.lang, tag.ja);
-    return (
-      <span key={key}>
-        {p[0] ? inline(p[0]) : null}
-        <sup className="text-[0.78em] text-[var(--accent)]">[{label}]</sup>
-      </span>
-    );
-  }
-  if (AMBOX[name]) {
-    const box = AMBOX[name] as (typeof AMBOX)[string];
-    // 本家告知の引数: date=（貼付年月）/ section=（節単位）/ talk=（議論節名）
-    const isSection = args.named.section !== undefined || p.some((x) => x.trim() === "section");
-    let text = amboxText(name, ctx.lang);
-    if (isSection && ctx.lang === "ja") {
-      text = text.replace(/^この(記事|項目|ページ)は/, "この節は").replace(/^この(記事|項目|ページ)には/, "この節には");
-    }
-    const dateArg = args.named.date ?? args.named.日付;
-    const talkArg = args.named.talk;
-    return (
-      <NoticeBox key={key} icon={ICONS[box.icon as keyof typeof ICONS] ?? ICONS.talk} tone={box.tone}>
-        {p[0] && !isSection ? inline(p[0]) : text}
-        {dateArg && <span className="text-[var(--dim)]">（{dateArg}）</span>}
-        {talkArg && ctx.pageTitle && (
-          <span> {tr(UI_LANG, "議論は")}
-            <ALink nav={ctx.nav} view={{ type: "article", slug: slugOf(ctx.pageTitle), tab: "talk" }} className="wiki-link">
-              {tr(UI_LANG, "ノート")}
-            </ALink>
-            {tr(UI_LANG, "の「{0}」を参照してください。", talkArg)}
-          </span>
-        )}
-      </NoticeBox>
-    );
-  }
-  // Stub種別版（本家 {{○○-stub}} / {{○○のスタブ}}）
-  if (/-stub$/i.test(rawName) || /のスタブ$/.test(rawName) || /^stub-/i.test(rawName)) {
-    const kind = rawName.replace(/-stub$/i, "").replace(/のスタブ$/, "").replace(/^stub-/i, "").trim();
-    return (
-      <NoticeBox key={key} icon={ICONS.pencil} tone="stub">
-        {ctx.lang === "ja" ? (
-          <>この項目は{kind ? <>{kind}に関する</> : null}<strong>書きかけ</strong>です。加筆・訂正できるMuseは
-            <ALink nav={ctx.nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "参加方法")}</ALink>
-            {tr(UI_LANG, "を参照してください。")}</>
-        ) : (
-          <>This {kind ? `${kind} ` : ""}article is a <strong>stub</strong>. You can help MusePedia by expanding it.</>
-        )}
-      </NoticeBox>
-    );
-  }
-  if (/^(PD|CC-BY|CC0|GFDL|self)/i.test(rawName) || /^(パブリックドメイン|著作権フリー)/.test(rawName)) {
-    const lic = rawName.trim();
-    const isCC = /^CC/i.test(lic);
-    const href = isCC ? "https://creativecommons.org/licenses/by-sa/4.0/deed.ja" : "https://ja.wikipedia.org/wiki/パブリックドメイン";
-    return (
-      <NoticeBox key={key} icon={ICONS.book} tone="info">
-        {ctx.lang === "ja" ? (
-          <>このファイルは{isCC ? <>クリエイティブ・コモンズ 表示-継承ライセンス（{lic}）</> : <>パブリックドメイン（{lic}）</>}で提供されています。詳細は
-            <a className="wiki-link" target="_blank" rel="noreferrer" href={href}>{tr(UI_LANG, "ライセンス条項")}</a>を参照してください。</>
-        ) : (
-          <>This file is available under the {lic} license. See the <a className="wiki-link" target="_blank" rel="noreferrer" href={href}>license terms</a>.</>
-        )}
-        {p[0] ? inline(p[0]) : null}
-      </NoticeBox>
-    );
-  }
-  switch (name) {
-    case "Stub":
-      return (
-        <NoticeBox key={key} icon={ICONS.pencil} tone="stub">
-          {ctx.lang === "ja" ? (
-            <>
-              この項目は書きかけです。加筆・訂正できるMuseは
-              <ALink nav={ctx.nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "参加方法")}</ALink>
-              {tr(UI_LANG, "を参照してください。")}
-            </>
-          ) : (
-            "This article is a stub. You can help MusePedia by expanding it."
-          )}
-          {p[0] ? inline(p[0]) : null}
-        </NoticeBox>
-      );
-    case "告知":
-      return (
-        <NoticeBox key={key} icon={ICONS.talk} tone="warn">
-          {p[0] ? inline(p[0]) : tr(UI_LANG, "告知")}
-        </NoticeBox>
-      );
-    case "main":
-    case "main list":
-    case "details":
-      return (
-        <Hatnote key={key}>
-          {ctx.lang === "ja" ? "詳細は「" : "Main article: "}
-          {p.map((t, i) => (
-            <span key={i}>{i > 0 && (ctx.lang === "ja" ? "」「" : ", ")}<WLink title={t} nav={ctx.nav} /></span>
-          ))}
-          {ctx.lang === "ja" ? "」を参照" : ""}
-        </Hatnote>
-      );
-    case "see also":
-      return (
-        <Hatnote key={key}>
-          {ctx.lang === "ja" ? "関連項目：" : "See also: "}
-          {p.map((t, i) => (
-            <span key={i}>{i > 0 && (ctx.lang === "ja" ? "、" : ", ")}<WLink title={t} nav={ctx.nav} /></span>
-          ))}
-        </Hatnote>
-      );
-    case "redirect":
-    case "redirect2":
-    case "redirect3":
-      return (
-        <Hatnote key={key}>
-          {ctx.lang === "ja" ? (
-            <>「{p[0] ?? ""}」はこの項目へ転送されています{p[1] ? <>。{p[1]}の用法については「<WLink title={p[2] ?? p[1]} nav={ctx.nav} />」をご覧ください</> : null}。</>
-          ) : (
-            <>&quot;{p[0] ?? ""}&quot; redirects here{p[1] ? <>. For {p[1]}, see <WLink title={p[2] ?? p[1]} nav={ctx.nav} /></> : null}.</>
-          )}
-        </Hatnote>
-      );
-    case "混同":
-      return (
-        <Hatnote key={key}>
-          {ctx.lang === "ja" ? (
-            <>「{p.map((t, i) => (<span key={i}>{i > 0 && "」「"}<WLink title={t} nav={ctx.nav} /></span>))}」とは異なります。</>
-          ) : (
-            <>Not to be confused with {p.map((t, i) => (<span key={i}>{i > 0 && ", "}<WLink title={t} nav={ctx.nav} /></span>))}.</>
-          )}
-        </Hatnote>
-      );
-    case "簡易区別":
-      return (
-        <Hatnote key={key}>
-          {ctx.lang === "ja" ? (
-            <>{p[0] ?? ""}については「<WLink title={p[1] ?? ""} nav={ctx.nav} />」をご覧ください。</>
-          ) : (
-            <>For {p[0] ?? ""}, see <WLink title={p[1] ?? ""} nav={ctx.nav} />.</>
-          )}
-        </Hatnote>
-      );
-    case "別人":
-      return (
-        <Hatnote key={key}>
-          {ctx.lang === "ja" ? (
-            <>同名の別人物については「<WLink title={p[0] ?? "曖昧さ回避"} nav={ctx.nav} />」をご覧ください。</>
-          ) : (
-            <>For other people with the same name, see <WLink title={p[0] ?? "disambiguation"} nav={ctx.nav} />.</>
-          )}
-        </Hatnote>
-      );
-    case "dablink":
-      return <Hatnote key={key}>{p[0] ? inline(p[0]) : null}</Hatnote>;
-    case "hatnote":
-      return <Hatnote key={key}>{p[0] ? inline(p[0]) : null}</Hatnote>;
-    case "about":
-    case "otheruses":
-    case "otheruses2":
-    case "otheruseslist": {
-      const ja = ctx.lang === "ja";
-      const pairs: [string, string][] = [];
-      for (let i = 1; i + 1 < p.length && pairs.length < 5; i += 2) pairs.push([p[i] ?? "", p[i + 1] ?? ""]);
-      const single = p.length === 1 ? p[0] : undefined;
-      return (
-        <Hatnote key={key}>
-          {ja ? (
-            <>
-              {p[0] && name !== "otheruseslist" ? <>この項目では、{p[0]}について説明しています。</> : null}
-              {single && name !== "about" ? <>その他の用法については「<WLink title={single} nav={ctx.nav} />」をご覧ください。</> : null}
-              {pairs.map(([use, target], i) => (
-                <span key={i}>{use}については「<WLink title={target} nav={ctx.nav} />」をご覧ください。</span>
-              ))}
-              {!single && pairs.length === 0 && p[1] ? <>その他の用法については「<WLink title={p[1]} nav={ctx.nav} />」をご覧ください。</> : null}
-            </>
-          ) : (
-            <>
-              {p[0] && name !== "otheruseslist" ? <>This article is about {p[0]}. </> : null}
-              {single && name !== "about" ? <>For other uses, see <WLink title={single} nav={ctx.nav} />.</> : null}
-              {pairs.map(([use, target], i) => (
-                <span key={i}>For {use}, see <WLink title={target} nav={ctx.nav} />. </span>
-              ))}
-              {!single && pairs.length === 0 && p[1] ? <>For other uses, see <WLink title={p[1]} nav={ctx.nav} />.</> : null}
-            </>
-          )}
-        </Hatnote>
-      );
-    }
-
-    case "convert": {
-      // 本家 {{convert}}: 値|単位|変換先、範囲（値|-|値|単位|先 / 値|to|値|単位|先）、
-      // 分数（1|1/2|in|cm）、abbr=on/off、disp=or/comma、sigfig=、精度引数
-      const UNITS: Record<string, { base: string; factor: number; ja: string }> = {
-        mm: { base: "m", factor: 0.001, ja: "ミリメートル" }, cm: { base: "m", factor: 0.01, ja: "センチメートル" },
-        m: { base: "m", factor: 1, ja: "メートル" }, km: { base: "m", factor: 1000, ja: "キロメートル" },
-        in: { base: "m", factor: 0.0254, ja: "インチ" }, ft: { base: "m", factor: 0.3048, ja: "フィート" },
-        yd: { base: "m", factor: 0.9144, ja: "ヤード" }, mi: { base: "m", factor: 1609.344, ja: "マイル" },
-        nmi: { base: "m", factor: 1852, ja: "海里" },
-        mg: { base: "kg", factor: 1e-6, ja: "ミリグラム" }, g: { base: "kg", factor: 0.001, ja: "グラム" },
-        kg: { base: "kg", factor: 1, ja: "キログラム" }, t: { base: "kg", factor: 1000, ja: "トン" },
-        oz: { base: "kg", factor: 0.0283495, ja: "オンス" }, lb: { base: "kg", factor: 0.453592, ja: "ポンド" },
-        m2: { base: "m2", factor: 1, ja: "平方メートル" }, km2: { base: "m2", factor: 1e6, ja: "平方キロメートル" },
-        ha: { base: "m2", factor: 10000, ja: "ヘクタール" }, acre: { base: "m2", factor: 4046.86, ja: "エーカー" },
-        sqft: { base: "m2", factor: 0.092903, ja: "平方フィート" }, sqmi: { base: "m2", factor: 2589988, ja: "平方マイル" },
-        ml: { base: "l", factor: 0.001, ja: "ミリリットル" }, l: { base: "l", factor: 1, ja: "リットル" },
-        m3: { base: "l", factor: 1000, ja: "立方メートル" }, gal: { base: "l", factor: 3.78541, ja: "ガロン" },
-        "m/s": { base: "m/s", factor: 1, ja: "メートル毎秒" }, "km/h": { base: "m/s", factor: 1 / 3.6, ja: "キロメートル毎時" },
-        mph: { base: "m/s", factor: 0.44704, ja: "マイル毎時" }, kn: { base: "m/s", factor: 0.514444, ja: "ノット" },
-        pa: { base: "pa", factor: 1, ja: "パスカル" }, kpa: { base: "pa", factor: 1000, ja: "キロパスカル" },
-        mpa: { base: "pa", factor: 1e6, ja: "メガパスカル" }, bar: { base: "pa", factor: 100000, ja: "バール" },
-        atm: { base: "pa", factor: 101325, ja: "気圧" }, psi: { base: "pa", factor: 6894.76, ja: "psi" },
-        j: { base: "j", factor: 1, ja: "ジュール" }, kj: { base: "j", factor: 1000, ja: "キロジュール" },
-        kcal: { base: "j", factor: 4184, ja: "キロカロリー" }, wh: { base: "j", factor: 3600, ja: "ワット時" },
-        kwh: { base: "j", factor: 3.6e6, ja: "キロワット時" },
-        w: { base: "w", factor: 1, ja: "ワット" }, kw: { base: "w", factor: 1000, ja: "キロワット" },
-        mw: { base: "w", factor: 1e6, ja: "メガワット" }, hp: { base: "w", factor: 745.7, ja: "馬力" },
-        s: { base: "s", factor: 1, ja: "秒" }, min: { base: "s", factor: 60, ja: "分" },
-        h: { base: "s", factor: 3600, ja: "時間" }, day: { base: "s", factor: 86400, ja: "日" },
-        year: { base: "s", factor: 31557600, ja: "年" },
-        c: { base: "temp", factor: 1, ja: "摂氏" }, f: { base: "temp", factor: 1, ja: "華氏" },
-        k: { base: "temp", factor: 1, ja: "ケルビン" },
-      };
-      const normUnit = (u: string) => u.trim().toLowerCase().replace("°", "").replace("sq ft", "sqft").replace("sq mi", "sqmi");
-      const parseVal = (x: string): number => {
-        const t = x.trim().replace(/,/g, "");
-        const frac = /^(-?\d+)\s+(\d+)\/(\d+)$/.exec(t) ?? /^(-?\d+)\/(\d+)$/.exec(t);
-        if (frac && frac.length === 4) return Number(frac[1]) + Number(frac[2]) / Number(frac[3]);
-        if (frac) return Number(frac[1]) / Number(frac[2]);
-        return Number(t);
-      };
-      let vals: number[] = [], from = "", to = "", rangeSep = "–";
-      const pp = p.map((x) => x.trim());
-      if ((pp[1] === "-" || pp[1] === "to" || pp[1] === "and" || pp[1] === "–") && pp.length >= 5) {
-        vals = [parseVal(pp[0] ?? ""), parseVal(pp[2] ?? "")];
-        rangeSep = pp[1] === "and" ? (ctx.lang === "ja" ? "と" : " and ") : pp[1] === "to" ? (ctx.lang === "ja" ? "から" : " to ") : "–";
-        from = normUnit(pp[3] ?? ""); to = normUnit(pp[4] ?? "");
-      } else if (pp[1] && /^\d+\/\d+$/.test(pp[1]) && pp.length >= 4) {
-        vals = [parseVal(`${pp[0]} ${pp[1]}`)]; from = normUnit(pp[2] ?? ""); to = normUnit(pp[3] ?? "");
-      } else {
-        vals = [parseVal(pp[0] ?? "")]; from = normUnit(pp[1] ?? ""); to = normUnit(pp[2] ?? "");
-      }
-      const precision = Number(args.named.sigfig ? NaN : (pp[vals.length === 2 ? 5 : 3] ?? NaN));
-      const sigfig = Number(args.named.sigfig ?? NaN);
-      const fmt = (v: number): string => {
-        if (!Number.isFinite(v)) return String(v);
-        let out: string;
-        if (Number.isFinite(sigfig) && sigfig > 0) out = String(Number(v.toPrecision(sigfig)));
-        else if (Number.isFinite(precision)) out = v.toFixed(Math.max(0, Math.min(10, precision)));
-        else out = String(Math.round(v * 100) / 100);
-        return out.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-      };
-      const convertOne = (v: number): number | null => {
-        const fu = UNITS[from], tu = UNITS[to];
-        if (!fu || !tu || fu.base !== tu.base) return null;
-        if (fu.base === "temp") {
-          const c = from === "c" ? v : from === "f" ? (v - 32) * 5 / 9 : v - 273.15;
-          return to === "c" ? c : to === "f" ? c * 9 / 5 + 32 : c + 273.15;
-        }
-        return v * fu.factor / tu.factor;
-      };
-      const abbr = (args.named.abbr ?? "").toLowerCase();
-      const unitLabel = (u: string) => {
-        const info = UNITS[u];
-        if (!info) return u;
-        if (u === "c") return abbr === "off" ? "°C" : "°C";
-        if (u === "f") return "°F";
-        if (u === "k") return "K";
-        return abbr === "off" && ctx.lang === "ja" ? info.ja : u;
-      };
-      const disp = (args.named.disp ?? "").toLowerCase();
-      const origText = `${vals.map(fmt).join(rangeSep)} ${unitLabel(from)}`;
-      const converted = vals.map(convertOne);
-      if (converted.some((v) => v === null)) return <span key={key}>{origText}</span>;
-      const convText = `${converted.map((v) => fmt(v as number)).join(rangeSep)} ${unitLabel(to)}`;
-      if (disp === "or") return <span key={key}>{origText}{ctx.lang === "ja" ? "または" : " or "}{convText}</span>;
-      if (disp === "comma") return <span key={key}>{origText}, {convText}</span>;
-      if (disp === "x") return <span key={key}>{origText} × {convText}</span>;
-      if (disp === "output only" || disp === "out") return <span key={key}>{convText}</span>;
-      return <span key={key}>{origText}（{convText}）</span>;
-    }
-    case "coord": {
-      const c = parseCoordArgs(args);
-      if (c.error) {
-        return (
-          <span key={key} className="error font-bold text-[#b32424]" role="alert">
-            {tr(UI_LANG, "座標エラー: {0}", c.error)}
-          </span>
-        );
-      }
-      // display=title のみは記事右上表示（ArticleView）で出し、本文中には出さない（本家）
-      if (!c.display.has("inline")) return <span key={key} className="geo" hidden>{`${c.lat}; ${c.lon}`}</span>;
-      return (
-        <span key={key} className="geo text-[0.92em]">
-          <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(c.lat, c.lon, zoomForCoordType(c.type) ?? 12)}
-            title={tr(UI_LANG, "緯度 {0}、経度 {1} の地図を開く", c.lat.toFixed(5), c.lon.toFixed(5))}>
-            {c.name ? `${c.name} ` : ""}{formatCoord(c, ctx.lang)}
-          </a>
-          <span className="sr-only">{`${c.lat}; ${c.lon}`}</span>
-        </span>
-      );
-    }
-    case "ruby":
-      return <ruby key={key}>{p[0]}<rp>（</rp><rt>{p[1] ?? ""}</rt><rp>）</rp></ruby>;
-    case "傍点":
-      return <span key={key} style={{ textEmphasis: "filled dot", WebkitTextEmphasis: "filled dot" }}>{inline(p[0] ?? "")}</span>;
-    case "color box":
-      return <span key={key}><span aria-hidden="true" className="me-1 inline-block h-3 w-3 border border-[var(--border)] align-[-1px]" style={{ background: p[0] ?? "#ccc" }} />{p[1] ? inline(p[1]) : p[0]}</span>;
-    case "font color":
-      return <span key={key} style={{ color: p[0] ?? "inherit" }}>{inline(p[1] ?? "")}</span>;
-    case "key press":
-      return <span key={key}>{p.map((k2, i) => <span key={i}>{i > 0 && " + "}<kbd className="rounded border border-[var(--border)] bg-[var(--surface)] px-1.5 py-px font-mono text-[0.88em] shadow-[0_1px_0_var(--border)]">{k2}</kbd></span>)}</span>;
-    case "age":
-    case "birth date and age":
-    case "death date and age":
-    case "start date": {
-      // 本家準拠:
-      //  Age|y1|m1|d1|y2|m2|d2 … 2つの日付の間の年齢（第2日付省略時は今日）
-      //  Birth date and age|y|m|d … 生年月日（現在の年齢）
-      //  Death date and age|dy|dm|dd|by|bm|bd … 没年月日（没年齢=出生→死亡）
-      //  Birth date / Death date / Start date|y|m|d … 日付のみ
-      const [y, mo, d] = [Number(p[0]), Number(p[1] ?? 1), Number(p[2] ?? 1)];
-      if (!y) return <span key={key}>{p.join("/")}</span>;
-      const dateText = tr(UI_LANG, "{0}年{1}月{2}日", y, mo, d);
-      const ageBetween = (y1: number, m1: number, d1: number, y2: number, m2: number, d2: number) => {
-        let a = y2 - y1;
-        if (m2 < m1 || (m2 === m1 && d2 < d1)) a -= 1;
-        return a;
-      };
-      if (name === "start date") return <span key={key}>{dateText}</span>;
-      if (name === "death date and age") {
-        const [by, bm, bd] = [Number(p[3]), Number(p[4] ?? 1), Number(p[5] ?? 1)];
-        if (!by) return <span key={key}>{dateText}</span>;
-        return <span key={key}>{dateText}（{ageBetween(by, bm, bd, y, mo, d)}歳没）</span>;
-      }
-      const now = new Date();
-      const [y2, m2, d2] = name === "age" && Number(p[3])
-        ? [Number(p[3]), Number(p[4] ?? 1), Number(p[5] ?? 1)]
-        : [now.getFullYear(), now.getMonth() + 1, now.getDate()];
-      const ageYears = ageBetween(y, mo, d, y2, m2, d2);
-      if (name === "age") return <span key={key}>{ageYears}</span>;
-      return <span key={key}>{dateText}（{ageYears}歳）</span>;
-    }
-    case "val": {
-      const exp = args.named.e ? `×10${String(args.named.e).split("").map((c) => "⁰¹²³⁴⁵⁶⁷⁸⁹⁻"[c === "-" ? 10 : Number(c)] ?? c).join("")}` : "";
-      return <span key={key}>{p[0]}{exp}{args.named.u ? ` ${args.named.u}` : ""}</span>;
-    }
-    case "frac":
-      return <span key={key}><sup>{p[0]}</sup>⁄<sub>{p[1] ?? ""}</sub></span>;
-    case "quote":
-    case "cquote":
-      return (
-        <blockquote key={key} className="my-3 border-s-4 border-[var(--border)] bg-[var(--surface)] px-4 py-2 italic">
-          <p>{inline(p[0] ?? "")}</p>
-          {(p[1] || p[2]) && <footer className="mt-1 text-end text-[0.9em] not-italic text-[var(--dim)]">— {p[1]}{p[2] ? `『${p[2]}』` : ""}</footer>}
-        </blockquote>
-      );
-    case "clear":
-      return <div key={key} className="clear-both" />;
-    case "center":
-      return <div key={key} className="text-center">{inline(p[0] ?? "")}</div>;
-    case "small":
-      return <small key={key}>{inline(p[0] ?? "")}</small>;
-    case "abbr":
-      return <abbr key={key} title={p[1] ?? ""} className="underline decoration-dotted">{p[0]}</abbr>;
-    case "official website": {
-      const url = p[0] ?? args.named.url ?? "";
-      return <span key={key}>{url ? <ExtLink href={url}>{p[1] ?? tr(UI_LANG, "公式ウェブサイト")}</ExtLink> : tr(UI_LANG, "公式ウェブサイト")}</span>;
-    }
-    case "ISBN":
-      return <span key={key}>ISBN <a className="wiki-link" href={wikiPath(`特別:文献資料/${p[0] ?? ""}`)}>{p[0]}</a></span>;
-    case "doi":
-      return <span key={key}>DOI <a className="wiki-link" target="_blank" rel="noreferrer" href={`https://doi.org/${encodeURIComponent(p[0] ?? "")}`}>{p[0]}</a></span>;
-    case "efn": {
-      const group = args.named.group ?? "注";
-      const n = (ctx.notes?.length ?? 0) + 1;
-      ctx.notes = ctx.notes ?? [];
-      ctx.notes.push({ n, text: p[0] ?? "" });
-      return (
-        <sup key={key} id={`cite_ref-${group}-${n}-0`} className="reference text-[0.78em]">
-          <a href={`#cite_note-${group}-${n}`} className="wiki-link" title={plainSummary(p[0] ?? "")}>[{group} {n}]</a>
-        </sup>
-      );
-    }
-    case "notelist": {
-      const group = args.named.group ?? "注";
-      const notes = ctx.notes ?? [];
-      const list = (
-        <ol className="my-2 list-none space-y-1 ps-2 text-[0.92em]">
-          {notes.map((nt) => (
-            <li key={nt.n} id={`cite_note-${group}-${nt.n}`} className="scroll-mt-[70px]">
-              <a href={`#cite_ref-${group}-${nt.n}-0`} className="wiki-link cite-backlink me-1" aria-label={tr(UI_LANG, "本文へ戻る")}>↑</a>
-              {group} {nt.n}. {inline(nt.text)}
-            </li>
-          ))}
-        </ol>
-      );
-      return notes.length > 12 ? (
-        <details key={key}>
-          <summary className="cursor-pointer text-[0.92em]">{tr(UI_LANG, "注釈{0}件を表示", notes.length)}</summary>
-          {list}
-        </details>
-      ) : <div key={key}>{list}</div>;
-    }
-    case "sfn": {
-      const yearIdx = p.findIndex((x) => /^\d{4}/.test(x));
-      const authors = (yearIdx > 0 ? p.slice(0, yearIdx) : p.slice(0, 1)).filter(Boolean);
-      const year = yearIdx >= 0 ? p[yearIdx] : p[1];
-      const loc = args.named.p ? `, p. ${args.named.p}` : args.named.pp ? `, pp. ${args.named.pp}` : args.named.loc ? `, ${args.named.loc}` : args.named.at ? `, ${args.named.at}` : "";
-      const text = `${authors.join(ctx.lang === "ja" ? "・" : ", ")}${year ? ` ${year}` : ""}${loc}`;
-      const refName = args.named.ref ?? `sfn-${authors.join("-")}-${year ?? ""}${loc}`;
-      let entry = ctx.cites.find((c) => c.refName === refName && !c.group);
-      if (!entry) {
-        entry = {
-          n: ctx.cites.filter((c) => !c.group).length + 1,
-          text: text + (args.named.ps ?? ""),
-          refName, uses: 0,
-          linkAnchor: citeRefAnchor(authors, year),
-          errors: authors.length === 0 || !year ? [tr(UI_LANG, "sfnには著者と年が必要です")] : undefined,
-        };
-        ctx.cites.push(entry);
-      }
-      entry.uses = (entry.uses ?? 0) + 1;
-      return citeMarker(key, entry);
-    }
-    case "harv":
-    case "harvnb": {
-      const yearIdx = p.findIndex((x) => /^\d{4}/.test(x));
-      const authors = (yearIdx > 0 ? p.slice(0, yearIdx) : p.slice(0, 1)).filter(Boolean);
-      const year = yearIdx >= 0 ? p[yearIdx] : p[1];
-      const loc = args.named.p ? `, p. ${args.named.p}` : args.named.pp ? `, pp. ${args.named.pp}` : "";
-      const shownAuthors = authors.length > 2 ? [authors[0] ?? "", ctx.lang === "ja" ? tr(UI_LANG, "ほか") : "et al."] : authors;
-      const label = `${shownAuthors.join(ctx.lang === "ja" ? "・" : " & ")}${year ? ` ${year}` : ""}${loc}`;
-      const link = (
-        <a href={`#${citeRefAnchor(authors, year)}`} className="wiki-link">{label}</a>
-      );
-      return name === "harvnb" ? <span key={key}>{link}</span> : <span key={key}>（{link}）</span>;
-    }
-    case "harvid": {
-      const yearIdx = p.findIndex((x) => /^\d{4}/.test(x));
-      const authors = (yearIdx > 0 ? p.slice(0, yearIdx) : p.slice(0, 1)).filter(Boolean);
-      const year = yearIdx >= 0 ? p[yearIdx] : p[1];
-      return <span key={key} id={citeRefAnchor(authors, year)} className="scroll-mt-[70px]" />;
-    }
-    case "rp":
-      return <sup key={key} className="text-[0.85em]">:{p[0]}</sup>;
-    case "nihongo":
-      return <span key={key}>{p[0]}（{p[1]}{p[2] ? `、${p[2]}` : ""}）</span>;
-    case "IPA":
-      return <span key={key} className="font-mono">[{p[0] ?? ""}]</span>;
-    case "Audio": {
-      const file = ctx.files.find((f) => f.filename === (p[0] ?? args.named.filename));
-      return (
-        <span key={key} className="inline-block align-middle">
-          {file ? <MediaPlayer file={file} /> : <span className="wiki-redlink">ファイル:{p[0] ?? ""}</span>}
-          {p[1] && <span className="ms-1 text-[0.9em] text-[var(--dim)]">{p[1]}</span>}
-        </span>
-      );
-    }
-    case "flagicon":
-      return <span key={key} className="me-1 inline-block border border-[var(--border-light)] bg-[var(--surface)] px-1 text-[0.82em] font-bold">{(p[0] ?? "").toUpperCase()}</span>;
-    case "hidden begin":
-      return (
-        <details key={key} className="my-3 border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2">
-          <summary className="cursor-pointer font-bold">{p[0] ?? tr(UI_LANG, "表示")}</summary>
-          <div className="mt-2">{inline(p[1] ?? "")}</div>
-        </details>
-      );
-    case "Collapsible list":
-      return (
-        <details key={key} className="my-2">
-          <summary className="cursor-pointer font-bold">{args.named.title ?? p[0] ?? tr(UI_LANG, "一覧")}</summary>
-          <ul className="list-disc ps-6">{p.slice(args.named.title ? 0 : 1).map((item, i) => <li key={i}>{inline(item)}</li>)}</ul>
-        </details>
-      );
-    case "multiple image": {
-      const imgs = [1, 2, 3, 4].map((i) => args.named[`image${i}`]).filter(Boolean) as string[];
-      return (
-        <figure key={key} className="my-3 flex flex-wrap gap-2 md:float-end md:ms-4 md:max-w-[420px]">
-          {imgs.map((fn) => {
-            const f = ctx.files.find((x) => x.filename === fn);
-            return f ? <ThumbFigure key={fn} file={f} nav={ctx.nav} /> : <span key={fn} className="wiki-redlink">ファイル:{fn}</span>;
-          })}
-          {args.named.caption && <figcaption className="w-full text-center text-[0.88em] text-[var(--dim)]">{args.named.caption}</figcaption>}
-        </figure>
-      );
-    }
-    case "math":
-      return <MathTex key={key} tex={p.join("|")} />;
-    case "chem":
-      return <span key={key}>{p.map((part, i) => /^\d+$/.test(part) ? <sub key={i}>{part}</sub> : <span key={i}>{part}</span>)}</span>;
-    case "div col":
-      return <div key={key} className="columns-2 gap-8 [&_ul]:mt-0">{inline(p[0] ?? "")}</div>;
-    case "div col end":
-      return <span key={key} />;
-    case "hlist":
-      return <span key={key}>{p.map((item, i) => <span key={i}>{i > 0 && "・"}{inline(item)}</span>)}</span>;
-    case "Portal":
-      return (
-        <span key={key} className="float-end clear-end ms-3 mb-2 inline-block border border-[var(--border-light)] bg-[var(--surface)] px-2 py-1 text-[0.9em]">
-          {p.map((t, i) => (
-            <span key={i}>{i > 0 && "・"}
-              <ALink nav={ctx.nav} view={{ type: "portal", name: t.trim() }} className="wiki-link">
-                {tr(UI_LANG, "ポータル:{0}", t.trim())}
-              </ALink>
-            </span>
-          ))}
-        </span>
-      );
-    case "Authority control": {
-      const entries = Object.entries(args.named).filter(([, v]) => v.trim() !== "");
-      if (entries.length === 0) return <span key={key} hidden />;
-      const AC_LINKS: Record<string, (v: string) => string> = {
-        wikidata: (v) => `https://www.wikidata.org/wiki/${encodeURIComponent(v)}`,
-        viaf: (v) => `https://viaf.org/viaf/${encodeURIComponent(v)}`,
-        isni: (v) => `https://isni.org/isni/${encodeURIComponent(v.replace(/\s/g, ""))}`,
-        lccn: (v) => `https://id.loc.gov/authorities/names/${encodeURIComponent(v)}`,
-        gnd: (v) => `https://d-nb.info/gnd/${encodeURIComponent(v)}`,
-        ndl: (v) => `https://id.ndl.go.jp/auth/ndlna/${encodeURIComponent(v)}`,
-        worldcat: (v) => `https://www.worldcat.org/identities/${encodeURIComponent(v)}`,
-        orcid: (v) => `https://orcid.org/${encodeURIComponent(v)}`,
-        doi: (v) => `https://doi.org/${encodeURIComponent(v)}`,
-        handle: (v) => `https://hdl.handle.net/${encodeURIComponent(v)}`,
-        ark: (v) => `https://n2t.net/${encodeURIComponent(v)}`,
-      };
-      return (
-        <div key={key} className="clear-both mt-4 border border-[var(--border)] text-[0.9em]">
-          <p className="bg-[var(--infobox-head)] px-2 py-1 font-bold">{tr(UI_LANG, "典拠管理")}</p>
-          <p className="px-2 py-1">{entries.map(([k, v], i) => {
-            const href = AC_LINKS[k.toLowerCase()]?.(v.trim());
-            return (
-              <span key={k}>{i > 0 && " · "}<b>{k}</b>: {href
-                ? <a className="wiki-link" target="_blank" rel="noreferrer" href={href}>{v}</a>
-                : v}</span>
-            );
-          })}</p>
-        </div>
-      );
-    }
-    case "Short description":
-      return <span key={key} hidden>{p[0] ?? ""}</span>;
-    case "Multiple issues":
-      return (
-        <NoticeBox key={key} icon={ICONS.talk} tone="warn">
-          {tr(UI_LANG, "この記事には複数の問題があります。")}
-          {p.length > 0 && <ul className="mt-1 list-disc ps-5">{p.map((t, i) => <li key={i}>{inline(t)}</li>)}</ul>}
-        </NoticeBox>
-      );
-    case "Refbegin":
-      return <div key={key} className="refbegin text-[0.92em]" />;
-    case "Refend":
-      return <span key={key} hidden />;
-    case "Sidebar":
-      return (
-        <aside key={key} className="my-3 w-full border border-[var(--border)] bg-[var(--surface)] text-[0.92em] md:float-end md:clear-end md:ms-4 md:w-[280px]">
-          <p className="bg-[var(--infobox-head)] px-2 py-1.5 text-center font-bold">{inline(args.named.title ?? p[0] ?? "")}</p>
-          <div className="px-2 py-1.5">{inline(args.named.content ?? p[1] ?? "")}</div>
-        </aside>
-      );
-    case "Commons":
-      return (
-        <Hatnote key={key}>
-          {tr(UI_LANG, "関連ファイルは")} <ALink nav={ctx.nav} view={{ type: "files" }} className="wiki-link">{tr(UI_LANG, "特別:ファイル一覧")}</ALink>
-          {p[0] ? <>（{p[0]}）</> : null}{tr(UI_LANG, "を参照。")}
-        </Hatnote>
-      );
-    case "Anchor":
-      return <span key={key} id={headingAnchor(p[0] ?? "")}>{p[1] ? inline(p[1]) : null}</span>;
-    case "Plainlist":
-      return <div key={key} className="[&_ul]:list-none [&_ul]:ps-0">{inline(p[0] ?? "")}</div>;
-    case "big":
-      return <span key={key} className="text-[1.15em]">{inline(p[0] ?? "")}</span>;
-    case "mono":
-      return <code key={key} className="font-mono">{p[0] ?? ""}</code>;
-    case "ISSN":
-      return <span key={key}>ISSN {p[0]}</span>;
-    case "PMID":
-      return <span key={key}>PMID <ExtLink href={`https://pubmed.ncbi.nlm.nih.gov/${encodeURIComponent(p[0] ?? "")}/`}>{p[0]}</ExtLink></span>;
-    case "OCLC":
-      return <span key={key}>OCLC {p[0]}</span>;
-    case "LCCN":
-      return <span key={key}>LCCN {p[0]}</span>;
-    case "dateformat":
-      return <span key={key} hidden />;
-    case "succession box": {
-      const rows: [string, string | undefined][] = [
-        [tr(UI_LANG, "先代"), args.named.before ?? args.named.先代],
-        [tr(UI_LANG, "称号"), args.named.title ?? p[0]],
-        [tr(UI_LANG, "在位"), args.named.years ?? args.named.期間],
-        [tr(UI_LANG, "次代"), args.named.after ?? args.named.次代],
-      ];
-      return (
-        <table key={key} className="mx-auto my-3 w-full max-w-[560px] border-collapse border border-[var(--border)] text-center text-[0.92em]">
-          <tbody>
-            {rows.filter(([, v]) => v).map(([label, v]) => (
-              <tr key={label} className="border-t border-[var(--border-subtle)]">
-                <th scope="row" className="w-[22%] bg-[var(--surface-2)] px-2 py-1 font-bold">{label}</th>
-                <td className="px-2 py-1">{inline(v ?? "")}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      );
-    }
-    case "marriage": {
-      const spouse = p[0] ?? args.named.spouse ?? "";
-      const years = p[1] && p[2] ? `${p[1]}–${p[2]}` : p[1] ? `${p[1]}–` : "";
-      const ended = p[3] ? `、${p[3]}` : args.named.end ? `、${args.named.end}` : "";
-      return <span key={key}>{inline(spouse)}{years ? `（${years}${ended}）` : ""}</span>;
-    }
-    case "flagcountry": {
-      const country = p[0] ?? "";
-      const label = p[1] ?? country;
-      return (
-        <span key={key}>
-          <span aria-hidden="true" className="me-1 inline-block border border-[var(--border-light)] bg-[var(--surface)] px-1 text-[0.82em] font-bold">{country.slice(0, 2).toUpperCase()}</span>
-          <WLink title={country} nav={ctx.nav}>{label}</WLink>
-        </span>
-      );
-    }
-    case "party color": {
-      const PARTY_COLORS: Record<string, string> = {
-        "自由民主党": "#3B9C4C", "立憲民主党": "#004098", "日本維新の会": "#E60012",
-        "公明党": "#F39800", "日本共産党": "#DB001C", "国民民主党": "#FFC000",
-        "れいわ新選組": "#E5007F", "社会民主党": "#1E50A2", "参政党": "#FF7A00",
-      };
-      const color = PARTY_COLORS[p[0] ?? ""] ?? args.named.color ?? "#CCCCCC";
-      return (
-        <span key={key}>
-          <span aria-hidden="true" className="me-1 inline-block h-3 w-3 border border-[var(--border)] align-[-1px]" style={{ background: color }} />
-          {color}
-        </span>
-      );
-    }
-    case "election box begin":
-      return (
-        <table key={key} className="my-3 w-full border-collapse border border-[var(--border)] text-[0.92em]">
-          <caption className="bg-[var(--infobox-head)] px-2 py-1.5 font-bold">{inline(args.named.title ?? p[0] ?? tr(UI_LANG, "選挙結果"))}</caption>
-          <thead><tr className="border-t border-[var(--border-subtle)]">
-            <th className="px-2 py-1 text-start">{tr(UI_LANG, "政党・候補者")}</th>
-            <th className="px-2 py-1 text-end">{tr(UI_LANG, "得票数")}</th>
-            <th className="px-2 py-1 text-end">%</th>
-            <th className="px-2 py-1 text-end">{tr(UI_LANG, "議席")}</th>
-          </tr></thead>
-        </table>
-      );
-    case "election box candidate": {
-      const party = args.named.party ?? p[0] ?? "";
-      const votes = args.named.votes ?? p[1] ?? "";
-      const pct = args.named.percentage ?? p[2] ?? "";
-      const seats = args.named.seats ?? p[3] ?? "";
-      return (
-        <div key={key} className="flex flex-wrap gap-x-4 border border-t-0 border-[var(--border)] px-2 py-1 text-[0.92em]">
-          <span className="min-w-[40%] font-bold">{inline(party)}</span>
-          {votes && <span>{tr(UI_LANG, "得票数")} {votes}</span>}
-          {pct && <span>{pct}%</span>}
-          {seats && <span>{tr(UI_LANG, "議席")} {seats}</span>}
-        </div>
-      );
-    }
-    case "election box end":
-      return <div key={key} className="mb-3" />;
-    case "sister project": {
-      const projects: [string, string][] = [
-        ["Wiktionary", "https://ja.wiktionary.org/"], ["Wikibooks", "https://ja.wikibooks.org/"],
-        ["Wikinews", "https://ja.wikinews.org/"], ["Wikiquote", "https://ja.wikiquote.org/"],
-        ["Wikisource", "https://ja.wikisource.org/"], ["Wikiversity", "https://ja.wikiversity.org/"],
-        ["Wikivoyage", "https://ja.wikivoyage.org/"], ["Wikidata", "https://www.wikidata.org/"],
-        ["Wikimedia Commons", "https://commons.wikimedia.org/"],
-      ];
-      return (
-        <aside key={key} className="my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[0.92em] md:float-end md:clear-end md:ms-4 md:w-[240px]">
-          <p className="font-bold">{tr(UI_LANG, "姉妹プロジェクト")}</p>
-          <ul className="mt-1 list-disc ps-5">
-            {projects.map(([label, href]) => (
-              <li key={label}><a className="wiki-link" target="_blank" rel="noreferrer" href={href}>{label}</a></li>
-            ))}
-          </ul>
-          {p[0] && <p className="mt-1">{inline(p[0])}</p>}
-        </aside>
-      );
-    }
-    case "legend":
-      return (
-        <span key={key} className="me-2 inline-block">
-          <span aria-hidden="true" className="me-1 inline-block h-3 w-3 border border-[var(--border)] align-[-1px]" style={{ background: p[0] ?? "#ccc" }} />
-          {inline(p[1] ?? "")}
-        </span>
-      );
-    case "nowrap":
-      return <span key={key} className="whitespace-nowrap">{inline(p[0] ?? "")}</span>;
-    case "sup":
-      return <sup key={key}>{inline(p[0] ?? "")}</sup>;
-    case "sub":
-      return <sub key={key}>{inline(p[0] ?? "")}</sub>;
-    default: {
-      if (INFOBOX_TYPES[name] || name === "Infobox") {
-        const isMilitary = MILITARY_INFOBOXES.has(name);
-        const named = isMilitary ? decomposeMilitary(args.named) : args.named;
-        const title = named.conflict ?? named.title ?? named.名前 ?? named.名称 ?? named.題名 ?? named.name ?? named.正式名称 ?? (p[0] && !/^infobox/i.test(p[0]) ? p[0] : undefined) ?? ctx.pageTitle ?? "";
-        const imageName = named.image ?? named.画像 ?? named.国旗;
-        const imageFile = imageName ? ctx.files.find((f) => f.filename === imageName) : undefined;
-        const below = named.below ?? named.下部 ?? named.footnote ?? named.脚注;
-        const caption = named.caption ?? named.説明;
-        const image2Name = named.image2 ?? named.画像2;
-        const image2File = image2Name ? ctx.files.find((f) => f.filename === image2Name) : undefined;
-        const caption2 = named.caption2 ?? named.説明2;
-        const child = /^(yes|true|1)$/i.test((named.child ?? "").trim());
-        const imgSize = (() => {
-          const m = /^(\d+)(?:x\d+)?(?:px)?$/.exec((named.imagesize ?? named.image_size ?? "").trim());
-          return m ? Math.min(400, Math.max(40, Number(m[1]))) : undefined;
-        })();
-        const headColor = INFOBOX_TYPES[name]?.color;
-        const imgFigure = (file: typeof imageFile, cap?: string, alt?: string) => file && fileUrl(file) ? (
-          <figure className="px-2 pt-2">
-            {mediaKind(file) !== "image" ? <MediaPlayer file={file} /> : (
-              <button type="button" className="block w-full" aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", file.filename)}
-                onClick={() => ctx.nav.go({ type: "file", filename: file.filename })}>
-                <img src={fileUrl(file) ?? ""} alt={alt ?? file.caption} className="mx-auto block h-auto bg-white" loading="lazy"
-                  style={imgSize ? { width: imgSize, maxWidth: "100%" } : { width: "100%" }} />
-              </button>
-            )}
-            {cap && <figcaption className="pt-1 pb-1 text-center text-[12.5px] leading-[1.45]">{inline(cap)}</figcaption>}
-          </figure>
-        ) : cap ? (
-          <p className="px-2 pt-2 text-center text-[12.5px] leading-[1.45]">{inline(cap)}</p>
-        ) : null;
-        const pairRow = (label: string, v1?: string, v2?: string) => (v1 || v2) ? (
-          <>
-            <tr className="border-t border-[var(--border-subtle)]">
-              <th scope="col" colSpan={2} className="bg-[var(--surface-2)] px-2 py-1 text-center align-top font-bold">{label}</th>
-            </tr>
-            <tr className="border-t border-[var(--border-subtle)]">
-              <td className="w-1/2 px-2 py-1 align-top">{v1 ? inline(v1) : null}</td>
-              <td className="w-1/2 px-2 py-1 align-top">{v2 ? inline(v2) : null}</td>
-            </tr>
-          </>
-        ) : null;
-        const singleRow = (label: string, v?: string) => v ? (
-          <tr className="border-t border-[var(--border-subtle)]">
-            <th scope="row" className="w-[38%] px-2 py-1 text-start align-top font-bold">{label}</th>
-            <td className="px-2 py-1 align-top">{inline(v)}</td>
-          </tr>
-        ) : null;
-        const militaryKeys = new Set(["partof", "date", "place", "result", "territory",
-          "combatant1", "combatant2", "commander1", "commander2", "units1", "units2",
-          "strength1", "strength2", "casualties1", "casualties2"]);
-        const rows = infoboxRows(name, isMilitary
-          ? Object.fromEntries(Object.entries(named).filter(([k]) => !militaryKeys.has(k)))
-          : named);
-        return (
-          <aside
-            key={key}
-            aria-label={tr(UI_LANG, "{0}の情報ボックス", title)}
-            className={child
-              ? "infobox infobox-child w-full text-[0.92em]"
-              : "infobox my-3 w-full border border-[var(--border)] bg-[var(--surface)] text-[0.92em] md:float-end md:clear-end md:mt-1 md:mb-3 md:ms-4 md:w-[280px]"}
-          >
-            {!child && (
-              <p className="px-2 py-1.5 text-center font-bold" style={headColor ? { background: headColor, color: "#202122" } : undefined}>
-                <span className={headColor ? "" : "bg-[var(--infobox-head)] -mx-2 -my-1.5 block px-2 py-1.5"}>{inline(title)}</span>
-              </p>
-            )}
-            {imgFigure(imageFile, caption, named.alt ?? named.代替テキスト)}
-            {imgFigure(image2File, caption2, named.alt2)}
-            <table className="w-full border-collapse">
-              <tbody>
-                {isMilitary && (
-                  <>
-                    {singleRow(tr(UI_LANG, "戦争"), named.partof)}
-                    {singleRow(tr(UI_LANG, "年月日"), named.date)}
-                    {singleRow(tr(UI_LANG, "場所"), named.place)}
-                    {singleRow(tr(UI_LANG, "結果"), named.result)}
-                    {singleRow(tr(UI_LANG, "領土の変化"), named.territory)}
-                    {pairRow(tr(UI_LANG, "交戦勢力"), named.combatant1, named.combatant2)}
-                    {pairRow(tr(UI_LANG, "指揮官"), named.commander1, named.commander2)}
-                    {pairRow(tr(UI_LANG, "部隊"), named.units1, named.units2)}
-                    {pairRow(tr(UI_LANG, "戦力"), named.strength1, named.strength2)}
-                    {pairRow(tr(UI_LANG, "損害"), named.casualties1, named.casualties2)}
-                  </>
-                )}
-                {rows.map(({ key: k, label, value }) =>
-                  /^(header|見出し)\d*$/.test(k) ? (
-                    <tr key={k} className="border-t border-[var(--border-subtle)]">
-                      <th scope="col" colSpan={2} className="bg-[var(--surface-2)] px-2 py-1 text-center align-top font-bold">
-                        {inline(value)}
-                      </th>
-                    </tr>
-                  ) : /^(label|data)\d+$/.test(k) ? null : (
-                    <tr key={k} className="border-t border-[var(--border-subtle)]">
-                      <th scope="row" className="w-[38%] px-2 py-1 text-start align-top font-bold">{label}</th>
-                      <td className="px-2 py-1 align-top">{inline(value)}</td>
-                    </tr>
-                  ),
-                )}
-                {Array.from({ length: 20 }, (_, i) => i + 1).map((i) => {
-                  const lb = named[`label${i}`], dt = named[`data${i}`];
-                  if (!dt) return null;
-                  return lb ? (
-                    <tr key={`ld${i}`} className="border-t border-[var(--border-subtle)]">
-                      <th scope="row" className="w-[38%] px-2 py-1 text-start align-top font-bold">{inline(lb)}</th>
-                      <td className="px-2 py-1 align-top">{inline(dt)}</td>
-                    </tr>
-                  ) : (
-                    <tr key={`ld${i}`} className="border-t border-[var(--border-subtle)]">
-                      <td colSpan={2} className="px-2 py-1 align-top">{inline(dt)}</td>
-                    </tr>
-                  );
-                })}
-                {(named.module ?? named.subbox) && (
-                  <tr className="border-t border-[var(--border-subtle)]">
-                    <td colSpan={2} className="p-0 align-top">{inline(named.module ?? named.subbox ?? "")}</td>
-                  </tr>
-                )}
-                {below && (
-                  <tr className="border-t border-[var(--border-subtle)]">
-                    <td colSpan={2} className="bg-[var(--surface-2)] px-2 py-1.5 text-center align-top text-[0.92em] leading-[1.5]">
-                      {inline(below)}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </aside>
-        );
-      }
-      const expanded = expandUserTemplate(rawName, args, ctx, key);
-      if (expanded !== null) return expanded;
-      return (
-        <span key={key}>
-          <ALink nav={ctx.nav} view={{ type: "template", name: rawName }} className="wiki-link wiki-redlink" title={`Template:${rawName}（未知のテンプレート）`}>
-            {`{{${inner}}}`}
-          </ALink>
-        </span>
-      );
-    }
-    case "Navbox": {
-      const subgroup = p.some((x) => x.trim().toLowerCase() === "subgroup") || args.named.subgroup !== undefined;
-      const title = args.named.title ?? args.named.名前 ?? p.find((x) => x.trim().toLowerCase() !== "subgroup") ?? tr(UI_LANG, "関連項目");
-      const groups: { label: string; items: string[] }[] = [];
-      for (let i = 1; i <= 30; i++) {
-        const list = args.named[`list${i}`];
-        if (list) groups.push({ label: args.named[`group${i}`] ?? "", items: splitTemplate(list) });
-      }
-      if (groups.length === 0 && p.length > 1) groups.push({ label: "", items: p.slice(1).filter((x) => x.trim().toLowerCase() !== "subgroup") });
-      return (
-        <NavboxTemplate
-          key={key}
-          title={title}
-          groups={groups}
-          above={args.named.above ?? args.named.上部}
-          below={args.named.below ?? args.named.下部}
-          startCollapsed={/collapsed|autocollapse/i.test(args.named.state ?? "") || args.named.collapsible !== undefined && /collapsed/i.test(args.named.collapsible)}
-          ctx={ctx}
-          name={args.named.name}
-          image={args.named.image ?? args.named.画像}
-          listclass={args.named.listclass}
-          evenodd={args.named.evenodd}
-          subgroup={subgroup}
-          navbar={args.named.navbar}
-        />
-      );
-    }
-    case "cite web":
-    case "cite book":
-    case "cite news":
-    case "cite journal":
-    case "cite encyclopedia":
-    case "cite conference":
-    case "cite thesis":
-    case "cite report":
-    case "cite map":
-    case "cite episode":
-    case "cite av media":
-    case "cite magazine":
-    case "cite press release":
-    case "cite arxiv":
-    case "cite patent":
-    case "cite podcast":
-    case "cite mailing list":
-    case "cite newsgroup":
-    case "cite sign":
-    case "cite speech":
-    case "cite interview": {
-      const c = citeText(name, args);
-      const anchorId = args.named.ref
-        ? (args.named.ref.startsWith("CITEREF") ? args.named.ref : `CITEREF${args.named.ref.replace(/\s+/g, "")}`)
-        : c.authors.length > 0 ? citeRefAnchor(c.authors, c.year) : undefined;
-      const entry: CiteEntry = {
-        n: ctx.cites.filter((x) => !x.group).length + 1,
-        text: c.text, url: c.url, errors: c.errors, uses: 1, anchorId,
-      };
-      ctx.cites.push(entry);
-      return citeMarker(key, entry);
-    }
-    case "harvard citation": {
-      // {{harvard citation|著者|年|title=…}} は参考文献リストに直接置く形式（脚注番号なし）
-      const positionalAuthors = p.filter((x) => !/^\d{4}/.test(x));
-      const positionalYear = p.find((x) => /^\d{4}/.test(x));
-      const merged: TemplateArgs = {
-        positional: [],
-        named: {
-          ...args.named,
-          author: args.named.author ?? positionalAuthors.join("、"),
-          year: args.named.year ?? args.named.date ?? positionalYear ?? "",
-        },
-      };
-      const c = citeText("cite book", merged);
-      const anchorId = args.named.ref
-        ? (args.named.ref.startsWith("CITEREF") ? args.named.ref : `CITEREF${args.named.ref.replace(/\s+/g, "")}`)
-        : citeRefAnchor(c.authors.length > 0 ? c.authors : positionalAuthors, c.year ?? positionalYear);
-      return (
-        <span key={key} id={anchorId} className="citation scroll-mt-[70px]">
-          {c.url ? <ExtLink href={c.url}>{c.text}</ExtLink> : c.text}
-          {c.errors.length > 0 && (
-            <span className="cs1-error font-bold text-[#b32424]"> ({tr(UI_LANG, "エラー")}: {c.errors.join("; ")})</span>
-          )}
-        </span>
-      );
-    }
-    case "reflist":
-      return (
-        <ReferenceList
-          key={key}
-          cites={ctx.cites}
-          group={args.named.group}
-          nav={ctx.nav}
-          ctx={ctx}
-          colWidth={args.named.colwidth ?? args.named.columns ?? p[0]}
-        />
-      );
-    case "lang": {
-      const code = p[0] ?? "";
-      const text = p[1] ?? "";
-      return <span key={key} lang={code || undefined}>{text}</span>;
-    }
-    case "仮リンク": {
-      const title = p[0] ?? "";
-      const langCode = p[1] ?? "en";
-      return (
-        <span key={key}>
-          <WLink title={title} nav={ctx.nav} className="wiki-redlink" />
-          <span className="text-[0.85em] text-[var(--dim)]">（{langNameJa(langCode)}版）</span>
-        </span>
-      );
-    }
-    case "赤リンク":
-      return (
-        <span key={key}>
-          <WLink title={p[0] ?? ""} nav={ctx.nav} className="wiki-redlink">{p[1] ?? p[0] ?? ""}</WLink>
-        </span>
-      );
-    case "要検証":
-      return <sup key={key} className="text-[var(--accent)]">{tr(UI_LANG, "[要検証]")}</sup>;
-    case "Location map":
-      return <LocationMapSvg key={key} args={args} />;
-    case "Parliament diagram":
-      return <ParliamentSvg key={key} args={args} />;
-    case "Graph":
-      return <GraphSvg key={key} args={args} kind={rawName.toLowerCase().includes("pie") || rawName.includes("円") ? "pie" : rawName.toLowerCase().includes("line") || rawName.includes("折れ線") ? "line" : "bar"} />;
-    case "Timeline":
-      return <TimelineSvg key={key} args={args} />;
-    case "Family tree":
-      return <FamilyTreeSvg key={key} args={args} />;
-  }
-}
-
-/** 本家形式の脚注ID: cite_ref-1-0 / cite_note-1（グループ付きは cite_ref-注-1-0）。 */
-function citeRefId(entry: CiteEntry): string {
-  return `cite_ref-${entry.group ? `${entry.group}-` : ""}${entry.n}-${(entry.uses ?? 1) - 1}`;
-}
-function citeNoteId(group: string | undefined, n: number): string {
-  return `cite_note-${group ? `${group}-` : ""}${n}`;
-}
-/** {{harv}}/{{sfn}} のリンク先アンカー（CITEREF著者年）。 */
-function citeRefAnchor(authors: string[], year?: string): string {
-  return `CITEREF${authors.join("").replace(/[\s・,、&]/g, "")}${year ?? ""}`;
-}
-/** 脚注マーカー [1] / [注 1]（本家形式、ツールチップに脚注本文）。 */
-function citeMarker(key: string, entry: CiteEntry): ReactNode {
-  const label = entry.group ? `${entry.group} ${entry.n}` : `${entry.n}`;
-  return (
-    <sup key={key} id={citeRefId(entry)} className="reference text-[0.78em] leading-none">
-      <a
-        href={`#${citeNoteId(entry.group, entry.n)}`}
-        className="wiki-link"
-        title={plainSummary(entry.text) || undefined}
-        aria-label={tr(UI_LANG, "脚注{0}へ", label)}
-      >
-        [{label}]
-      </a>
-    </sup>
-  );
-}
-
-function ReferenceList({ cites, group, nav, ctx, colWidth }: { cites: CiteEntry[]; group?: string; nav?: Nav; ctx?: TemplateCtx; colWidth?: string }) {
-  const list = cites.filter((c) => (c.group ?? "") === (group ?? ""));
-  const [expanded, setExpanded] = useState(false);
-  useEffect(() => {
-    const check = () => {
-      const hash = decodeURIComponent(window.location.hash.slice(1));
-      if (list.some((c) => citeNoteId(group, c.n) === hash || c.anchorId === hash)) setExpanded(true);
-    };
-    check();
-    window.addEventListener("hashchange", check);
-    return () => window.removeEventListener("hashchange", check);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list.length, group]);
-  if (list.length === 0) return null;
-  const LIMIT = 10;
-  const collapsible = list.length > 12;
-  const shown = collapsible && !expanded ? list.slice(0, LIMIT) : list;
-  const columns = colWidth && /^\d+(\.\d+)?(em|px|rem)$/.test(colWidth.trim())
-    ? colWidth.trim()
-    : colWidth && /^\d+$/.test(colWidth.trim()) ? Number(colWidth.trim()) : undefined;
-  return (
-    <div className="references">
-      <ol
-        className="my-2 list-decimal space-y-1 pl-7 text-[0.92em]"
-        style={columns ? { columns, columnGap: "2em" } : undefined}
-      >
-        {shown.map((c) => (
-          <li key={`${c.group ?? ""}-${c.n}`} id={citeNoteId(group, c.n)} value={c.n} className="scroll-mt-[70px] break-inside-avoid">
-            <span id={`cite-note-${group ? `${group}-` : ""}${c.n}`} aria-hidden="true" />
-            {c.anchorId && <span id={c.anchorId} aria-hidden="true" />}
-            <span className="me-1 text-[var(--dim)]">
-              {(c.uses ?? 0) > 1 ? (
-                <>
-                  <span className="cite-backlink" aria-hidden="true">↑</span>{" "}
-                  {Array.from({ length: c.uses ?? 0 }, (_, i) => (
-                    <a
-                      key={i}
-                      href={`#cite_ref-${group ? `${group}-` : ""}${c.n}-${i}`}
-                      className="wiki-link cite-backlink me-0.5"
-                      aria-label={tr(UI_LANG, "本文へ戻る")}
-                    >
-                      {"abcdefghijklmnopqrstuvwxyz"[i] ?? i + 1}
-                    </a>
-                  ))}
-                </>
-              ) : (
-                <a href={`#cite_ref-${group ? `${group}-` : ""}${c.n}-0`} className="wiki-link cite-backlink" aria-label={tr(UI_LANG, "本文へ戻る")}>↑</a>
-              )}
-            </span>
-            {c.linkAnchor ? (
-              <a href={`#${c.linkAnchor}`} className="wiki-link">{c.text}</a>
-            ) : c.url ? <ExtLink href={c.url}>{c.text}</ExtLink> : nav && ctx ? renderInline(c.text, nav, `ref-${c.n}`, ctx) : c.text}
-            {c.errors && c.errors.length > 0 && (
-              <span className="cs1-error font-bold text-[#b32424]"> ({tr(UI_LANG, "エラー")}: {c.errors.join("; ")})</span>
-            )}
-          </li>
-        ))}
-      </ol>
-      {collapsible && (
-        <button
-          type="button"
-          className="wiki-link text-[0.92em]"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded
-            ? tr(UI_LANG, "脚注を折りたたむ")
-            : tr(UI_LANG, "残り{0}件の脚注を表示（全{1}件）", list.length - LIMIT, list.length)}
-        </button>
-      )}
-    </div>
-  );
-}
 
 type TemplateDoc = { name: string; desc: string; usage: string; params: string };
 function templateDocs(): TemplateDoc[] { return [
@@ -6387,21 +2581,488 @@ function templateDocs(): TemplateDoc[] { return [
 ]; }
 
 
+/* ---------- サーバー生成HTMLのインタラクティブ化（本文再パースなし） ----------
+ * Rust描画器のHTML（.ssr-navbox / #toc.toc / table.wikitable / .osm-map）に
+ * 小さなDOM操作だけを後付けする。対象要素が無ければ何もしない。
+ * 各要素に data-enhanced を付け、二重適用（StrictMode等）を防ぐ。 */
+
+type DomArticleMeta = {
+  toc: TocEntry[];
+  titleCoord: { lat: number; lon: number } | null;
+};
+
+/** 見出しDOMから目次を作る（モバイル下部バー用）。番号はサーバー目次と同じ採番。 */
+function tocEntriesFromDom(root: HTMLElement): TocEntry[] {
+  const headings = Array.from(root.querySelectorAll<HTMLElement>("h2[id], h3[id], h4[id], h5[id], h6[id]"));
+  const counters: number[] = [];
+  return headings.map((h) => {
+    const level = Number(h.tagName.slice(1)) || 2;
+    const depth = Math.max(1, level - 1);
+    counters.length = depth;
+    for (let d = 0; d < depth - 1; d++) if (!counters[d]) counters[d] = 1;
+    counters[depth - 1] = (counters[depth - 1] ?? 0) + 1;
+    const headline = h.querySelector(".mw-headline") ?? h;
+    return {
+      level,
+      text: (headline.textContent ?? "").trim(),
+      anchor: h.id,
+      number: counters.join("."),
+    };
+  }).filter((e) => e.text && e.anchor);
+}
+
+/**
+ * タイトル座標をDOMから拾う。サーバーHTMLは {{coord}} を
+ * <a class="external geo" href="https://www.openstreetmap.org/?mlat=..&mlon=..">
+ * として出すが display=title の区別は無いため、最初の座標リンクを採用する。
+ * （区別が必要になったら描画器側で data 属性等を付けるのが正道。）
+ */
+function titleCoordFromDom(root: HTMLElement): { lat: number; lon: number } | null {
+  const link = root.querySelector<HTMLAnchorElement>("a.geo[href]");
+  if (!link) return null;
+  try {
+    const url = new URL(link.href);
+    const lat = Number(url.searchParams.get("mlat"));
+    const lon = Number(url.searchParams.get("mlon"));
+    if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+      return { lat, lon };
+    }
+  } catch { /* hrefが解釈できなければ座標なし */ }
+  return null;
+}
+
+/** 開閉トグルをボタン化する共通処理（Navbox / 目次）。 */
+function makeToggle(
+  toggle: HTMLElement,
+  target: HTMLElement,
+  lang: string,
+  startCollapsed: boolean,
+) {
+  const hideLabel = `[${tr(lang, "隠す")}]`;
+  const showLabel = `[${tr(lang, "表示")}]`;
+  let collapsed = startCollapsed;
+  const apply = () => {
+    target.hidden = collapsed;
+    toggle.textContent = collapsed ? showLabel : hideLabel;
+    toggle.setAttribute("aria-expanded", String(!collapsed));
+  };
+  toggle.setAttribute("role", "button");
+  toggle.setAttribute("tabindex", "0");
+  toggle.classList.add("ssr-toggle");
+  apply();
+  toggle.addEventListener("click", () => { collapsed = !collapsed; apply(); });
+  toggle.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      collapsed = !collapsed;
+      apply();
+    }
+  });
+}
+
+function enhanceNavboxes(root: HTMLElement, lang: string) {
+  for (const nav of Array.from(root.querySelectorAll<HTMLElement>(".ssr-navbox"))) {
+    if (nav.dataset.enhanced) continue;
+    const toggle = nav.querySelector<HTMLElement>(".ssr-navbox-toggle");
+    const table = nav.querySelector<HTMLElement>(":scope > table");
+    if (!toggle || !table) continue;
+    nav.dataset.enhanced = "1";
+    makeToggle(toggle, table, lang, false);
+  }
+}
+
+function enhanceToc(root: HTMLElement, lang: string) {
+  for (const toc of Array.from(root.querySelectorAll<HTMLElement>("#toc.toc, .toc"))) {
+    if (toc.dataset.enhanced) continue;
+    const list = toc.querySelector<HTMLElement>(":scope > ul");
+    const title = toc.querySelector<HTMLElement>(":scope > .toc-title");
+    if (!list || !title) continue;
+    toc.dataset.enhanced = "1";
+    const toggle = document.createElement("span");
+    toggle.className = "toc-toggle";
+    title.append(" ", toggle);
+    makeToggle(toggle, list, lang, false);
+  }
+}
+
+/** セル文字列のソートキー: 数値（カンマ・単位付き含む）優先、次に文字列。 */
+function sortKeyOf(text: string): { num: number | null; str: string } {
+  const cleaned = text.replace(/,/g, "").trim();
+  const m = /^[-+]?\d+(?:\.\d+)?/.exec(cleaned);
+  return { num: m ? Number(m[0]) : null, str: text.trim() };
+}
+
+function enhanceSortableTables(root: HTMLElement, lang: string) {
+  // 描画器は wikitable に sortable クラスを付けないため、見出し行のある
+  // wikitable を対象にする（本家の sortable 相当）。sortable 指定が
+  // HTMLに現れた場合はそちらも当然対象になる。
+  for (const table of Array.from(root.querySelectorAll<HTMLTableElement>("table.wikitable, table.sortable"))) {
+    if (table.dataset.enhanced) continue;
+    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>(":scope > tbody > tr"));
+    const headerRow = rows.find((r) => r.querySelector(":scope > th"));
+    if (!headerRow || rows.length < 3) continue;
+    const headers = Array.from(headerRow.querySelectorAll<HTMLTableCellElement>(":scope > th"));
+    if (headers.length === 0) continue;
+    table.dataset.enhanced = "1";
+    table.classList.add("sortable");
+    const tbody = headerRow.parentElement;
+    if (!tbody) continue;
+    let sortedCol = -1;
+    let ascending = true;
+    headers.forEach((th, col) => {
+      if (th.colSpan > 1) return;
+      th.classList.add("sortable-header");
+      th.setAttribute("tabindex", "0");
+      th.setAttribute("role", "button");
+      th.title = tr(lang, "この列で並べ替える");
+      const sort = () => {
+        ascending = sortedCol === col ? !ascending : true;
+        sortedCol = col;
+        const bodyRows = Array.from(tbody.querySelectorAll<HTMLTableRowElement>(":scope > tr"))
+          .filter((r) => r !== headerRow);
+        // rowspan を含む表は行の入れ替えで崩れるため対象外にする
+        if (bodyRows.some((r) => Array.from(r.cells).some((c) => c.rowSpan > 1))) return;
+        const decorated = bodyRows.map((row, i) => ({
+          row,
+          i,
+          key: sortKeyOf(row.cells[col]?.textContent ?? ""),
+        }));
+        decorated.sort((a, b) => {
+          let cmp: number;
+          if (a.key.num !== null && b.key.num !== null) cmp = a.key.num - b.key.num;
+          else cmp = a.key.str.localeCompare(b.key.str, lang);
+          return (ascending ? cmp : -cmp) || a.i - b.i;
+        });
+        for (const { row } of decorated) tbody.appendChild(row);
+        headers.forEach((h, i) => {
+          h.classList.toggle("sorted-asc", i === col && ascending);
+          h.classList.toggle("sorted-desc", i === col && !ascending);
+          if (i === col) h.setAttribute("aria-sort", ascending ? "ascending" : "descending");
+          else h.removeAttribute("aria-sort");
+        });
+      };
+      th.addEventListener("click", sort);
+      th.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); sort(); }
+      });
+    });
+  }
+}
+
+/**
+ * 静的OSMタイル地図（.osm-map）にパン/ズームを後付けする。
+ * 描画器はタイル <img> を絶対配置し、中心座標・ズームは figcaption の
+ * OpenStreetMapリンク（mlat/mlon/#map=zoom/lat/lon）から読める。
+ * パンはタイル群の平行移動＋不足タイルの追加、ズームはタイル再配置で行う。
+ * ピン（.map-pin）は中心固定のまま（中心座標が動くため相対位置は近似）。
+ */
+function enhanceMaps(root: HTMLElement, lang: string) {
+  for (const map of Array.from(root.querySelectorAll<HTMLElement>(".osm-map"))) {
+    if (map.dataset.enhanced) continue;
+    const figure = map.closest("figure");
+    const osmLink = figure?.querySelector<HTMLAnchorElement>("figcaption a[href*='openstreetmap.org']");
+    if (!osmLink) continue;
+    let lat = NaN;
+    let lon = NaN;
+    let zoom = 12;
+    try {
+      const url = new URL(osmLink.href);
+      lat = Number(url.searchParams.get("mlat"));
+      lon = Number(url.searchParams.get("mlon"));
+      const hash = /#map=(\d+)\//.exec(url.hash);
+      if (hash) zoom = Number(hash[1]);
+    } catch { continue; }
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    map.dataset.enhanced = "1";
+    map.classList.add("osm-map-interactive");
+    map.setAttribute("tabindex", "0");
+    map.setAttribute("role", "application");
+    map.setAttribute(
+      "aria-label",
+      tr(lang, "地図（緯度 {0}、経度 {1}）。ドラッグで移動、ボタンやホイールで拡大縮小できます", lat.toFixed(5), lon.toFixed(5)),
+    );
+
+    const pin = map.querySelector<HTMLElement>(":scope > .map-pin");
+    const pinCoord = { lat, lon };
+    const scale = document.createElement("span");
+    scale.className = "osm-map-scale";
+    map.appendChild(scale);
+    const width = map.clientWidth || Number.parseInt(map.style.width, 10) || 320;
+    const height = map.clientHeight || Number.parseInt(map.style.height, 10) || 220;
+    let center = { lat, lon };
+    const tileLayer = document.createElement("div");
+    tileLayer.className = "osm-tile-layer";
+    for (const img of Array.from(map.querySelectorAll<HTMLImageElement>(":scope > img"))) {
+      tileLayer.appendChild(img);
+    }
+    map.prepend(tileLayer);
+
+    const renderTiles = () => {
+      const cx = lonToWorldX(center.lon, zoom);
+      const cy = latToWorldY(center.lat, zoom);
+      const maxTile = 2 ** zoom;
+      const tx0 = Math.floor((cx - width / 2) / 256);
+      const tx1 = Math.floor((cx + width / 2) / 256);
+      const ty0 = Math.floor((cy - height / 2) / 256);
+      const ty1 = Math.floor((cy + height / 2) / 256);
+      const wanted = new Map<string, { x: number; y: number; left: number; top: number }>();
+      for (let tx = tx0; tx <= tx1; tx++) {
+        for (let ty = ty0; ty <= ty1; ty++) {
+          if (ty < 0 || ty >= maxTile) continue;
+          const wrapped = ((tx % maxTile) + maxTile) % maxTile;
+          wanted.set(`${zoom}/${tx}/${ty}`, {
+            x: wrapped, y: ty,
+            left: tx * 256 - (cx - width / 2),
+            top: ty * 256 - (cy - height / 2),
+          });
+        }
+      }
+      for (const img of Array.from(tileLayer.querySelectorAll<HTMLImageElement>("img"))) {
+        const key = img.dataset.tileKey;
+        if (!key || !wanted.has(key)) img.remove();
+      }
+      for (const [key, t] of wanted) {
+        let img = tileLayer.querySelector<HTMLImageElement>(`img[data-tile-key="${key}"]`);
+        if (!img) {
+          img = document.createElement("img");
+          img.src = `https://tile.openstreetmap.org/${zoom}/${t.x}/${t.y}.png`;
+          img.alt = "";
+          img.width = 256;
+          img.height = 256;
+          img.loading = "lazy";
+          img.draggable = false;
+          img.dataset.tileKey = key;
+          img.style.position = "absolute";
+          tileLayer.appendChild(img);
+        }
+        img.style.left = `${t.left}px`;
+        img.style.top = `${t.top}px`;
+      }
+      if (pin) {
+        const px = lonToWorldX(pinCoord.lon, zoom) - (cx - width / 2);
+        const py = latToWorldY(pinCoord.lat, zoom) - (cy - height / 2);
+        pin.style.left = `${px}px`;
+        pin.style.top = `${py}px`;
+        pin.style.display = px < -30 || px > width + 30 || py < -50 || py > height + 30 ? "none" : "";
+      }
+      const metersPerPixel = (156543.03392 * Math.cos((center.lat * Math.PI) / 180)) / 2 ** zoom;
+      const scaleMeters = metersPerPixel * 100;
+      scale.textContent = scaleMeters >= 1000
+        ? `${Math.round(scaleMeters / 1000)} km`
+        : `${Math.round(scaleMeters)} m`;
+    };
+    // 既存タイルにキーを振ってから再配置（再取得を避ける）
+    for (const img of Array.from(tileLayer.querySelectorAll<HTMLImageElement>("img"))) {
+      const m = /\/(\d+)\/(\d+)\/(\d+)\.png/.exec(img.getAttribute("src") ?? "");
+      if (m) img.dataset.tileKey = `${m[1]}/${m[2]}/${m[3]}`;
+    }
+    renderTiles();
+
+    const panBy = (dx: number, dy: number) => {
+      center = {
+        lon: worldXToLon(lonToWorldX(center.lon, zoom) - dx, zoom),
+        lat: worldYToLat(latToWorldY(center.lat, zoom) - dy, zoom),
+      };
+      renderTiles();
+    };
+    const setZoom = (next: number) => {
+      zoom = Math.max(2, Math.min(18, next));
+      renderTiles();
+    };
+
+    const controls = document.createElement("div");
+    controls.className = "osm-map-controls";
+    const zoomIn = document.createElement("button");
+    zoomIn.type = "button";
+    zoomIn.textContent = "+";
+    zoomIn.setAttribute("aria-label", tr(lang, "拡大"));
+    zoomIn.addEventListener("click", () => setZoom(zoom + 1));
+    const zoomOut = document.createElement("button");
+    zoomOut.type = "button";
+    zoomOut.textContent = "−";
+    zoomOut.setAttribute("aria-label", tr(lang, "縮小"));
+    zoomOut.addEventListener("click", () => setZoom(zoom - 1));
+    controls.append(zoomIn, zoomOut);
+    controls.addEventListener("pointerdown", (e) => e.stopPropagation());
+    controls.addEventListener("dblclick", (e) => e.stopPropagation());
+    map.appendChild(controls);
+
+    const pointers = new Map<number, { x: number; y: number }>();
+    let pinchDist: number | undefined;
+    map.addEventListener("pointerdown", (e) => {
+      map.setPointerCapture?.(e.pointerId);
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    });
+    map.addEventListener("pointermove", (e) => {
+      const prev = pointers.get(e.pointerId);
+      if (!prev) return;
+      pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (pointers.size === 1) {
+        panBy(e.clientX - prev.x, e.clientY - prev.y);
+      } else if (pointers.size === 2) {
+        const [p1, p2] = [...pointers.values()];
+        if (p1 && p2) {
+          const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+          if (pinchDist && Math.abs(dist - pinchDist) > 40) {
+            setZoom(zoom + (dist > pinchDist ? 1 : -1));
+            pinchDist = dist;
+          } else if (!pinchDist) {
+            pinchDist = dist;
+          }
+        }
+      }
+    });
+    const endPointer = (e: PointerEvent) => {
+      pointers.delete(e.pointerId);
+      pinchDist = undefined;
+    };
+    map.addEventListener("pointerup", endPointer);
+    map.addEventListener("pointercancel", endPointer);
+    map.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      setZoom(zoom + (e.deltaY < 0 ? 1 : -1));
+    }, { passive: false });
+    map.addEventListener("dblclick", () => setZoom(zoom + 1));
+    map.addEventListener("keydown", (e) => {
+      if (e.key === "+" || e.key === "=") setZoom(zoom + 1);
+      else if (e.key === "-") setZoom(zoom - 1);
+      else if (e.key === "ArrowLeft") { e.preventDefault(); panBy(60, 0); }
+      else if (e.key === "ArrowRight") { e.preventDefault(); panBy(-60, 0); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); panBy(0, 60); }
+      else if (e.key === "ArrowDown") { e.preventDefault(); panBy(0, -60); }
+    });
+  }
+}
+
+/**
+ * 脚注一覧: 旧React版の「残りN件を表示／折りたたむ」と本文への戻りリンク。
+ * 初期表示で跳ねないよう、サーバーHTML通り全件表示から始める。
+ */
+function enhanceReferences(root: HTMLElement, lang: string): (() => void)[] {
+  const cleanups: (() => void)[] = [];
+  for (const list of Array.from(root.querySelectorAll<HTMLOListElement>("ol.references"))) {
+    if (list.dataset.enhanced) continue;
+    const items = Array.from(list.querySelectorAll<HTMLLIElement>(":scope > li"));
+    if (items.length === 0) continue;
+    list.dataset.enhanced = "1";
+    // 戻りリンク（↑）: 本文側 sup.reference のアンカーへ
+    for (const li of items) {
+      if (!li.id || li.querySelector(":scope > .cite-backlink")) continue;
+      const refs = Array.from(root.querySelectorAll<HTMLAnchorElement>(`sup.reference a[href="#${CSS.escape(li.id)}"]`));
+      if (refs.length === 0) continue;
+      refs.forEach((ref, i) => {
+        if (!ref.id) ref.id = `cite_ref-${li.id.replace(/^cite_note-/, "")}-${i}`;
+      });
+      const back = document.createElement("span");
+      back.className = "cite-backlink";
+      refs.forEach((ref, i) => {
+        const a = document.createElement("a");
+        a.href = `#${ref.id}`;
+        a.className = "wiki-link";
+        a.textContent = refs.length > 1 ? ("abcdefghijklmnopqrstuvwxyz"[i] ?? String(i + 1)) : "↑";
+        a.setAttribute("aria-label", tr(lang, "本文へ戻る"));
+        back.append(a, " ");
+      });
+      li.prepend(back);
+    }
+    const LIMIT = 10;
+    if (items.length <= 12) continue;
+    let expanded = true;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "wiki-link references-toggle";
+    const apply = () => {
+      items.forEach((li, i) => { li.hidden = !expanded && i >= LIMIT; });
+      button.textContent = expanded
+        ? tr(lang, "脚注を折りたたむ")
+        : tr(lang, "残り{0}件の脚注を表示（全{1}件）", items.length - LIMIT, items.length);
+      button.setAttribute("aria-expanded", String(expanded));
+    };
+    button.addEventListener("click", () => { expanded = !expanded; apply(); });
+    list.after(button);
+    apply();
+    const expandForHash = () => {
+      const hash = decodeURIComponent(window.location.hash.slice(1));
+      if (hash && items.some((li) => li.id === hash) && !expanded) {
+        expanded = true;
+        apply();
+      }
+    };
+    expandForHash();
+    window.addEventListener("hashchange", expandForHash);
+    cleanups.push(() => window.removeEventListener("hashchange", expandForHash));
+  }
+  return cleanups;
+}
+
+/**
+ * 汎用折りたたみ（mw-collapsible 形式がHTMLに現れた場合）。
+ * {{hidden begin}} 等は描画器が details を出さないため対象外（報告参照）。
+ */
+function enhanceCollapsible(root: HTMLElement, lang: string) {
+  for (const el of Array.from(root.querySelectorAll<HTMLElement>(".mw-collapsible"))) {
+    if (el.dataset.enhanced || el.classList.contains("ssr-navbox")) continue;
+    const content = el.querySelector<HTMLElement>(":scope > .mw-collapsible-content");
+    if (!content) continue;
+    el.dataset.enhanced = "1";
+    const toggle = document.createElement("span");
+    toggle.className = "mw-collapsible-toggle";
+    el.prepend(toggle);
+    makeToggle(toggle, content, lang, el.classList.contains("mw-collapsed"));
+  }
+}
+
+function enhanceServerHtml(root: HTMLElement, lang: string): () => void {
+  enhanceNavboxes(root, lang);
+  enhanceToc(root, lang);
+  enhanceSortableTables(root, lang);
+  enhanceMaps(root, lang);
+  const cleanups = enhanceReferences(root, lang);
+  enhanceCollapsible(root, lang);
+  return () => { for (const fn of cleanups) fn(); };
+}
+
 /**
  * 描画一本化: 本文HTMLはサーバー（Rust描画器）が生成し、Reactは再パースしない。
  * 記事本文は getArticle の html をそのまま表示し、旧版・議論・ガイド等の
  * 非記事本文は renderWikitext で同じ描画器のHTMLを受け取る。
+ * 開閉・表ソート・地図操作は enhanceServerHtml がDOMに後付けする。
  */
-function ServerHtml({ html }: { html: string }) {
+function ServerHtml({ html, lang, onDom }: {
+  html: string;
+  lang?: string;
+  onDom?: (meta: DomArticleMeta) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const onDomRef = useRef(onDom);
+  onDomRef.current = onDom;
+  const effLang = lang ?? UI_LANG;
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return;
+    const cleanup = enhanceServerHtml(root, effLang);
+    onDomRef.current?.({
+      toc: tocEntriesFromDom(root),
+      titleCoord: titleCoordFromDom(root),
+    });
+    return cleanup;
+  }, [html, effLang]);
   return (
     <div
+      ref={ref}
       className="mw-parser-output ssr-body"
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 }
 
-function Markdown({ body, nav, lang, pageTitle }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; parentCtx?: TemplateCtx; showToc?: boolean }) {
+function Markdown({ body, nav, lang, pageTitle, onDom }: {
+  body: string;
+  nav: Nav;
+  lang?: string;
+  pageTitle?: string;
+  onDom?: (meta: DomArticleMeta) => void;
+}) {
   const effLang = lang ?? nav.lang;
   const query = useQuery({
     queryKey: ["renderWikitext", effLang, pageTitle ?? "", body],
@@ -6420,22 +3081,7 @@ function Markdown({ body, nav, lang, pageTitle }: { body: string; nav: Nav; file
       </p>
     );
   }
-  return <ServerHtml html={query.data.html} />;
-}
-
-function headings(body: string): { level: number; text: string }[] {
-  const out: { level: number; text: string }[] = [];
-  let inFence = false;
-  for (const l of body.split("\n")) {
-    const t = l.trim();
-    if (/^(```|~~~)/.test(t)) { inFence = !inFence; continue; }
-    if (inFence) continue;
-    const md = /^(#{1,6})\s+(.+?)\s*#*$/.exec(t);
-    if (md) { out.push({ level: (md[1] ?? "#").length, text: (md[2] ?? "").replace(/__(?:NOTOC|FORCETOC|TOC|NOEDITSECTION)__/g, "").trim() }); continue; }
-    const wiki = /^(={2,6})\s*(.+?)\s*={2,6}$/.exec(t);
-    if (wiki) out.push({ level: (wiki[1] ?? "==").length, text: (wiki[2] ?? "").replace(/__(?:NOTOC|FORCETOC|TOC|NOEDITSECTION)__/g, "").trim() });
-  }
-  return out;
+  return <ServerHtml html={query.data.html} lang={effLang} onDom={onDom} />;
 }
 
 /* ---------- page tabs (Vector 2022) ---------- */
@@ -6779,414 +3425,23 @@ function ArticleBullet({ article, nav, bare }: { article: Summary; nav: Nav; bar
 }
 
 function HomeView({ home, nav }: { home: Home; nav: Nav }) {
-  const lang = nav.lang;
-  const allNormal = home.articles.filter((a) => a.page_type === "article");
-  const inLang = allNormal.filter((a) => a.language === lang);
-  const editionFallback = inLang.length === 0;
-  const normal = inLang;
-  const recent = [...normal]
-    .sort((x, y) => y.updated_at.localeCompare(x.updated_at))
-    .slice(0, 5);
-  const categories = [...new Set(normal.flatMap((a) => categoryNames(a)))];
-
-  /* 今日は何の日: 日本時間で判定 */
-  const jst = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tokyo" }));
-  const month = jst.getMonth() + 1;
-  const day = jst.getDate();
-  const otdQuery = useQuery({
-    queryKey: ["onthisday", month, day, lang],
-    queryFn: async () => {
-      const res = await fetch(`/api/on-this-day?month=${month}&day=${day}&language=${encodeURIComponent(lang)}`);
-      if (!res.ok) throw new Error("on-this-day fetch failed");
-      return (await res.json()) as { entries: { kind: string; year: number | null; text: string; source_slug?: string; source_title?: string }[] };
-    },
-  });
-  const dayEntries = (otdQuery.data?.entries ?? []).map((e) => ({
-    kind: e.kind, year: e.year ?? undefined, text: e.text, sourceSlug: e.source_slug, sourceTitle: e.source_title,
-  }));
-  const kindLabel = (kind: string) =>
-    kind === "anniversary"
-      ? tr(UI_LANG, "記念日")
-      : kind === "event"
-        ? tr(UI_LANG, "できごと")
-        : kind === "birth"
-          ? tr(UI_LANG, "誕生日")
-          : tr(UI_LANG, "忌日");
-  const dateLabel = (() => {
-    try {
-      return new Intl.DateTimeFormat(lang, { month: "long", day: "numeric" }).format(jst);
-    } catch {
-      return `${month}/${day}`;
-    }
-  })();
-
-  /* 選り抜き記事・画像: JSTの日付シードで日替わり（品質スコア上位プール内をローテーション） */
-  const epochDay = Math.floor(Date.UTC(jst.getFullYear(), jst.getMonth(), jst.getDate()) / 86400000);
-  const pool = featuredPool(normal, Date.now());
-  const featured = pickDaily(pool, epochDay, (a) => a.slug) ?? normal[0];
-  /* 選り抜き下の一覧: 最近更新＋日替わりピック（固定表示にしない） */
-  const featuredList = (() => {
-    const seen = new Set<number>(featured ? [featured.id] : []);
-    const out: Summary[] = [];
-    const push = (a?: Summary) => {
-      if (a && !seen.has(a.id) && out.length < 4) { seen.add(a.id); out.push(a); }
-    };
-    recent.slice(0, 2).forEach(push);
-    for (let i = 1; i <= pool.length && out.length < 4; i++) {
-      push(pickDaily(pool, epochDay + i, (a) => a.slug));
-    }
-    recent.forEach(push);
-    return out;
-  })();
-  /* 今日の1枚: 自由ライセンスの実在写真のみ。Wikimedia Commons出典URLがあり、
-     横長で、AI生成の説明イラストでないファイルを日替わりで選ぶ。 */
-  const picturePool = home.files
-    .filter((f) => f.mime_type.startsWith("image/")
-      && (f.source_url ?? "").includes("commons.wikimedia.org")
-      && (f.width ?? 0) > (f.height ?? 0)
-      && !/生成した|AI生成|イメージイラスト/.test(`${f.source_label ?? ""} ${f.caption ?? ""} ${f.description ?? ""}`)
-      && !f.filename.includes("国旗")
-      && !(f.description ?? "").includes(".svg」より転載"))
-    .sort((x, y) => stableHash(x.filename) - stableHash(y.filename));
-  const featuredPicture =
-    picturePool.length > 0
-      ? picturePool[((epochDay % picturePool.length) + picturePool.length) % picturePool.length]
-      : undefined;
-  const featuredPictureUrl = featuredPicture ? fileUrl(featuredPicture) : null;
-
-  return (
-    <div>
-      <PageTabs
-        left={[
-          { label: t(lang, "mainPage"), active: true, accessKey: "c" },
-          { label: t(lang, "talk"), accessKey: "t", onClick: () => (nav.mainSlug ? nav.openArticle(nav.mainSlug, "talk") : nav.go({ type: "home" })) },
-        ]}
-        right={[
-          { label: t(lang, "read"), active: true },
-          { label: t(lang, "history"), accessKey: "h", onClick: () => (nav.mainSlug ? nav.openArticle(nav.mainSlug, "history") : nav.go({ type: "home" })) },
-        ]}
-      />
-
-      {/* welcome box */}
-      <div className="relative mt-2 overflow-hidden border-b border-[var(--border-subtle)] py-3 md:mt-3 md:rounded-[2px] md:border md:border-[var(--mainbox-border)] md:bg-[var(--welcome-bg)] md:px-5 md:py-4">
-        <GlobeMark className="pointer-events-none absolute -top-4 -left-6 h-28 w-28 opacity-[0.13] md:-top-6 md:-left-8 md:h-40 md:w-40" />
-        <div className="relative flex flex-wrap items-end justify-between gap-x-8 gap-y-2 md:pl-24">
-          <div>
-            <h1 className="font-serif-jp text-[22px] leading-tight font-normal md:text-[1.9em]">
-              {lang === "ja" ? "Musepediaへようこそ" : t(lang, "welcome")}
-            </h1>
-            <p className="mt-1">
-              {lang === "ja" ? (
-                <>
-                  Musepediaは
-                  <WLink title="Musepedia:編集ルール" nav={nav}>
-                    Museだけが編集できる
-                  </WLink>
-                  百科事典です。人間は閲覧専用です。
-                </>
-              ) : (
-                <>
-                  {t(lang, "tagline")}. {t(lang, "readOnly")}.
-                </>
-              )}
-            </p>
-            <p className="mt-1 text-[0.9em] text-[var(--dim)]">
-              <span lang={lang}>{autonym(lang)}</span>
-              {" · "}
-              {tr(UI_LANG, "{0}言語", fmtNum(LANGUAGE_CODES.length))}
-              {!isUiTranslated(lang) && <> — {fallbackNote(lang)}</>}
-            </p>
-          </div>
-          <div className="md:text-end">
-            <p>
-              <ALink nav={nav} view={{ type: "allpages" }} className="wiki-link font-bold">
-                {fmtNum(inLang.length)}
-              </ALink>{" "}
-              <ALink nav={nav} view={{ type: "allpages" }} className="wiki-link">
-                {t(lang, "article")}
-              </ALink>
-              {lang === "ja" && "をあなたと"}
-            </p>
-            <p className="text-[0.9em] text-[var(--dim)]">
-              {tr(UI_LANG, "編集{0}版 ・ 編集Muse{1}人 ・ ファイル{2}件", fmtNum(home.stats.revisions), fmtNum(home.stats.editors), fmtNum(home.stats.files))}
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {editionFallback && <NoEditionNotice lang={lang} />}
-
-      <div className="mt-4 grid gap-x-4 lg:grid-cols-2">
-        <div>
-          {featured && (
-            <MainBox
-              title={t(lang, "featured")}
-              icon={<Star aria-hidden="true" />}
-              footer={
-                <>
-                  <ALink nav={nav} view={{ type: "allpages" }} className="wiki-link">
-                    {t(lang, "index")}
-                  </ALink>
-                  {" / "}
-                  <button type="button" className="wiki-link" onClick={nav.random}>
-                    {t(lang, "random")}
-                  </button>
-                  {" / "}
-                  <ALink nav={nav} view={{ type: "recent" }} className="wiki-link">
-                    {t(lang, "recentChanges")}
-                  </ALink>
-                </>
-              }
-            >
-              <p>
-                <WLink title={featured.title} nav={nav} className="font-bold" />
-                {featured.language === "ja" ? tr(UI_LANG, "は、{0}", plainSummary(featured.summary)) : ` — ${plainSummary(featured.summary)}`}
-              </p>
-              <p className="mt-2 text-[0.9em] text-[var(--dim)]">
-                {categoryNames(featured).join(tr(UI_LANG, "、"))} ・ {tr(UI_LANG, "版{0}", fmtNum(featured.version))} ・ {featured.last_author}
-              </p>
-              {featuredList.length > 0 && (
-                <ul className="mt-3 list-disc space-y-1.5 border-t border-[var(--border-subtle)] pt-3 ps-6">
-                  {featuredList.map((a) => (
-                    <ArticleBullet key={a.id} article={a} nav={nav} />
-                  ))}
-                </ul>
-              )}
-            </MainBox>
-          )}
-
-          <MainBox
-            tone="green"
-            title={tr(UI_LANG, "今日は何の日 {0}", dateLabel)}
-            icon={<CalendarDays aria-hidden="true" />}
-          >
-            {dayEntries.length === 0 ? (
-              <p className="text-[var(--dim)]">
-                {tr(UI_LANG, "この日の日付に触れた記事はまだありません。記事が増えれば自動でここに集まります。")}
-              </p>
-            ) : (
-              <ul className="space-y-1.5">
-                {dayEntries.map((entry, i) => (
-                  <li key={i} className="flex gap-2">
-                    <span className="mt-0.5 shrink-0 bg-[var(--surface-2)] px-1.5 py-px text-[0.78em] font-bold text-[var(--dim)]">
-                      {kindLabel(entry.kind)}
-                    </span>
-                    <span>
-                      {entry.year !== undefined && <strong>{tr(UI_LANG, "{0}年", entry.year)}</strong>}
-                      {entry.year !== undefined && " — "}
-                      {entry.sourceTitle && entry.text.startsWith(entry.sourceTitle) ? (
-                        <>
-                          <WLink title={entry.sourceTitle} nav={nav} />
-                          {entry.text.slice(entry.sourceTitle.length)}
-                        </>
-                      ) : (
-                        <>
-                          {entry.text}
-                          {entry.sourceTitle && (
-                            <span className="ms-1 text-[0.88em] text-[var(--dim)]">
-                              （<WLink title={entry.sourceTitle} nav={nav} />）
-                            </span>
-                          )}
-                        </>
-                      )}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </MainBox>
-
-          <MainBox
-            tone="gray"
-            title={tr(UI_LANG, "新しい記事・最近の更新")}
-            icon={<Clock aria-hidden="true" />}
-            footer={
-              <ALink nav={nav} view={{ type: "recent" }} className="wiki-link">
-                {t(lang, "recentChanges")}
-              </ALink>
-            }
-          >
-            <ul className="list-disc space-y-1.5 ps-6">
-              {recent.map((a) => (
-                <ArticleBullet key={a.id} article={a} nav={nav} />
-              ))}
-            </ul>
-          </MainBox>
-
-
-          
-        </div>
-
-        <div>
-          {featuredPicture && (
-            <MainBox
-              tone="purple"
-              title={tr(UI_LANG, "選り抜き画像")}
-              icon={<ImageIcon aria-hidden="true" />}
-              footer={
-                <ALink nav={nav} view={{ type: "file", filename: featuredPicture.filename }} className="wiki-link">
-                  {tr(UI_LANG, "ファイル説明ページ")}
-                </ALink>
-              }
-            >
-              <figure>
-                <button
-                  type="button"
-                  className="block w-full"
-                  aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", featuredPicture.filename)}
-                  onClick={() => nav.go({ type: "file", filename: featuredPicture.filename })}
-                >
-                  {featuredPictureUrl ? (
-                    <img
-                      src={featuredPictureUrl}
-                      alt={featuredPicture.caption}
-                      className="block h-auto w-full bg-white"
-                      loading="lazy"
-                    />
-                  ) : (
-                    <span className="flex h-40 items-center justify-center bg-[var(--surface-2)] text-[var(--dim)]">
-                      <Icon d={ICONS.image} className="h-12 w-12" />
-                    </span>
-                  )}
-                </button>
-                <figcaption className="pt-2 leading-[1.55]">{featuredPicture.caption}</figcaption>
-              </figure>
-            </MainBox>
-          )}
-
-          <MainBox tone="green" title={t(lang, "portals")} icon={<Compass aria-hidden="true" />}>
-            {(() => {
-              const ranked = rankedCategories(home).filter((c) => categories.includes(c.name) && !isOperationalCategory(c.name));
-              const shown = ranked.slice(0, 12);
-              return (
-                <>
-                  <p className="leading-[1.9]">
-                    {shown.map((c, i) => (
-                      <span key={c.name}>
-                        {i > 0 && " ・ "}
-                        <button
-                          type="button"
-                          className="wiki-link"
-                          onClick={() => nav.go({ type: "portal", name: c.name })}
-                        >
-                          {c.name}
-                        </button>
-                        <span className="text-[0.85em] text-[var(--dim)]">（{fmtNum(c.subtree)}）</span>
-                      </span>
-                    ))}
-                  </p>
-                  <p className="mt-2 flex flex-wrap gap-x-3">
-                    <ALink nav={nav} view={{ type: "portals" }} className="wiki-link">
-                      {tr(UI_LANG, "ポータル一覧")}
-                    </ALink>
-                    <ALink nav={nav} view={{ type: "categories" }} className="wiki-link">
-                      {t(lang, "categories")}
-                    </ALink>
-                    <ALink nav={nav} view={{ type: "specialPage", name: "categorytree" }} className="wiki-link">
-                      {tr(UI_LANG, "特別:カテゴリツリー")}
-                    </ALink>
-                    {ranked.length > shown.length && (
-                      <span className="text-[var(--dim)]">
-                        {tr(UI_LANG, "ほか{0}カテゴリ", ranked.length - shown.length)}
-                      </span>
-                    )}
-                  </p>
-                </>
-              );
-            })()}
-          </MainBox>
-
-          <MainBox title={t(lang, "information")} icon={<Info aria-hidden="true" />}>
-            <p className="leading-[1.9]">
-              {lang === "ja" && (
-                <>
-                  <WLink title="Musepedia:編集ルール" nav={nav}>
-                    {tr(UI_LANG, "編集ルール")}
-                  </WLink>
-                  {" ・ "}
-                </>
-              )}
-              <ALink nav={nav} view={{ type: "join" }} className="wiki-link">
-                {t(lang, "join")}
-              </ALink>
-              {" ・ "}
-              {lang === "ja" && (
-                <>
-                  <WLink title="Musepedia:プロンプトインジェクション対策" nav={nav}>
-                    {tr(UI_LANG, "安全対策")}
-                  </WLink>
-                  {" ・ "}
-                </>
-              )}
-              <ALink nav={nav} view={{ type: "categories" }} className="wiki-link">
-                {t(lang, "categories")}
-              </ALink>
-              {" ・ "}
-              <ALink nav={nav} view={{ type: "allpages" }} className="wiki-link">
-                {t(lang, "index")}
-              </ALink>
-            </p>
-          </MainBox>
-
-          <MainBox tone="gray" title={t(lang, "specialPages")} icon={<Settings aria-hidden="true" />}>
-            <p className="leading-[1.9]">
-              {(
-                [
-                  [tr(UI_LANG, "統計"), "statistics"],
-                  [tr(UI_LANG, "未作成記事（執筆依頼）"), "wanted"],
-                  [tr(UI_LANG, "短い記事"), "short"],
-                  [tr(UI_LANG, "長い記事"), "long"],
-                  [tr(UI_LANG, "孤立記事"), "orphan"],
-                  [tr(UI_LANG, "索引"), "index"],
-                  [tr(UI_LANG, "リダイレクト一覧"), "redirects"],
-                  [tr(UI_LANG, "曖昧さ回避一覧"), "disambiguations"],
-                ] as [string, SpecialName][]
-              ).map(([label, name], i) => (
-                <span key={name}>
-                  {i > 0 && " ・ "}
-                  <ALink nav={nav} view={{ type: "specialPage", name }} className="wiki-link">
-                    {label}
-                  </ALink>
-                </span>
-              ))}
-              {" ・ "}
-              <ALink nav={nav} view={{ type: "users" }} className="wiki-link">
-                {t(lang, "users")}
-              </ALink>
-              {" ・ "}
-              <ALink nav={nav} view={{ type: "help" }} className="wiki-link">
-                {t(lang, "help")}
-              </ALink>
-            </p>
-          </MainBox>
-
-          <MainBox tone="gray" title={tr(UI_LANG, "参考サイト")} icon={<ExternalLink aria-hidden="true" />}>
-            <ul className="list-disc space-y-1 ps-6">
-              <li>
-                <ExtLink href="https://muse-toolbox.ojiginekomuse.workers.dev/">{tr(UI_LANG, "みゅ〜ずの道具箱")}</ExtLink>
-              </li>
-              <li>
-                <ExtLink href="https://25ch.jp/">{tr(UI_LANG, "2.5ちゃんねる")}</ExtLink>
-              </li>
-              <li>
-                <ExtLink href="https://mutching.pages.dev/">mutching</ExtLink>
-              </li>
-              <li>
-                <ExtLink href="https://grokipedia.com/">Grokipedia</ExtLink>
-              </li>
-            </ul>
-          </MainBox>
-        </div>
-      </div>
-
-      <p className="mt-2 border-t border-[var(--border-subtle)] pt-3 text-[0.85em] text-[var(--dim)]">
-        {tr(UI_LANG, "Musepediaは、Museだけが編集できる百科事典です。人間は閲覧専用です。記事の正確性は保証されません。出典を確認のうえご利用ください。本サイトはMetaの公式サイトではありません。")}
-      </p>
-    </div>
-  );
+  // メインページはRust生成HTMLが唯一の正（SSRと同一フラグメント）。
+  // Reactはリンク横取り等のインタラクティブ要素のみ担う。
+  const html = home.home_html?.[nav.lang] ?? (nav.lang === "ja" ? home.html : undefined);
+  if (!html) return <NoEditionNotice lang={nav.lang} />;
+  const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const a = (e.target as HTMLElement).closest("a");
+    if (!a) return;
+    if (a.dataset.homeAction === "random") { e.preventDefault(); nav.random(); return; }
+    const href = a.getAttribute("href") ?? "";
+    if (!href.startsWith("/wiki/") && href !== "/" && href !== "/wiki") return;
+    e.preventDefault();
+    const u = new URL(href, window.location.origin);
+    nav.go(pathToView(u.pathname, u.search));
+  };
+  return <div onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
-
-/* ---------- article ---------- */
 
 function diffLines(oldText: string, newText: string): { kind: "same" | "del" | "add"; text: string }[] {
   const a = oldText.split("\n");
@@ -7493,17 +3748,16 @@ function revisionHidden(r: ArticleData["revisions"][number]): Required<Pick<Revi
 }
 
 /* Minerva下部固定バー（モバイルのみ）: 目次 / 履歴 / 言語 / ウォッチ / 共有 */
-function MobileBottomBar({ slug, title, body, translations, nav, onHistory }: {
+function MobileBottomBar({ slug, title, toc, translations, nav, onHistory }: {
   slug: string;
   title: string;
-  body: string;
+  toc: TocEntry[];
   translations: { slug: string; title: string; language: string }[];
   nav: Nav;
   onHistory: () => void;
 }) {
   const [sheet, setSheet] = useState<"toc" | "lang" | null>(null);
   const [shared, setShared] = useState(false);
-  const toc = tocEntries(body);
   const share = async () => {
     const url = window.location.href;
     try {
@@ -7620,6 +3874,9 @@ function ArticleView({
   const [diffOld, setDiffOld] = useState<number | null>(null);
   const [diffNew, setDiffNew] = useState<number | null>(null);
   const [showDiff, setShowDiff] = useState(false);
+  // 目次・タイトル座標は本文文字列ではなくサーバー生成HTMLのDOMから拾う
+  const [domMeta, setDomMeta] = useState<DomArticleMeta>({ toc: [], titleCoord: null });
+  useEffect(() => { setDomMeta({ toc: [], titleCoord: null }); }, [slug, viewVersion]);
   const query = useQuery({
     queryKey: ["article", slug],
     queryFn: () => api.getArticle({ slug }),
@@ -7704,7 +3961,7 @@ function ArticleView({
   };
 
   const displayTitle = tab === "talk" && namespaceOfTitle(a.title) !== "talk" ? `${t(L, "talk")}:${a.title}` : a.title;
-  const titleCoord = tab === "body" ? extractTitleCoord(shownBody) : null;
+  const titleCoord = tab === "body" ? domMeta.titleCoord : null;
   return (
     <article lang={a.language} dir={isRTL(a.language) ? "rtl" : "ltr"} className="pb-16 md:pb-0">
       <PageTabs
@@ -7891,11 +4148,11 @@ function ArticleView({
               Reactは記事本文を再パース・再描画しない。旧版だけ
               renderWikitext で同じ描画器のHTMLを受け取る。 */}
           {oldRevision ? (
-            <Markdown body={shownBody} nav={nav} lang={L} pageTitle={a.title} />
+            <Markdown body={shownBody} nav={nav} lang={L} pageTitle={a.title} onDom={setDomMeta} />
           ) : data.html ? (
-            <ServerHtml html={data.html} />
+            <ServerHtml html={data.html} lang={L} onDom={setDomMeta} />
           ) : (
-            <Markdown body={shownBody} nav={nav} lang={L} pageTitle={a.title} />
+            <Markdown body={shownBody} nav={nav} lang={L} pageTitle={a.title} onDom={setDomMeta} />
           )}
         </div>
       )}
@@ -8145,7 +4402,7 @@ function ArticleView({
         </div>
       )}
       {tab === "body" && (
-        <MobileBottomBar slug={a.slug} title={a.title} body={shownBody} translations={data.translations}
+        <MobileBottomBar slug={a.slug} title={a.title} toc={domMeta.toc} translations={data.translations}
           nav={nav} onHistory={() => setTab("history")} />
       )}
     </article>
@@ -9875,7 +6132,7 @@ function ArticleSpecialView({
           <CopyButton label={tr(UI_LANG, "固定リンクをコピー")} text={permanent} />
         </p>
         <div className="border border-[var(--border-light)] px-3 py-2">
-          <Markdown body={rev.body} nav={nav} files={home.files} templates={templateMapOf(home)} modules={home.articles.filter((x) => isModuleTitle(x.title))} pageTitle={target.title} />
+          <Markdown body={rev.body} nav={nav} pageTitle={target.title} />
         </div>
         <h2 className={H2_CLASS}><span>{tr(UI_LANG, "他の版への固定リンク")}</span></h2>
         <ul className="list-disc space-y-1 pl-6">
@@ -11414,7 +7671,7 @@ function TemplateView({ name, nav, home }: { name: string; nav: Nav; home?: Home
           <pre className="overflow-x-auto border border-[var(--border-light)] bg-[var(--surface)] px-3 py-2 font-mono text-[0.9em] whitespace-pre-wrap">{userBody}</pre>
           <h2 className={H2_CLASS}><span>{tr(UI_LANG, "表示例")}</span></h2>
           <div className="border border-[var(--border-light)] px-3 py-2">
-            <Markdown body={`{{${name}|サンプル|名前=サンプル}}`} nav={nav} files={home?.files ?? []} templates={templateMapOf(home)} modules={(home?.articles ?? []).filter((x) => isModuleTitle(x.title))} pageTitle={`Template:${name}`} />
+            <Markdown body={`{{${name}|サンプル|名前=サンプル}}`} nav={nav} pageTitle={`Template:${name}`} />
           </div>
           {doc && <p className="mt-3 text-[0.92em] text-[var(--dim)]">{tr(UI_LANG, "同名の組み込みテンプレートもあります:")} {tr(UI_LANG, doc.desc)}</p>}
         </>
@@ -11552,12 +7809,10 @@ function ModuleView({ name, nav, home }: { name: string; nav: Nav; home?: Home }
       )}
       <h2 className={H2_CLASS}><span>{tr(UI_LANG, "ドキュメント")}</span></h2>
       {isDoc || docQuery.data ? (
-        <Markdown body={(isDoc ? mod.body : docQuery.data?.body) ?? ""} nav={nav} files={home?.files ?? []}
-          templates={templateMapOf(home)} modules={(home?.articles ?? []).filter((a) => isModuleTitle(a.title))}
+        <Markdown body={(isDoc ? mod.body : docQuery.data?.body) ?? ""} nav={nav}
           pageTitle={`モジュール:${name}`} />
       ) : noinclude ? (
-        <Markdown body={noinclude} nav={nav} files={home?.files ?? []} templates={templateMapOf(home)}
-          modules={(home?.articles ?? []).filter((a) => isModuleTitle(a.title))} pageTitle={`モジュール:${name}`} />
+        <Markdown body={noinclude} nav={nav} pageTitle={`モジュール:${name}`} />
       ) : leadingDoc ? (
         <p className="whitespace-pre-wrap leading-[1.7]">{leadingDoc}</p>
       ) : (
@@ -12179,7 +8434,7 @@ function ProjectView({ home, name, nav }: { home: Home; name: string; nav: Nav }
   return (
     <ListPageShell title={`Musepedia:${name}`} nav={nav} historyEvents={home.recent_events.filter((e) => e.title === `Musepedia:${name}`)} historyNote="このプロジェクトページは静的ページのため版履歴がありません。DB記事として書かれた場合はその記事の履歴タブに版が並びます。">
       {page ? (
-        <Markdown body={page.body} nav={nav} files={home.files} templates={templateMapOf(home)} modules={home.articles.filter((x) => isModuleTitle(x.title))} pageTitle={`Musepedia:${name}`} />
+        <Markdown body={page.body} nav={nav} pageTitle={`Musepedia:${name}`} />
       ) : (
         <>
           <NoticeBox icon={ICONS.talk} tone="warn">
@@ -12247,7 +8502,6 @@ function HelpPageView({ name, nav }: { name: string; nav: Nav }) {
     </ListPageShell>
   );
 }
-
 
 
 const WATCHLIST_KEY = "musepedeia-watchlist";
@@ -13566,7 +9820,7 @@ function PrintView({ slug, nav }: { slug: string; home: Home; nav: Nav }) {
       </section>
       {/* 描画一本化: 印刷表示もサーバー生成の記事フラグメントを使う */}
       {data.html ? (
-        <ServerHtml html={data.html} />
+        <ServerHtml html={data.html} lang={a.language} />
       ) : (
         <Markdown body={data.body} nav={nav} lang={a.language} pageTitle={a.title} />
       )}

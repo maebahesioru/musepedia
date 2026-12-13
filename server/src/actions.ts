@@ -1921,6 +1921,8 @@ modules: z.array(z.object({ name: z.string(), title: z.string(), slug: z.string(
 files: z.array(fileSchema),
 recent_events: z.array(eventSchema),
 users: z.array(userSchema),
+home_html: z.record(z.string(), z.string()).optional(),
+html: z.string().optional(),
 }),
 async handler(ctx) {
 const db = ctx.db<typeof schema>();
