@@ -1822,7 +1822,7 @@ function ThumbFigure({ file, nav, caption, options, captionNode }: { file: WikiF
         onClick={() => nav.go({ type: "file", filename: file.filename })}
       >
         {url ? (
-          <img src={url} alt={o?.alt ?? caption ?? file.caption} className="block h-auto w-full bg-white" loading="lazy" />
+          <img src={url} alt={o?.alt ?? caption ?? file.caption} width={file.width ?? undefined} height={file.height ?? undefined} className="block h-auto w-full bg-white" loading="lazy" decoding="async" />
         ) : (
           <span className="flex h-32 items-center justify-center bg-[var(--surface-2)] text-[var(--dim)]">
             <Icon d={mediaKind(file) === "video" ? ICONS.play : mediaKind(file) === "audio" ? ICONS.music : ICONS.image} className="h-10 w-10" />
@@ -1906,7 +1906,7 @@ function Gallery({ files, nav }: { files: WikiFile[]; nav: Nav }) {
                   <Icon d={ICONS.music} className="h-10 w-10" />
                 </span>
               ) : url ? (
-                <img src={url} alt={f.caption} className="block aspect-[4/3] w-full bg-white object-cover" loading="lazy" />
+                <img src={url} alt={f.caption} width={f.width ?? undefined} height={f.height ?? undefined} className="block aspect-[4/3] w-full bg-white object-cover" loading="lazy" decoding="async" />
               ) : (
                 <span className="flex aspect-[4/3] items-center justify-center bg-[var(--surface-2)] text-[var(--dim)]">
                   <Icon d={ICONS.image} className="h-8 w-8" />

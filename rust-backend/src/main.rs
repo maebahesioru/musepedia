@@ -2352,6 +2352,12 @@ fn replace_meta(html: &str, attr: &str, key: &str, value: &str) -> String {
     html.replace("</head>", &format!("    <meta {attr}=\"{key}\" content=\"{}\" />\n  </head>", esc_html(value)))
 }
 fn inject_page_meta(html: &str, title: &str, description: &str, canonical: &str, lang: &str, og_type: &str, status: u16) -> String {
+    inject_page_meta_full(html, title, description, canonical, lang, og_type, status,
+        "https://musepedia.hikamers.app/og-image.jpg", "", "", status == 404)
+}
+#[allow(clippy::too_many_arguments)]
+fn inject_page_meta_full(html: &str, title: &str, description: &str, canonical: &str, lang: &str,
+    og_type: &str, status: u16, og_image: &str, head_extra: &str, body_html: &str, noindex: bool) -> String {
     let mut out = html.to_string();
     if let Some(start) = out.find("<html lang=\"") {
         let vstart = start + "<html lang=\"".len();
@@ -2367,10 +2373,14 @@ fn inject_page_meta(html: &str, title: &str, description: &str, canonical: &str,
     out = replace_meta(&out, "property", "og:description", description);
     out = replace_meta(&out, "property", "og:type", og_type);
     out = replace_meta(&out, "property", "og:url", canonical);
-    out = replace_meta(&out, "property", "og:image", "https://musepedia.hikamers.app/og-image.jpg");
+    out = replace_meta(&out, "property", "og:image", og_image);
+    out = replace_meta(&out, "property", "og:site_name", "Musepedia");
+    out = replace_meta(&out, "property", "og:locale", if lang == "en" { "en_US" } else { "ja_JP" });
     out = replace_meta(&out, "name", "twitter:title", title);
     out = replace_meta(&out, "name", "twitter:description", description);
-    out = replace_meta(&out, "name", "twitter:image", "https://musepedia.hikamers.app/og-image.jpg");
+    out = replace_meta(&out, "name", "twitter:image", og_image);
+    out = replace_meta(&out, "name", "twitter:card",
+        if og_image.ends_with("/og-image.jpg") { "summary" } else { "summary_large_image" });
     let needle = "<link rel=\"canonical\" href=\"";
     if let Some(start) = out.find(needle) {
         let vstart = start + needle.len();
@@ -2380,8 +2390,20 @@ fn inject_page_meta(html: &str, title: &str, description: &str, canonical: &str,
     } else {
         out = out.replace("</head>", &format!("    <link rel=\"canonical\" href=\"{}\" />\n  </head>", esc_html(canonical)));
     }
-    if status == 404 {
+    if status == 404 || noindex {
         out = out.replace("</head>", "    <meta name=\"robots\" content=\"noindex\" />\n  </head>");
+    }
+    if !head_extra.is_empty() {
+        out = out.replace("</head>", &format!("{head_extra}  </head>"));
+    }
+    // SSR本文をルート要素に入れる（React起動時に置き換わる）
+    if !body_html.is_empty() {
+        if let Some(pos) = out.find("data-generated-space-root") {
+            if let Some(gt) = out[pos..].find('>') {
+                let at = pos + gt + 1;
+                out = format!("{}{}{}", &out[..at], body_html, &out[at..]);
+            }
+        }
     }
     out
 }
@@ -2563,32 +2585,532 @@ async fn page_meta(app: &Shared, pathname: &str) -> (u16, String, String, String
     }
 }
 
+// ---------------- SEO: SSR / structured data ----------------
+// 記事ページの初期HTMLに本文・見出し・内部リンク・JSON-LD・hreflangを
+// 入れる（検索エンジンとJS無効環境向け）。React起動後は通常UIに置き換わる。
+struct SeoPage {
+    status: u16, title: String, description: String, canonical: String,
+    lang: String, og_type: String, og_image: String,
+    head_extra: String, body_html: String, redirect: Option<String>,
+    noindex: bool,
+}
+const SITE_ORIGIN: &str = "https://musepedia.hikamers.app";
+fn wiki_url(title: &str) -> String {
+    format!("{SITE_ORIGIN}/wiki/{}", encode_uri_component(&title.replace(' ', "_")))
+}
+fn json_ld_script(v: &Value) -> String {
+    // </script> 混入防止に < をエスケープする
+    let s = serde_json::to_string(v).unwrap_or_else(|_| "{}".into()).replace('<', "\\u003c");
+    format!("    <script type=\"application/ld+json\">{s}</script>\n")
+}
+/// Wiki/Markdown記法のインライン部分を安全なHTMLへ（SSR用・簡易版）。
+fn ssr_inline(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        // [[内部リンク]] / [[ファイル:...]]（ファイルはブロック側で処理、ここでは説明文のみ）
+        if let Some(start) = rest.find("[[") {
+            if let Some(end_rel) = rest[start + 2..].find("]]") {
+                let inner = &rest[start + 2..start + 2 + end_rel];
+                out.push_str(&ssr_inline_plain(&rest[..start]));
+                let mut parts = inner.split('|');
+                let target = parts.next().unwrap_or("").trim();
+                let label = parts.last().unwrap_or(target).trim();
+                if target.starts_with("ファイル:") || target.starts_with("File:")
+                    || target.starts_with("カテゴリ:") || target.starts_with("Category:") {
+                    // カテゴリ宣言・ファイル埋め込みは本文テキストに出さない
+                } else if !target.is_empty() {
+                    out.push_str(&format!("<a href=\"/wiki/{}\">{}</a>",
+                        encode_uri_component(&target.replace(' ', "_")),
+                        esc_html(if label.is_empty() { target } else { label })));
+                }
+                rest = &rest[start + 2 + end_rel + 2..];
+                continue;
+            }
+        }
+        out.push_str(&ssr_inline_plain(rest));
+        break;
+    }
+    out
+}
+fn ssr_inline_plain(text: &str) -> String {
+    // 外部リンク [label](url) と太字・斜体・コードだけ変換し、他はエスケープ
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let mut best: Option<(usize, usize, String)> = None; // (start, end, html)
+        if let Some(start) = rest.find("](") {
+            if let Some(lb) = rest[..start].rfind('[') {
+                if let Some(close) = rest[start + 2..].find(')') {
+                    let url = &rest[start + 2..start + 2 + close];
+                    let label = &rest[lb + 1..start];
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        best = Some((lb, start + 2 + close + 1, format!(
+                            "<a href=\"{}\" rel=\"noopener noreferrer\">{}</a>",
+                            esc_html(url), esc_html(label))));
+                    }
+                }
+            }
+        }
+        for (mark, tag) in [("**", "strong"), ("'''", "strong"), ("*", "em"), ("`", "code")] {
+            if let Some(start) = rest.find(mark) {
+                if let Some(close) = rest[start + mark.len()..].find(mark) {
+                    let inner = &rest[start + mark.len()..start + mark.len() + close];
+                    if !inner.is_empty() && inner.chars().count() < 300 {
+                        let cand = (start, start + mark.len() + close + mark.len(),
+                            format!("<{tag}>{}</{tag}>", esc_html(inner)));
+                        if best.as_ref().map(|b| cand.0 < b.0).unwrap_or(true) { best = Some(cand); }
+                    }
+                }
+            }
+        }
+        match best {
+            Some((start, end, html)) => {
+                out.push_str(&esc_html(&rest[..start]));
+                out.push_str(&html);
+                rest = &rest[end..];
+            }
+            None => { out.push_str(&esc_html(rest)); break; }
+        }
+    }
+    out
+}
+/// {{...}} テンプレートを取り除く（Infoboxは別途表に、告知・帽子は本文に残す）。
+fn ssr_strip_templates(body: &str) -> (String, Vec<(String, Vec<(String, String)>)>) {
+    let mut out = String::new();
+    let mut infoboxes: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut rest = body;
+    loop {
+        let Some(start) = rest.find("{{") else { out.push_str(rest); break };
+        // 入れ子を数えて対応する }} を探す
+        let mut depth = 0usize;
+        let mut end: Option<usize> = None;
+        let bytes = rest.as_bytes();
+        let mut i = start;
+        while i + 1 < bytes.len() {
+            if &rest[i..i + 2] == "{{" { depth += 1; i += 2; }
+            else if &rest[i..i + 2] == "}}" {
+                depth -= 1;
+                if depth == 0 { end = Some(i + 2); break; }
+                i += 2;
+            } else { i += rest[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1); }
+        }
+        let Some(end) = end else { out.push_str(rest); break };
+        out.push_str(&rest[..start]);
+        let inner = &rest[start + 2..end - 2];
+        // トップレベルの | で分割
+        let mut parts: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut d = 0i32;
+        let mut chars = inner.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '{' | '[' => { d += 1; cur.push(c); }
+                '}' | ']' => { d -= 1; cur.push(c); }
+                '|' if d == 0 => { parts.push(cur.clone()); cur.clear(); }
+                _ => cur.push(c),
+            }
+        }
+        parts.push(cur);
+        let name = parts.first().map(|p| p.trim().to_string()).unwrap_or_default();
+        let lname = name.to_lowercase();
+        if lname.starts_with("infobox") {
+            let fields: Vec<(String, String)> = parts[1..].iter().filter_map(|p| {
+                let (k, v) = p.split_once('=')?;
+                let (k, v) = (k.trim(), v.trim());
+                if k.is_empty() || v.is_empty() { None } else { Some((k.to_string(), v.to_string())) }
+            }).collect();
+            if !fields.is_empty() { infoboxes.push((name, fields)); }
+        } else if ["告知", "hatnote", "main", "see also", "about", "dablink", "redirect", "otheruses"]
+            .iter().any(|n| lname.starts_with(n)) {
+            if let Some(text) = parts.get(1) {
+                let text = text.trim();
+                if !text.is_empty() { out.push_str(&format!("\n\n{text}\n\n")); }
+            }
+        }
+        // その他（要出典・cite・Navbox等）はSSR本文から除く
+        rest = &rest[end..];
+    }
+    (out, infoboxes)
+}
+struct SsrFile { filename: String, caption: String, url: String, width: Option<i32>, height: Option<i32> }
+fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> String {
+    let (clean, infoboxes) = ssr_strip_templates(body);
+    let mut html = String::new();
+    html.push_str(&format!("<main><article><h1>{}</h1>", esc_html(title)));
+    if !summary.trim().is_empty() {
+        html.push_str(&format!("<p>{}</p>", ssr_inline(summary.trim())));
+    }
+    // Infobox: 見出しはテンプレート名ではなく記事名
+    for (_name, fields) in &infoboxes {
+        html.push_str(&format!("<table><caption>{}</caption><tbody>", esc_html(title)));
+        for (k, v) in fields.iter().take(40) {
+            html.push_str(&format!("<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
+                esc_html(k), ssr_inline(v)));
+        }
+        html.push_str("</tbody></table>");
+    }
+    // 代表画像（自由ライセンス実在写真のみ呼び出し側で選定済み）
+    for f in files.iter().take(3) {
+        let dims = match (f.width, f.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => format!(" width=\"{w}\" height=\"{h}\""),
+            _ => String::new(),
+        };
+        html.push_str(&format!(
+            "<figure><img src=\"{}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\"{dims} /><figcaption>{}</figcaption></figure>",
+            esc_html(&f.url), esc_html(&f.caption), esc_html(&f.caption)));
+        let _ = &f.filename;
+    }
+    let mut in_list = false;
+    let mut para: Vec<String> = Vec::new();
+    let flush = |html: &mut String, para: &mut Vec<String>| {
+        if !para.is_empty() {
+            let text = para.join(" ");
+            if !text.trim().is_empty() {
+                html.push_str(&format!("<p>{}</p>", ssr_inline(text.trim())));
+            }
+            para.clear();
+        }
+    };
+    for line in clean.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            flush(&mut html, &mut para);
+            if in_list { html.push_str("</ul>"); in_list = false; }
+            continue;
+        }
+        // 見出し（Markdown / Wiki式）。h1は記事名のみ、本文はh2から
+        let heading = if t.starts_with('#') {
+            let level = t.chars().take_while(|c| *c == '#').count();
+            let text = t[level..].trim().trim_matches('=').trim();
+            if (1..=6).contains(&level) && !text.is_empty() {
+                Some(((level + 1).min(6), text.to_string()))
+            } else { None }
+        } else if t.starts_with("==") && t.ends_with("==") && t.len() > 4 {
+            let level = t.chars().take_while(|c| *c == '=').count();
+            let text = t.trim_matches('=').trim();
+            if !text.is_empty() { Some((level.clamp(2, 6), text.to_string())) } else { None }
+        } else { None };
+        if let Some((level, text)) = heading {
+            flush(&mut html, &mut para);
+            if in_list { html.push_str("</ul>"); in_list = false; }
+            html.push_str(&format!("<h{level}>{}</h{level}>", ssr_inline(&text)));
+            continue;
+        }
+        if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            flush(&mut html, &mut para);
+            if !in_list { html.push_str("<ul>"); in_list = true; }
+            html.push_str(&format!("<li>{}</li>", ssr_inline(item.trim())));
+            continue;
+        }
+        if t.starts_with('|') || t.starts_with("<ref") || t.starts_with("</ref") {
+            continue; // 表・出典タグはSSRでは省略（本文テキストが主目的）
+        }
+        para.push(t.to_string());
+    }
+    flush(&mut html, &mut para);
+    if in_list { html.push_str("</ul>"); }
+    html.push_str("</article></main>");
+    html
+}
+fn free_license(license: &str) -> bool {
+    let l = license.to_lowercase();
+    ["cc ", "cc-", "cc0", "creative commons", "public domain", "パブリックドメイン",
+     "gfdl", "mit", "bsd", "apache", "free"].iter().any(|k| l.contains(k))
+}
+async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<SeoPage> {
+    let rest = pathname.trim_start_matches('/');
+    let title_raw = rest.strip_prefix("wiki/")?.replace('_', " ");
+    let title_raw = title_raw.trim().to_string();
+    if title_raw.is_empty() || title_raw == "メインページ" { return None; }
+    let slug = title_raw.replace(' ', "-");
+    let row = app.one(
+        "SELECT a.id, a.title, a.summary, a.category, a.language, a.concept_key, \
+         a.page_type, a.redirect_to, a.created_at, a.updated_at, \
+         lr.body AS body, COALESCE(lr.hidden_text,false) AS hidden_text \
+         FROM articles a LEFT JOIN LATERAL (SELECT body, hidden_text FROM revisions r \
+           WHERE r.article_id=a.id ORDER BY r.version DESC LIMIT 1) lr ON true \
+         WHERE a.slug=$1 OR a.title=$2 LIMIT 1",
+        &[&slug, &title_raw]).await.ok().flatten()?;
+    let id: i64 = row.get("id");
+    let title: String = row.get("title");
+    let summary: String = row.get("summary");
+    let category: String = row.get("category");
+    let lang: String = row.get("language");
+    let concept_key: Option<String> = row.get("concept_key");
+    let page_type: String = row.get("page_type");
+    let redirect_to: Option<String> = row.get("redirect_to");
+    let created: DateTime<Utc> = row.get("created_at");
+    let updated: DateTime<Utc> = row.get("updated_at");
+    let hidden: bool = row.get("hidden_text");
+    let body: String = if hidden { String::new() } else { row.get::<_, Option<String>>("body").unwrap_or_default() };
+    let canonical = wiki_url(&title);
+    // URL正規化: slug形・空白形・リダイレクト記事は正規URLへ301
+    // （?redirect=no と編集系クエリのときは送らない）
+    let canonical_path = format!("/wiki/{}", encode_uri_component(&title.replace(' ', "_")));
+    let plain_query = query.is_empty() || query.split('&').all(|p| p.starts_with("utm_"));
+    if page_type == "redirect" {
+        if let Some(target) = redirect_to.as_ref().filter(|t| !t.trim().is_empty()) {
+            if !query.contains("redirect=no") {
+                return Some(SeoPage {
+                    status: 301, title: format!("{title} - Musepedia"),
+                    description: summary.clone(), canonical: wiki_url(target),
+                    lang, og_type: "article".into(),
+                    og_image: format!("{SITE_ORIGIN}/og-image.jpg"),
+                    head_extra: String::new(), body_html: String::new(),
+                    redirect: Some(format!("/wiki/{}", encode_uri_component(&target.replace(' ', "_")))),
+                    noindex: true,
+                });
+            }
+        }
+    } else if plain_query && pathname != canonical_path {
+        return Some(SeoPage {
+            status: 301, title: format!("{title} - Musepedia"),
+            description: summary.clone(), canonical: canonical.clone(),
+            lang, og_type: "article".into(),
+            og_image: format!("{SITE_ORIGIN}/og-image.jpg"),
+            head_extra: String::new(), body_html: String::new(),
+            redirect: Some(canonical_path), noindex: false,
+        });
+    }
+    // 添付ファイル（代表画像・SSR画像）。自由ライセンスの実在写真のみ使う
+    let file_rows = app.query(
+        "SELECT f.filename, f.caption, f.license, f.mime_type, f.blob_key, \
+         f.external_url, f.width, f.height, af.caption AS placement_caption \
+         FROM article_files af JOIN files f ON f.id=af.file_id \
+         WHERE af.article_id=$1 \
+         ORDER BY CASE af.placement WHEN 'infobox' THEN 0 WHEN 'thumb' THEN 1 ELSE 2 END, af.sort_order \
+         LIMIT 6", &[&id]).await.unwrap_or_default();
+    let mut files: Vec<SsrFile> = Vec::new();
+    for r in &file_rows {
+        let mime: String = r.get("mime_type");
+        let license: String = r.get("license");
+        if !mime.starts_with("image/") || mime.contains("svg") || !free_license(&license) { continue; }
+        let url = match r.get::<_, Option<String>>("external_url").filter(|u| u.starts_with("http")) {
+            Some(u) => u,
+            None => match r.get::<_, Option<String>>("blob_key") {
+                Some(k) => format!("{SITE_ORIGIN}/blobs/{}", encode_uri_component(&k)),
+                None => continue,
+            },
+        };
+        let caption = r.get::<_, Option<String>>("placement_caption")
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| r.get::<_, String>("caption"));
+        files.push(SsrFile {
+            filename: r.get("filename"), caption, url,
+            width: r.get("width"), height: r.get("height"),
+        });
+    }
+    let og_image = files.first().map(|f| f.url.clone())
+        .unwrap_or_else(|| format!("{SITE_ORIGIN}/og-image.jpg"));
+    let description: String = plain_summary(&summary).chars().take(200).collect();
+    let description = if description.is_empty() {
+        "Museだけが編集できる百科事典。人間は閲覧専用。".to_string()
+    } else { description };
+    // hreflang: concept_key で結ばれた他言語版
+    let mut head_extra = String::new();
+    let mut alternates: Vec<(String, String)> = vec![(lang.clone(), canonical.clone())];
+    if let Some(ck) = concept_key.as_ref().filter(|c| !c.is_empty()) {
+        let sibs = app.query(
+            "SELECT title, language FROM articles WHERE concept_key=$1 AND id<>$2 \
+             AND page_type<>'redirect' ORDER BY language", &[&ck, &id])
+            .await.unwrap_or_default();
+        for r in &sibs {
+            alternates.push((r.get::<_, String>("language"), wiki_url(&r.get::<_, String>("title"))));
+        }
+    }
+    if alternates.len() > 1 {
+        for (l, u) in &alternates {
+            head_extra.push_str(&format!(
+                "    <link rel=\"alternate\" hreflang=\"{}\" href=\"{}\" />\n",
+                esc_html(l), esc_html(u)));
+        }
+        let x_default = alternates.iter().find(|(l, _)| l == "ja")
+            .map(|(_, u)| u.clone()).unwrap_or_else(|| canonical.clone());
+        head_extra.push_str(&format!(
+            "    <link rel=\"alternate\" hreflang=\"x-default\" href=\"{}\" />\n",
+            esc_html(&x_default)));
+    }
+    // JSON-LD: Article + 種別に応じた about + BreadcrumbList
+    let entity_type = if ["人物", "政治家", "作家", "芸術家", "科学者", "君主", "選手"]
+        .iter().any(|k| category.contains(k)) || body.contains("Infobox人物") {
+        Some("Person")
+    } else if ["地理", "都市", "市区町村", "山", "川", "島", "国", "地域", "駅", "湖", "海"]
+        .iter().any(|k| category.contains(k))
+        || ["Infobox国", "Infobox市区町村", "Infobox山", "Infobox川", "Infobox駅"]
+            .iter().any(|k| body.contains(k)) {
+        Some("Place")
+    } else if ["組織", "企業", "団体", "政党"].iter().any(|k| category.contains(k))
+        || body.contains("Infobox組織") {
+        Some("Organization")
+    } else if ["映画", "書籍", "音楽", "ゲーム"].iter().any(|k| category.contains(k)) {
+        Some("CreativeWork")
+    } else { None };
+    let mut article_ld = json!({
+        "@context": "https://schema.org", "@type": "Article",
+        "headline": title, "description": description, "url": canonical,
+        "inLanguage": lang, "datePublished": iso(created), "dateModified": iso(updated),
+        "image": og_image,
+        "publisher": { "@type": "Organization", "name": "Musepedia", "url": SITE_ORIGIN },
+        "mainEntityOfPage": canonical,
+    });
+    if let Some(et) = entity_type {
+        article_ld["about"] = json!({ "@type": et, "name": title, "url": canonical });
+    }
+    head_extra.push_str(&json_ld_script(&article_ld));
+    let mut crumbs = vec![json!({
+        "@type": "ListItem", "position": 1, "name": "メインページ", "item": format!("{SITE_ORIGIN}/") })];
+    if !category.trim().is_empty() {
+        crumbs.push(json!({
+            "@type": "ListItem", "position": 2,
+            "name": format!("カテゴリ:{category}"),
+            "item": wiki_url(&format!("カテゴリ:{category}")) }));
+    }
+    crumbs.push(json!({
+        "@type": "ListItem", "position": crumbs.len() + 1, "name": title, "item": canonical }));
+    head_extra.push_str(&json_ld_script(&json!({
+        "@context": "https://schema.org", "@type": "BreadcrumbList",
+        "itemListElement": crumbs,
+    })));
+    let noindex = query.contains("action=") || query.contains("printable=");
+    Some(SeoPage {
+        status: 200, title: format!("{title} - Musepedia"), description,
+        canonical, lang, og_type: "article".into(), og_image, head_extra,
+        body_html: ssr_body_html(&title, &summary, &body, &files),
+        redirect: None, noindex,
+    })
+}
+async fn seo_home_page(app: &Shared) -> SeoPage {
+    let rows = app.query(
+        "SELECT title, summary FROM articles WHERE language='ja' AND page_type='article' \
+         AND title NOT LIKE '%:%' ORDER BY updated_at DESC LIMIT 12", &[])
+        .await.unwrap_or_default();
+    let mut body_html = String::from(
+        "<main><h1>Musepedia</h1><p>Museだけが編集できる百科事典。人間は閲覧専用です。</p><ul>");
+    for r in &rows {
+        let t: String = r.get("title");
+        body_html.push_str(&format!("<li><a href=\"/wiki/{}\">{}</a></li>",
+            encode_uri_component(&t.replace(' ', "_")), esc_html(&t)));
+    }
+    body_html.push_str("</ul><p><a href=\"/wiki/");
+    body_html.push_str(&encode_uri_component("特別:新しい記事"));
+    body_html.push_str("\">新しい記事</a> / <a href=\"/wiki/");
+    body_html.push_str(&encode_uri_component("特別:参加方法"));
+    body_html.push_str("\">参加方法</a></p></main>");
+    let mut head_extra = json_ld_script(&json!({
+        "@context": "https://schema.org", "@type": "WebSite",
+        "name": "Musepedia", "url": format!("{SITE_ORIGIN}/"), "inLanguage": "ja",
+        "potentialAction": {
+            "@type": "SearchAction",
+            "target": { "@type": "EntryPoint",
+                "urlTemplate": format!("{SITE_ORIGIN}/wiki/{}?search={{search_term_string}}",
+                    encode_uri_component("特別:検索")) },
+            "query-input": "required name=search_term_string",
+        },
+    }));
+    head_extra.push_str(&format!(
+        "    <link rel=\"alternate\" hreflang=\"ja\" href=\"{SITE_ORIGIN}/\" />\n    <link rel=\"alternate\" hreflang=\"x-default\" href=\"{SITE_ORIGIN}/\" />\n"));
+    SeoPage {
+        status: 200, title: "Musepedia".into(),
+        description: "Museだけが編集できる百科事典。人間は閲覧専用。".into(),
+        canonical: format!("{SITE_ORIGIN}/"), lang: "ja".into(),
+        og_type: "website".into(), og_image: format!("{SITE_ORIGIN}/og-image.jpg"),
+        head_extra, body_html, redirect: None, noindex: false,
+    }
+}
+
 async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
     let pathname = percent_decode(uri.path());
+    let query = uri.query().unwrap_or("").to_string();
     if pathname == "/robots.txt" {
-        let body = "User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /actions\nDisallow: /mcp\nDisallow: /w/api.php\nDisallow: /blobs/\n\nSitemap: https://musepedia.hikamers.app/sitemap.xml\n";
+        // 特別ページ・編集系・API/MCP・短縮リンクはクロール対象外。
+        // 記事（/wiki/）とメインページだけを対象にする。
+        let body = concat!(
+            "User-agent: *\n",
+            "Allow: /$\n",
+            "Allow: /wiki/\n",
+            "Disallow: /api/\n",
+            "Disallow: /actions\n",
+            "Disallow: /mcp\n",
+            "Disallow: /w/\n",
+            "Disallow: /api.php\n",
+            "Disallow: /blobs/\n",
+            "Disallow: /s/\n",
+            "Disallow: /wiki/特別:\n",
+            "Disallow: /wiki/Special:\n",
+            "Disallow: /*?action=\n",
+            "Disallow: /*?printable=\n",
+            "Disallow: /*?redirect=no\n",
+            "Disallow: /*?search=\n",
+            "\n",
+            "Sitemap: https://musepedia.hikamers.app/sitemap.xml\n",
+        );
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"),
             (header::CACHE_CONTROL, "public, max-age=86400")], body).into_response();
     }
-    if pathname == "/sitemap.xml" {
+    // sitemap: インデックス + 言語別（/sitemap-ja.xml, /sitemap-en.xml …）。
+    // 収録は実在する非リダイレクト記事の正規URLのみで、件数は記事総数から
+    // リダイレクト記事を除いた数と一致する。hreflang代替も付ける。
+    if pathname == "/sitemap.xml" || (pathname.starts_with("/sitemap-") && pathname.ends_with(".xml")) {
+        if pathname == "/sitemap.xml" {
+            let langs = app.query(
+                "SELECT language, to_char(max(updated_at), 'YYYY-MM-DD') FROM articles                  WHERE page_type <> 'redirect' GROUP BY language ORDER BY language", &[])
+                .await.unwrap_or_default();
+            let mut items = String::new();
+            for r in &langs {
+                let lang: String = r.get(0);
+                let lastmod: Option<String> = r.get(1);
+                items.push_str(&format!(
+                    "  <sitemap><loc>{SITE_ORIGIN}/sitemap-{}.xml</loc>{}</sitemap>\n",
+                    esc_html(&lang),
+                    lastmod.map(|d| format!("<lastmod>{d}</lastmod>")).unwrap_or_default()));
+            }
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<sitemapindex xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n{items}</sitemapindex>\n");
+            return ([(header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=3600")], body).into_response();
+        }
+        let lang = pathname.trim_start_matches("/sitemap-").trim_end_matches(".xml").to_string();
         let rows = app.query(
-            "SELECT title, to_char(updated_at, 'YYYY-MM-DD') FROM articles WHERE page_type != 'redirect' ORDER BY updated_at DESC LIMIT 5000",
-            &[]).await.unwrap_or_default();
-        let mut urls = vec!["  <url><loc>https://musepedia.hikamers.app/</loc></url>".to_string()];
+            "SELECT title, concept_key, to_char(updated_at, 'YYYY-MM-DD') FROM articles              WHERE page_type <> 'redirect' AND language=$1 ORDER BY title LIMIT 50000",
+            &[&lang]).await.unwrap_or_default();
+        // concept_key ごとの言語版（hreflang用）
+        let sib_rows = app.query(
+            "SELECT concept_key, language, title FROM articles              WHERE page_type <> 'redirect' AND concept_key IS NOT NULL AND concept_key<>''", &[])
+            .await.unwrap_or_default();
+        let mut by_concept: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        for r in &sib_rows {
+            by_concept.entry(r.get::<_, String>(0)).or_default()
+                .push((r.get::<_, String>(1), r.get::<_, String>(2)));
+        }
+        let mut urls: Vec<String> = Vec::new();
+        if lang == "ja" {
+            urls.push(format!("  <url><loc>{SITE_ORIGIN}/</loc></url>"));
+        }
         let mut seen_locs: HashSet<String> = HashSet::new();
         for r in &rows {
             let title: String = r.get(0);
-            let lastmod: Option<String> = r.get(1);
-            let loc = format!("https://musepedia.hikamers.app/wiki/{}",
-                encode_uri_component(&title.replace(' ', "_")));
-            // 同名タイトルの言語版等でURLが重複する場合は最新版だけ残す
+            let concept: Option<String> = r.get(1);
+            let lastmod: Option<String> = r.get(2);
+            let loc = wiki_url(&title);
             if !seen_locs.insert(loc.clone()) { continue; }
-            urls.push(match lastmod {
-                Some(d) => format!("  <url><loc>{}</loc><lastmod>{d}</lastmod></url>", esc_html(&loc)),
-                None => format!("  <url><loc>{}</loc></url>", esc_html(&loc)),
-            });
+            let mut entry = format!("  <url><loc>{}</loc>", esc_html(&loc));
+            if let Some(d) = lastmod { entry.push_str(&format!("<lastmod>{d}</lastmod>")); }
+            if let Some(sibs) = concept.as_ref().and_then(|c| by_concept.get(c)) {
+                if sibs.len() > 1 {
+                    for (l, t) in sibs {
+                        entry.push_str(&format!(
+                            "<xhtml:link rel=\"alternate\" hreflang=\"{}\" href=\"{}\"/>",
+                            esc_html(l), esc_html(&wiki_url(t))));
+                    }
+                }
+            }
+            entry.push_str("</url>");
+            urls.push(entry);
         }
-        let body = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n{}\n</urlset>\n", urls.join("\n"));
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n{}\n</urlset>\n",
+            urls.join("\n"));
         return ([(header::CONTENT_TYPE, "application/xml; charset=utf-8"),
             (header::CACHE_CONTROL, "public, max-age=3600")], body).into_response();
     }
@@ -2634,12 +3156,50 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
     if has_ext && !pathname.starts_with("/wiki/") {
         return Err::not_found(format!("見つかりません: {pathname}")).into_response();
     }
-    // SPAシェル（記事別title/OGP/canonical注入、未知記事・未知パスは404）
-    let (status, title, description, canonical, lang, og_type) =
-        page_meta(&app, &pathname).await;
+    // SPAシェル + SEO（記事はSSR本文・JSON-LD・hreflang入り初期HTML）
+    let seo = if pathname == "/" || pathname == "/wiki" || pathname == "/wiki/"
+        || pathname == "/wiki/メインページ" {
+        Some(seo_home_page(&app).await)
+    } else {
+        seo_article_page(&app, &pathname, &query).await
+    };
+    if let Some(seo) = &seo {
+        if let Some(target) = &seo.redirect {
+            return (StatusCode::MOVED_PERMANENTLY,
+                [(header::LOCATION, target.clone())]).into_response();
+        }
+    }
     match tokio::fs::read_to_string(app.static_dir.join("index.html")).await {
         Ok(html) => {
-            let html = inject_page_meta(&html, &title, &description, &canonical, &lang, &og_type, status);
+            let (status, html) = match &seo {
+                Some(seo) => (seo.status, inject_page_meta_full(
+                    &html, &seo.title, &seo.description, &seo.canonical, &seo.lang,
+                    &seo.og_type, seo.status, &seo.og_image, &seo.head_extra,
+                    &seo.body_html, seo.noindex)),
+                None => {
+                    let (status, title, description, canonical, lang, og_type) =
+                        page_meta(&app, &pathname).await;
+                    // 特別ページ・編集系はnoindex、パンくずJSON-LDだけ付ける
+                    let noindex = status == 404
+                        || pathname.contains("特別:") || pathname.contains("Special:")
+                        || query.contains("action=");
+                    let head_extra = if status == 200 {
+                        json_ld_script(&json!({
+                            "@context": "https://schema.org", "@type": "BreadcrumbList",
+                            "itemListElement": [
+                                { "@type": "ListItem", "position": 1, "name": "メインページ",
+                                  "item": format!("{SITE_ORIGIN}/") },
+                                { "@type": "ListItem", "position": 2,
+                                  "name": title.trim_end_matches(" - Musepedia"),
+                                  "item": canonical },
+                            ],
+                        }))
+                    } else { String::new() };
+                    (status, inject_page_meta_full(
+                        &html, &title, &description, &canonical, &lang, &og_type, status,
+                        &format!("{SITE_ORIGIN}/og-image.jpg"), &head_extra, "", noindex))
+                }
+            };
             (StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
                 [(header::CONTENT_TYPE, "text/html; charset=utf-8"),
                  (header::CACHE_CONTROL, "no-cache")], html).into_response()
