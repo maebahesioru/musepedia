@@ -11,6 +11,7 @@ import {
   langName,
   langNameJa,
   langSearchText,
+  loadUiText,
   t,
   tr,
 } from "./i18n";
@@ -14452,6 +14453,15 @@ export function App() {
   useEffect(() => {
     document.documentElement.lang = lang;
     document.documentElement.dir = isRTL(lang) ? "rtl" : "ltr";
+  }, [lang]);
+  // 非ja表示時だけUI辞書を遅延読み込みし、読み込み完了で再描画する
+  const [, setUiTextTick] = useState(0);
+  useEffect(() => {
+    if (lang.toLowerCase().startsWith("ja")) return;
+    const onLoaded = () => setUiTextTick((n) => n + 1);
+    window.addEventListener("musepedia-uitext-loaded", onLoaded);
+    void loadUiText();
+    return () => window.removeEventListener("musepedia-uitext-loaded", onLoaded);
   }, [lang]);
   const home = useQuery({ queryKey: ["home"], queryFn: () => api.getHome({}), staleTime: 30000, gcTime: 300000 });
 

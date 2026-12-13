@@ -240,7 +240,21 @@ export function fallbackNote(lang: string): string {
    UI_TEXT maps a Japanese UI string to [en, zh-Hans, ko, es, fr, de, ar].
    The 8 editions that exist get full translations; every other UI language
    falls back to English so no Japanese remains in the chrome. */
-import { UI_TEXT } from "./uiText";
+// UI辞書（約766KB）は初期バンドルに入れず、非ja表示時に遅延読み込みする。
+// ja表示では辞書自体が不要なため、初回表示が大幅に軽くなる。
+let UI_TEXT: Record<string, string[]> = {};
+let uiTextLoading: Promise<void> | null = null;
+export function loadUiText(): Promise<void> {
+  if (!uiTextLoading) {
+    uiTextLoading = import("./uiText").then((m) => {
+      UI_TEXT = m.UI_TEXT;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("musepedia-uitext-loaded"));
+      }
+    }).catch(() => { uiTextLoading = null; });
+  }
+  return uiTextLoading;
+}
 
 const TR_LANG_INDEX: Record<string, number> = {
   en: 0, "zh-hans": 1, zh: 1, ko: 2, es: 3, fr: 4, de: 5, ar: 6,
