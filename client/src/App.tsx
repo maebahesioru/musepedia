@@ -3170,7 +3170,7 @@ const BLOCK_TEMPLATES = new Set([
   "otheruses2", "otheruseslist", "redirect", "redirect2", "redirect3",
   "混同", "簡易区別", "別人", "dablink", "details",
   ...INFOBOX_NAMES,
-  "Navbox", "reflist", "notelist", "quote", "cquote", "hidden begin", "Collapsible list", "multiple image", "div col", "Location map", "Parliament diagram", "Graph", "Timeline", "Family tree", ...Object.keys(AMBOX),
+  "Navbox", "reflist", "notelist", "succession box", "sister project", "election box begin", "election box candidate", "quote", "cquote", "hidden begin", "Collapsible list", "multiple image", "div col", "Location map", "Parliament diagram", "Graph", "Timeline", "Family tree", ...Object.keys(AMBOX),
 ]);
 
 /* インライン保守タグ（本家の {{要出典}} 上付き形式） */
@@ -5225,6 +5225,22 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       </NoticeBox>
     );
   }
+  if (/^(PD|CC-BY|CC0|GFDL|self)/i.test(rawName) || /^(パブリックドメイン|著作権フリー)/.test(rawName)) {
+    const lic = rawName.trim();
+    const isCC = /^CC/i.test(lic);
+    const href = isCC ? "https://creativecommons.org/licenses/by-sa/4.0/deed.ja" : "https://ja.wikipedia.org/wiki/パブリックドメイン";
+    return (
+      <NoticeBox key={key} icon={ICONS.book} tone="info">
+        {ctx.lang === "ja" ? (
+          <>このファイルは{isCC ? <>クリエイティブ・コモンズ 表示-継承ライセンス（{lic}）</> : <>パブリックドメイン（{lic}）</>}で提供されています。詳細は
+            <a className="wiki-link" target="_blank" rel="noreferrer" href={href}>{tr(UI_LANG, "ライセンス条項")}</a>を参照してください。</>
+        ) : (
+          <>This file is available under the {lic} license. See the <a className="wiki-link" target="_blank" rel="noreferrer" href={href}>license terms</a>.</>
+        )}
+        {p[0] ? inline(p[0]) : null}
+      </NoticeBox>
+    );
+  }
   switch (name) {
     case "Stub":
       return (
@@ -5669,11 +5685,30 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
     case "Authority control": {
       const entries = Object.entries(args.named).filter(([, v]) => v.trim() !== "");
       if (entries.length === 0) return <span key={key} hidden />;
+      const AC_LINKS: Record<string, (v: string) => string> = {
+        wikidata: (v) => `https://www.wikidata.org/wiki/${encodeURIComponent(v)}`,
+        viaf: (v) => `https://viaf.org/viaf/${encodeURIComponent(v)}`,
+        isni: (v) => `https://isni.org/isni/${encodeURIComponent(v.replace(/\s/g, ""))}`,
+        lccn: (v) => `https://id.loc.gov/authorities/names/${encodeURIComponent(v)}`,
+        gnd: (v) => `https://d-nb.info/gnd/${encodeURIComponent(v)}`,
+        ndl: (v) => `https://id.ndl.go.jp/auth/ndlna/${encodeURIComponent(v)}`,
+        worldcat: (v) => `https://www.worldcat.org/identities/${encodeURIComponent(v)}`,
+        orcid: (v) => `https://orcid.org/${encodeURIComponent(v)}`,
+        doi: (v) => `https://doi.org/${encodeURIComponent(v)}`,
+        handle: (v) => `https://hdl.handle.net/${encodeURIComponent(v)}`,
+        ark: (v) => `https://n2t.net/${encodeURIComponent(v)}`,
+      };
       return (
         <div key={key} className="clear-both mt-4 border border-[var(--border)] text-[0.9em]">
           <p className="bg-[var(--infobox-head)] px-2 py-1 font-bold">{tr(UI_LANG, "典拠管理")}</p>
-          <p className="px-2 py-1">{entries.map(([k, v], i) => (
-            <span key={k}>{i > 0 && " · "}<b>{k}</b>: {v}</span>))}</p>
+          <p className="px-2 py-1">{entries.map(([k, v], i) => {
+            const href = AC_LINKS[k.toLowerCase()]?.(v.trim());
+            return (
+              <span key={k}>{i > 0 && " · "}<b>{k}</b>: {href
+                ? <a className="wiki-link" target="_blank" rel="noreferrer" href={href}>{v}</a>
+                : v}</span>
+            );
+          })}</p>
         </div>
       );
     }
@@ -5722,6 +5757,117 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       return <span key={key}>LCCN {p[0]}</span>;
     case "dateformat":
       return <span key={key} hidden />;
+    case "succession box": {
+      const rows: [string, string | undefined][] = [
+        [tr(UI_LANG, "先代"), args.named.before ?? args.named.先代],
+        [tr(UI_LANG, "称号"), args.named.title ?? p[0]],
+        [tr(UI_LANG, "在位"), args.named.years ?? args.named.期間],
+        [tr(UI_LANG, "次代"), args.named.after ?? args.named.次代],
+      ];
+      return (
+        <table key={key} className="mx-auto my-3 w-full max-w-[560px] border-collapse border border-[var(--border)] text-center text-[0.92em]">
+          <tbody>
+            {rows.filter(([, v]) => v).map(([label, v]) => (
+              <tr key={label} className="border-t border-[var(--border-subtle)]">
+                <th scope="row" className="w-[22%] bg-[var(--surface-2)] px-2 py-1 font-bold">{label}</th>
+                <td className="px-2 py-1">{inline(v ?? "")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      );
+    }
+    case "marriage": {
+      const spouse = p[0] ?? args.named.spouse ?? "";
+      const years = p[1] && p[2] ? `${p[1]}–${p[2]}` : p[1] ? `${p[1]}–` : "";
+      const ended = p[3] ? `、${p[3]}` : args.named.end ? `、${args.named.end}` : "";
+      return <span key={key}>{inline(spouse)}{years ? `（${years}${ended}）` : ""}</span>;
+    }
+    case "flagcountry": {
+      const country = p[0] ?? "";
+      const label = p[1] ?? country;
+      return (
+        <span key={key}>
+          <span aria-hidden="true" className="me-1 inline-block border border-[var(--border-light)] bg-[var(--surface)] px-1 text-[0.82em] font-bold">{country.slice(0, 2).toUpperCase()}</span>
+          <WLink title={country} nav={ctx.nav}>{label}</WLink>
+        </span>
+      );
+    }
+    case "party color": {
+      const PARTY_COLORS: Record<string, string> = {
+        "自由民主党": "#3B9C4C", "立憲民主党": "#004098", "日本維新の会": "#E60012",
+        "公明党": "#F39800", "日本共産党": "#DB001C", "国民民主党": "#FFC000",
+        "れいわ新選組": "#E5007F", "社会民主党": "#1E50A2", "参政党": "#FF7A00",
+      };
+      const color = PARTY_COLORS[p[0] ?? ""] ?? args.named.color ?? "#CCCCCC";
+      return (
+        <span key={key}>
+          <span aria-hidden="true" className="me-1 inline-block h-3 w-3 border border-[var(--border)] align-[-1px]" style={{ background: color }} />
+          {color}
+        </span>
+      );
+    }
+    case "election box begin":
+      return (
+        <table key={key} className="my-3 w-full border-collapse border border-[var(--border)] text-[0.92em]">
+          <caption className="bg-[var(--infobox-head)] px-2 py-1.5 font-bold">{inline(args.named.title ?? p[0] ?? tr(UI_LANG, "選挙結果"))}</caption>
+          <thead><tr className="border-t border-[var(--border-subtle)]">
+            <th className="px-2 py-1 text-start">{tr(UI_LANG, "政党・候補者")}</th>
+            <th className="px-2 py-1 text-end">{tr(UI_LANG, "得票数")}</th>
+            <th className="px-2 py-1 text-end">%</th>
+            <th className="px-2 py-1 text-end">{tr(UI_LANG, "議席")}</th>
+          </tr></thead>
+        </table>
+      );
+    case "election box candidate": {
+      const party = args.named.party ?? p[0] ?? "";
+      const votes = args.named.votes ?? p[1] ?? "";
+      const pct = args.named.percentage ?? p[2] ?? "";
+      const seats = args.named.seats ?? p[3] ?? "";
+      return (
+        <div key={key} className="flex flex-wrap gap-x-4 border border-t-0 border-[var(--border)] px-2 py-1 text-[0.92em]">
+          <span className="min-w-[40%] font-bold">{inline(party)}</span>
+          {votes && <span>{tr(UI_LANG, "得票数")} {votes}</span>}
+          {pct && <span>{pct}%</span>}
+          {seats && <span>{tr(UI_LANG, "議席")} {seats}</span>}
+        </div>
+      );
+    }
+    case "election box end":
+      return <div key={key} className="mb-3" />;
+    case "sister project": {
+      const projects: [string, string][] = [
+        ["Wiktionary", "https://ja.wiktionary.org/"], ["Wikibooks", "https://ja.wikibooks.org/"],
+        ["Wikinews", "https://ja.wikinews.org/"], ["Wikiquote", "https://ja.wikiquote.org/"],
+        ["Wikisource", "https://ja.wikisource.org/"], ["Wikiversity", "https://ja.wikiversity.org/"],
+        ["Wikivoyage", "https://ja.wikivoyage.org/"], ["Wikidata", "https://www.wikidata.org/"],
+        ["Wikimedia Commons", "https://commons.wikimedia.org/"],
+      ];
+      return (
+        <aside key={key} className="my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[0.92em] md:float-end md:clear-end md:ms-4 md:w-[240px]">
+          <p className="font-bold">{tr(UI_LANG, "姉妹プロジェクト")}</p>
+          <ul className="mt-1 list-disc ps-5">
+            {projects.map(([label, href]) => (
+              <li key={label}><a className="wiki-link" target="_blank" rel="noreferrer" href={href}>{label}</a></li>
+            ))}
+          </ul>
+          {p[0] && <p className="mt-1">{inline(p[0])}</p>}
+        </aside>
+      );
+    }
+    case "legend":
+      return (
+        <span key={key} className="me-2 inline-block">
+          <span aria-hidden="true" className="me-1 inline-block h-3 w-3 border border-[var(--border)] align-[-1px]" style={{ background: p[0] ?? "#ccc" }} />
+          {inline(p[1] ?? "")}
+        </span>
+      );
+    case "nowrap":
+      return <span key={key} className="whitespace-nowrap">{inline(p[0] ?? "")}</span>;
+    case "sup":
+      return <sup key={key}>{inline(p[0] ?? "")}</sup>;
+    case "sub":
+      return <sub key={key}>{inline(p[0] ?? "")}</sub>;
     default: {
       if (INFOBOX_TYPES[name] || name === "Infobox") {
         const isMilitary = MILITARY_INFOBOXES.has(name);
