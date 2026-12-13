@@ -2182,9 +2182,13 @@ function Navbox({ title, articles, nav }: { title: string; articles: Summary[]; 
     <nav aria-label={tr(UI_LANG, "{0}の関連記事", title)} className="clear-both mt-6 border border-[var(--border)] text-[0.92em]">
       <p className="relative bg-[var(--infobox-head)] px-2 py-1 text-center font-bold">
         <span className="absolute start-2 top-1/2 -translate-y-1/2 text-[0.8em] font-normal text-[var(--dim)]">
-          <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link">{tr(UI_LANG, "表示")}</ALink>
+          <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link">{tr(UI_LANG, "表")}</ALink>
           {"・"}
-          <ALink nav={nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "編集")}</ALink>
+          <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link">{tr(UI_LANG, "話")}</ALink>
+          {"・"}
+          <ALink nav={nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "編")}</ALink>
+          {"・"}
+          <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link">{tr(UI_LANG, "歴")}</ALink>
         </span>
         <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link font-bold text-[var(--text)]">
           {title}
@@ -3088,16 +3092,18 @@ const TEMPLATE_ALIASES: Record<string, string> = {
   "multiple image": "multiple image", math: "math", 数式: "math", chem: "chem",
   "div col": "div col", "div col end": "div col end", hlist: "hlist", flatlist: "hlist",
   disambiguation: "曖昧さ回避", surname: "人名の曖昧さ回避", "given name": "人名の曖昧さ回避",
-  "cite episode": "cite web", "cite encyclopedia": "cite book", "cite conference": "cite journal",
-  "cite thesis": "cite book", "cite arxiv": "cite journal", "cite report": "cite web",
-  "cite patent": "cite web", "cite map": "cite web", "cite podcast": "cite web",
+  "cite episode": "cite episode", "cite encyclopedia": "cite encyclopedia", "cite conference": "cite conference",
+  "cite thesis": "cite thesis", "cite arxiv": "cite arxiv", "cite report": "cite report",
+  "cite patent": "cite patent", "cite map": "cite map", "cite podcast": "cite podcast",
+  "cite av media": "cite av media", "cite magazine": "cite magazine", "cite press release": "cite press release",
+  "cite sign": "cite sign", "cite speech": "cite speech", "cite interview": "cite interview",
   "other uses": "otheruses", "other uses list": "otheruseslist", further: "see also", broader: "see also",
   "expand section": "要加筆", orphan: "孤立", "dead end": "行き止まり", "more citations needed": "出典の明記",
   "blp sources": "存命人物", coi: "利害関係", autobiography: "自伝的", fanpov: "ファンサイト的",
   peacock: "宣伝", weasel: "曖昧な表現", "original research": "独自研究", synthesis: "独自研究",
   disputed: "未検証", contradict: "矛盾", update: "更新", "recent death": "最新の出来事",
-  "in use": "編集中", "under construction": "工事中", "cite magazine": "cite news",
-  "cite press release": "cite web", "cite mailing list": "cite web", "cite newsgroup": "cite web",
+  "in use": "編集中", "under construction": "工事中",
+  "cite mailing list": "cite mailing list", "cite newsgroup": "cite newsgroup",
   portal: "Portal", "portal bar": "Portal", "authority control": "Authority control",
   taxonbar: "Authority control", "short description": "Short description",
   "multiple issues": "Multiple issues", refbegin: "Refbegin", refend: "Refend",
@@ -3108,6 +3114,12 @@ const TEMPLATE_ALIASES: Record<string, string> = {
   issn: "ISSN", pmid: "PMID", oclc: "OCLC", lccn: "LCCN",
   "birth date": "start date", "end date": "start date", "death date": "start date",
   "use dmy dates": "dateformat", "use mdy dates": "dateformat", "toc limit": "dateformat",
+  "succession box": "succession box", "s-start": "succession box", marriage: "marriage",
+  "flagcountry": "flagcountry", "flag country": "flagcountry", "party color": "party color",
+  "election box begin": "election box begin", "election box candidate": "election box candidate",
+  "election box end": "election box end", "sister project links": "sister project",
+  "sisterproject": "sister project", legend: "legend", nowrap: "nowrap", nobr: "nowrap",
+  smaller: "small", larger: "big", sup: "sup", sub: "sub",
   "基礎情報": "Infobox", "infobox 軍事紛争": "Infobox軍事紛争", "軍事紛争": "Infobox軍事紛争", "基礎情報人物": "Infobox人物", "基礎情報組織": "Infobox組織",
 };
 
@@ -4738,24 +4750,72 @@ function LuaCode({ body }: { body: string }) {
 
 
 /** {{Navbox}} 本家細部: 折りたたみ（state=collapsed）、グループ行、above/below行。 */
-function NavboxTemplate({ title, groups, above, below, startCollapsed, ctx }: {
+function NavboxTemplate({ title, groups, above, below, startCollapsed, ctx, name, image, listclass, evenodd, subgroup, navbar }: {
   title: string;
   groups: { label: string; items: string[] }[];
   above?: string;
   below?: string;
   startCollapsed: boolean;
   ctx: TemplateCtx;
+  name?: string;
+  image?: string;
+  listclass?: string;
+  evenodd?: string;
+  subgroup?: boolean;
+  navbar?: string;
 }) {
   const [collapsed, setCollapsed] = useState(startCollapsed);
   const inline = (text: string, key: string) => renderInline(text, ctx.nav, key, ctx);
+  const tplName = name ?? "Navbox";
+  const imageFile = image ? ctx.files.find((f) => f.filename === image) : undefined;
+  const body = (
+    <table className="w-full border-collapse">
+      <tbody>
+        {above && (
+          <tr className="border-t border-[var(--border-subtle)]">
+            <td colSpan={2} className="px-3 py-1.5 text-center leading-[1.7]">{inline(above, "navbox-above")}</td>
+          </tr>
+        )}
+        {groups.map((g, gi) => (
+          <tr key={gi} className={`border-t border-[var(--border-subtle)] ${evenodd && gi % 2 === 1 ? "bg-[var(--surface-2)]" : ""}`}>
+            {g.label && (
+              <th scope="row" className="w-[18%] bg-[var(--surface-2)] px-2 py-1 text-center align-top font-bold">
+                {inline(g.label, `navbox-group-${gi}`)}
+              </th>
+            )}
+            <td className={`px-3 py-1.5 leading-[1.9] ${listclass === "hlist" ? "text-start" : "text-center"}`} colSpan={g.label ? 1 : 2}>
+              {g.items.map((t, i) => (
+                <span key={i}>
+                  {i > 0 && <span className="mx-1.5 text-[var(--dim)]">・</span>}
+                  {inline(t.trim(), `navbox-item-${gi}-${i}`)}
+                </span>
+              ))}
+            </td>
+          </tr>
+        ))}
+        {below && (
+          <tr className="border-t border-[var(--border-subtle)]">
+            <td colSpan={2} className="bg-[var(--surface-2)] px-3 py-1.5 text-center leading-[1.7]">{inline(below, "navbox-below")}</td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+  if (subgroup) return <div className="navbox-subgroup">{body}</div>;
   return (
     <nav aria-label={tr(UI_LANG, "{0}のナビゲーション", title)} className="clear-both mt-6 border border-[var(--border)] text-[0.92em]">
       <p className="relative bg-[var(--infobox-head)] px-2 py-1 text-center font-bold">
-        <span className="absolute start-2 top-1/2 -translate-y-1/2 text-[0.8em] font-normal text-[var(--dim)]">
-          <ALink nav={ctx.nav} view={{ type: "template", name: "Navbox" }} className="wiki-link">{tr(UI_LANG, "表示")}</ALink>
-          {"・"}
-          <ALink nav={ctx.nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "編集")}</ALink>
-        </span>
+        {navbar !== "plain" && navbar !== "off" && (
+          <span className="absolute start-2 top-1/2 -translate-y-1/2 text-[0.8em] font-normal text-[var(--dim)]">
+            <ALink nav={ctx.nav} view={{ type: "template", name: tplName }} className="wiki-link" title={`Template:${tplName}`}>{tr(UI_LANG, "表")}</ALink>
+            {"・"}
+            <ALink nav={ctx.nav} view={{ type: "article", slug: slugOf(`Template:${tplName}`), tab: "talk" }} className="wiki-link">{tr(UI_LANG, "話")}</ALink>
+            {"・"}
+            <ALink nav={ctx.nav} view={{ type: "join" }} className="wiki-link">{tr(UI_LANG, "編")}</ALink>
+            {"・"}
+            <ALink nav={ctx.nav} view={{ type: "template", name: tplName }} className="wiki-link">{tr(UI_LANG, "歴")}</ALink>
+          </span>
+        )}
         {inline(title, "navbox-title")}
         <button
           type="button"
@@ -4767,37 +4827,12 @@ function NavboxTemplate({ title, groups, above, below, startCollapsed, ctx }: {
         </button>
       </p>
       {!collapsed && (
-        <table className="w-full border-collapse">
-          <tbody>
-            {above && (
-              <tr className="border-t border-[var(--border-subtle)]">
-                <td colSpan={2} className="px-3 py-1.5 text-center leading-[1.7]">{inline(above, "navbox-above")}</td>
-              </tr>
-            )}
-            {groups.map((g, gi) => (
-              <tr key={gi} className="border-t border-[var(--border-subtle)]">
-                {g.label && (
-                  <th scope="row" className="w-[18%] bg-[var(--surface-2)] px-2 py-1 text-center align-top font-bold">
-                    {inline(g.label, `navbox-group-${gi}`)}
-                  </th>
-                )}
-                <td className="px-3 py-1.5 text-center leading-[1.9]" colSpan={g.label ? 1 : 2}>
-                  {g.items.map((t, i) => (
-                    <span key={i}>
-                      {i > 0 && <span className="mx-1.5 text-[var(--dim)]">・</span>}
-                      {inline(t.trim(), `navbox-item-${gi}-${i}`)}
-                    </span>
-                  ))}
-                </td>
-              </tr>
-            ))}
-            {below && (
-              <tr className="border-t border-[var(--border-subtle)]">
-                <td colSpan={2} className="bg-[var(--surface-2)] px-3 py-1.5 text-center leading-[1.7]">{inline(below, "navbox-below")}</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+        imageFile && fileUrl(imageFile) ? (
+          <div className="flex items-start">
+            <div className="min-w-0 flex-1">{body}</div>
+            <img src={fileUrl(imageFile) ?? ""} alt={imageFile.caption} className="m-2 h-auto w-[100px] shrink-0 bg-white" loading="lazy" />
+          </div>
+        ) : body
       )}
     </nav>
   );
@@ -5741,13 +5776,14 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       );
     }
     case "Navbox": {
-      const title = args.named.title ?? args.named.名前 ?? p[0] ?? tr(UI_LANG, "関連項目");
+      const subgroup = p.some((x) => x.trim().toLowerCase() === "subgroup") || args.named.subgroup !== undefined;
+      const title = args.named.title ?? args.named.名前 ?? p.find((x) => x.trim().toLowerCase() !== "subgroup") ?? tr(UI_LANG, "関連項目");
       const groups: { label: string; items: string[] }[] = [];
-      for (let i = 1; i <= 20; i++) {
+      for (let i = 1; i <= 30; i++) {
         const list = args.named[`list${i}`];
         if (list) groups.push({ label: args.named[`group${i}`] ?? "", items: splitTemplate(list) });
       }
-      if (groups.length === 0 && p.length > 1) groups.push({ label: "", items: p.slice(1) });
+      if (groups.length === 0 && p.length > 1) groups.push({ label: "", items: p.slice(1).filter((x) => x.trim().toLowerCase() !== "subgroup") });
       return (
         <NavboxTemplate
           key={key}
@@ -5755,8 +5791,14 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
           groups={groups}
           above={args.named.above ?? args.named.上部}
           below={args.named.below ?? args.named.下部}
-          startCollapsed={/collapsed|autocollapse/i.test(args.named.state ?? "")}
+          startCollapsed={/collapsed|autocollapse/i.test(args.named.state ?? "") || args.named.collapsible !== undefined && /collapsed/i.test(args.named.collapsible)}
           ctx={ctx}
+          name={args.named.name}
+          image={args.named.image ?? args.named.画像}
+          listclass={args.named.listclass}
+          evenodd={args.named.evenodd}
+          subgroup={subgroup}
+          navbar={args.named.navbar}
         />
       );
     }
