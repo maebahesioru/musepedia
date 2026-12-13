@@ -2759,13 +2759,13 @@ struct SsrFile { filename: String, caption: String, url: String, width: Option<i
 fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> String {
     let (clean, infoboxes) = ssr_strip_templates(body);
     let mut html = String::new();
-    html.push_str(&format!("<main><article><h1>{}</h1>", esc_html(title)));
+    html.push_str(&format!("<main><article class=\"mw-parser-output\"><h1>{}</h1>", esc_html(title)));
     if !summary.trim().is_empty() {
         html.push_str(&format!("<p>{}</p>", ssr_inline(summary.trim())));
     }
     // Infobox: 見出しはテンプレート名ではなく記事名
     for (_name, fields) in &infoboxes {
-        html.push_str(&format!("<table><caption>{}</caption><tbody>", esc_html(title)));
+        html.push_str(&format!("<table class=\"infobox\"><caption>{}</caption><tbody>", esc_html(title)));
         for (k, v) in fields.iter().take(40) {
             html.push_str(&format!("<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
                 esc_html(k), ssr_inline(v)));
@@ -2779,7 +2779,7 @@ fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> S
             _ => String::new(),
         };
         html.push_str(&format!(
-            "<figure><img src=\"{}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\"{dims} /><figcaption>{}</figcaption></figure>",
+            "<figure class=\"thumb\"><img src=\"{}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\"{dims} /><figcaption>{}</figcaption></figure>",
             esc_html(&f.url), esc_html(&f.caption), esc_html(&f.caption)));
         let _ = &f.filename;
     }
