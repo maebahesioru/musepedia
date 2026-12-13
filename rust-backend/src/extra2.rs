@@ -1113,7 +1113,10 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                 "allpages" => {
                     let limit = ctx.limit("aplimit", 10, 50);
                     let prefix = ctx.param("apprefix").map(|v| v.to_lowercase());
-                    let from = ctx.param("apfrom").map(|v| v.to_lowercase());
+                    // apcontinue（前回応答の続き位置）を apfrom より優先して読む。
+                    // 以前は未参照で常に先頭から返していた欠陥の修正。
+                    let from = ctx.param("apcontinue").map(|v| v.replace('_', " ").to_lowercase())
+                        .or_else(|| ctx.param("apfrom").map(|v| v.replace('_', " ").to_lowercase()));
                     let ns = ctx.param("apnamespace").and_then(|v| v.parse::<i64>().ok());
                     let mut sorted: Vec<&Art> = arts.iter().copied().filter(|a| {
                         prefix.as_ref().map(|p| a.title.to_lowercase().starts_with(p)).unwrap_or(true)
@@ -1387,11 +1390,18 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                 let prefix = ctx.param("gapprefix").unwrap_or("").to_lowercase();
                 let ns: Option<i64> = ctx.param("gapnamespace").and_then(|v| v.parse().ok());
                 let limit = ctx.limit("gaplimit", 10, 50);
+                let from = ctx.param("gapcontinue")
+                    .or_else(|| ctx.param("gapfrom"))
+                    .map(|v| v.replace('_', " ").to_lowercase());
                 let mut sorted: Vec<&Art> = arts.iter().copied()
                     .filter(|a| ns.map(|n| mw_ns(&a.title) == n).unwrap_or(true)
-                        && a.title.to_lowercase().starts_with(&prefix))
+                        && a.title.to_lowercase().starts_with(&prefix)
+                        && from.as_ref().map(|f| a.title.to_lowercase() >= *f).unwrap_or(true))
                     .collect();
                 sorted.sort_by(|a, b| a.title.cmp(&b.title));
+                if sorted.len() > limit {
+                    continue_map.insert("gapcontinue".into(), json!(sorted[limit].title));
+                }
                 generator_arts = sorted.into_iter().take(limit).collect();
             }
             "categorymembers" => {

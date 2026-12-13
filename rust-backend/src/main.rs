@@ -2648,27 +2648,43 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
     }
 }
 async fn short_link(State(app): State<Shared>, Path(code): Path<String>) -> Response {
+    // 短縮URL: 記事IDから決まる安定コード（short_code、base62）。
+    // 数字だけのコードは記事IDそのものとしても受ける（/s/1 等。
+    // 現在の発行コードは先頭が英字のため衝突しない）。
+    // 転送先は内部の正規URL（/wiki/記事名）のみで、外部URLは受け付けない。
     const B62: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut ids: Vec<i64> = Vec::new();
+    if !code.is_empty() && code.len() <= 12 && code.chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(id) = code.parse::<i64>() { if id > 0 { ids.push(id); } }
+    }
     let mut n: i64 = 0;
     let mut valid = !code.is_empty() && code.len() <= 12;
     for ch in code.chars() {
         match B62.find(ch) {
-            Some(v) => n = n * 62 + v as i64,
+            Some(v) => n = n.saturating_mul(62).saturating_add(v as i64),
             None => { valid = false; break; }
         }
     }
-    let id = n - 1000;
-    if valid && id > 0 {
-        if let Ok(Some(row)) = app.one("SELECT slug FROM articles WHERE id=$1", &[&id]).await {
-            let slug: String = row.get("slug");
-            return (StatusCode::FOUND,
-                [(header::LOCATION, format!("/wiki/{}", percent_encode(&slug.replace(' ', "_"))))])
+    if valid && n - 1000 > 0 && !ids.contains(&(n - 1000)) { ids.push(n - 1000); }
+    for id in ids {
+        if let Ok(Some(row)) = app.one(
+            "SELECT title, page_type, redirect_to FROM articles WHERE id=$1", &[&id]).await {
+            let mut title: String = row.get("title");
+            // リダイレクト記事は転送先の正規URLへ直接送る（移動後も追随）
+            if row.get::<_, String>("page_type") == "redirect" {
+                if let Some(target) = row.get::<_, Option<String>>("redirect_to") {
+                    if !target.trim().is_empty() { title = target; }
+                }
+            }
+            return (StatusCode::MOVED_PERMANENTLY,
+                [(header::LOCATION,
+                  format!("/wiki/{}", encode_uri_component(&title.replace(' ', "_"))))])
                 .into_response();
         }
     }
     (StatusCode::NOT_FOUND,
         [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
-        "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>短縮リンクが見つかりません - Musepedia</title></head><body style=\"font-family:sans-serif;margin:3em auto;max-width:40em;padding:0 1em\"><h1>短縮リンクが見つかりません</h1><p>この短縮リンクに対応する記事はありません。</p><p><a href=\"/\">メインページへ戻る</a></p></body></html>")
+        "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\"><title>短縮リンクが見つかりません - Musepedia</title></head><body style=\"font-family:sans-serif;margin:3em auto;max-width:40em;padding:0 1em\"><h1>短縮リンクが見つかりません</h1><p>この短縮リンクに対応する記事はありません。</p><p><a href=\"/\">メインページへ戻る</a></p></body></html>")
         .into_response()
 }
 
