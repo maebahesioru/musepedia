@@ -4880,8 +4880,10 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       return <span key={key}>{slice.join("/")}</span>;
     }
     if (fn === "padleft" || fn === "padright") {
-      const len = Number(p[0] ?? 0);
-      const padStr = p[1] ?? "0";
+      // 本家MediaWiki準拠: 長さ上限500、pad空文字列は既定の"0"にフォールバック
+      // （空padのままwhileを回すと無限ループ＝保存型DoSになる）
+      const len = Math.min(500, Math.max(0, Math.floor(Number(p[0] ?? 0)) || 0));
+      const padStr = p[1] ? p[1] : "0";
       let out = first;
       while (out.length < len) out = fn === "padleft" ? padStr + out : out + padStr;
       return <span key={key}>{out.slice(0, Math.max(len, first.length))}</span>;

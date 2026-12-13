@@ -1628,7 +1628,9 @@ fn lua_format(fmt: &str, args: &[LVal], interp: &mut Interp) -> LR<String> {
         i += 1;
         let arg = args.get(arg_idx).cloned().unwrap_or(LVal::Nil);
         arg_idx += 1;
-        let width_n: usize = width.parse().unwrap_or(0);
+        // 幅・精度に上限を付けないと %999999999d で巨大確保（DoS）になる
+        let width_n: usize = width.parse::<usize>().unwrap_or(0).min(10_000);
+        let precision: Option<usize> = precision.map(|p| p.min(10_000));
         let pad = |text: String, zero_ok: bool| -> String {
             if text.chars().count() >= width_n { return text; }
             let fill = width_n - text.chars().count();
