@@ -76,8 +76,8 @@ function namespaceLabel(key: NamespaceKey): string {
 }
 
 /** URLパラメータ・パス断片から名前空間を読む。旧名 Museペディア も受ける。 */
-function parseNamespaceParam(value: string | null | undefined): NamespaceKey {
-  if (!value) return "all";
+function parseNamespaceParam(value: string | null | undefined, fallback: NamespaceKey = "all"): NamespaceKey {
+  if (!value) return fallback;
   const v = value.trim().replace(/[:：]$/, "");
   if (v === "" || v === "すべて" || v === "all") return "all";
   if (v === "記事" || v === "標準" || v === "main" || v === "(標準)") return "main";
@@ -610,7 +610,7 @@ function viewToPath(v: View): string {
       return base;
     }
     case "join": return wikiPath("特別:参加方法");
-    case "recent": return wikiPath("特別:最近の更新") + (v.namespace && v.namespace !== "all" ? `?namespace=${encodeURIComponent(namespaceLabel(v.namespace))}` : "");
+    case "recent": return wikiPath("特別:最近の更新") + (v.namespace && v.namespace !== "main" ? `?namespace=${encodeURIComponent(namespaceLabel(v.namespace))}` : "");
     case "categories": return wikiPath("特別:カテゴリ");
     case "category": return wikiPath(`カテゴリ:${v.name}`);
     case "allpages": {
@@ -624,7 +624,7 @@ function viewToPath(v: View): string {
     case "file": return wikiPath(`ファイル:${v.filename}`);
     case "files": return wikiPath("特別:ファイル一覧");
     case "special": return wikiPath("特別:特別ページ");
-    case "specialPage": return wikiPath(`特別:${SPECIAL_URL_NAMES[v.name]}${v.param ? `/${v.param}` : ""}`) + (v.namespace && v.namespace !== "all" ? `?namespace=${encodeURIComponent(namespaceLabel(v.namespace))}` : "");
+    case "specialPage": return wikiPath(`特別:${SPECIAL_URL_NAMES[v.name]}${v.param ? `/${v.param}` : ""}`) + (v.namespace && v.namespace !== (v.name === "newpages" ? "main" : "all") ? `?namespace=${encodeURIComponent(namespaceLabel(v.namespace))}` : "");
     case "users": return wikiPath("特別:利用者一覧");
     case "user": return wikiPath(`利用者:${v.name}`);
     case "help": return wikiPath("ヘルプ:目次");
@@ -736,7 +736,7 @@ function pathToView(pathname: string, search: string): View {
     if (prefix === "特別") {
       const name = canonicalName;
       if (name === "参加方法") return { type: "join" };
-      if (name === "最近の更新") return { type: "recent", namespace: parseNamespaceParam(params.get("namespace")) };
+      if (name === "最近の更新") return { type: "recent", namespace: parseNamespaceParam(params.get("namespace"), "main") };
       if (name === "カテゴリ") return { type: "categories" };
       if (name === "全ページ" || name.startsWith("全ページ/")) {
         const fromPath = name.startsWith("全ページ/") ? name.slice("全ページ/".length) : null;
@@ -761,7 +761,7 @@ function pathToView(pathname: string, search: string): View {
         Random: { type: "specialPage", name: "random" },
         RandomInCategory: { type: "specialPage", name: "randomincategory", param: params.get("category") ?? undefined },
         RandomRedirect: { type: "specialPage", name: "randomredirect" },
-        RecentChanges: { type: "recent" }, RecentChangesLinked: { type: "specialPage", name: "relatedchanges", param: params.get("target") ?? undefined },
+        RecentChanges: { type: "recent", namespace: parseNamespaceParam(params.get("namespace"), "main") }, RecentChangesLinked: { type: "specialPage", name: "relatedchanges", param: params.get("target") ?? undefined },
         WhatLinksHere: { type: "specialPage", name: "whatlinkshere", param: params.get("target") ?? undefined },
         Search: { type: "search", query: params.get("search") ?? "" },
         AllPages: { type: "allpages" }, Categories: { type: "categories" },
@@ -788,7 +788,7 @@ function pathToView(pathname: string, search: string): View {
         Contributions: { type: "specialPage", name: "contributions", param: params.get("target") ?? undefined },
         SpecialPages: { type: "special" }, Statistics: { type: "specialPage", name: "statistics" },
         Version: { type: "specialPage", name: "version" }, Logs: { type: "specialPage", name: "logs" },
-        NewPages: { type: "specialPage", name: "newpages" }, NewFiles: { type: "specialPage", name: "newfiles" },
+        NewPages: { type: "specialPage", name: "newpages", namespace: parseNamespaceParam(params.get("namespace"), "main") }, NewFiles: { type: "specialPage", name: "newfiles" },
         ListUsers: { type: "users" }, ActiveUsers: { type: "specialPage", name: "activeusers" },
         WantedPages: { type: "specialPage", name: "wanted" },
         WantedCategories: { type: "specialPage", name: "wantedcategories" },
@@ -835,7 +835,7 @@ function pathToView(pathname: string, search: string): View {
         .find(([, t]) => name === t || name.startsWith(`${t}/`));
       if (sp) {
         const param = name.length > sp[1].length ? name.slice(sp[1].length + 1) : undefined;
-        return { type: "specialPage", name: sp[0], param, namespace: parseNamespaceParam(params.get("namespace")) };
+        return { type: "specialPage", name: sp[0], param, namespace: parseNamespaceParam(params.get("namespace"), sp[0] === "newpages" ? "main" : "all") };
       }
       return { type: "special" };
     }
@@ -9627,7 +9627,7 @@ function RecentEventList({ events, nav, grouped, mountedAt }: {
   );
 }
 
-function RecentView({ home, nav, namespace: initialNs = "all" }: { home: Home; nav: Nav; namespace?: NamespaceKey }) {
+function RecentView({ home, nav, namespace: initialNs = "main" }: { home: Home; nav: Nav; namespace?: NamespaceKey }) {
   const [filter, setFilter] = useState("all");
   const [namespace, setNamespace] = useState<NamespaceKey>(initialNs);
   const [live, setLive] = useState(true);
@@ -11136,10 +11136,12 @@ function SpecialToolView({ name, home, nav, param }: { name: SpecialName; home: 
   );
 }
 
-function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "all", nav }: { home: Home; allHome?: Home; name: SpecialName; param?: string; namespace?: NamespaceKey; nav: Nav }) {
+function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp, nav }: { home: Home; allHome?: Home; name: SpecialName; param?: string; namespace?: NamespaceKey; nav: Nav }) {
   const meta = SPECIAL_PAGES.find((x) => x.name === name);
   const title = tr(UI_LANG, "特別:{0}", tr(UI_LANG, meta?.title ?? name)) + (param ? `/${param}` : "");
-  const [namespace, setNamespace] = useState<NamespaceKey>(initialNs);
+  // 特別:新しい記事 の名前空間デフォルトは「標準」（URLパラメータ優先）
+  const [namespace, setNamespace] = useState<NamespaceKey>(
+    initialNsProp ?? (name === "newpages" ? "main" : "all"));
   const [logFilter, setLogFilter] = useState<string>(() =>
     name === "logs" && param && LOG_FILTERS.some((f) => f.key === param) ? param : "all",
   );
@@ -11147,6 +11149,33 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "a
   const [logTitle, setLogTitle] = useState("");
   const [logOffset, setLogOffset] = useState(0);
   const [conceptQuery, setConceptQuery] = useState(param ?? "");
+  // 特別:新しい記事 ライブ更新: 10秒ポーリングで home を再取得し、
+  // 開いたまま新規記事を先頭に反映する。タブ非表示中は止め、閉じたら終了。
+  const [liveNew, setLiveNew] = useState(true);
+  const [freshIds, setFreshIds] = useState<Set<number>>(new Set());
+  const seenIdsRef = useRef<Set<number> | null>(null);
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (name !== "newpages") return;
+    const ids = new Set(home.articles.map((a) => a.id));
+    if (seenIdsRef.current === null) {
+      seenIdsRef.current = ids;
+    } else {
+      const fresh = [...ids].filter((id) => !seenIdsRef.current?.has(id));
+      if (fresh.length > 0) {
+        seenIdsRef.current = ids;
+        setFreshIds((prev) => new Set([...prev, ...fresh]));
+      }
+    }
+  }, [name, home.articles]);
+  useEffect(() => {
+    if (name !== "newpages" || !liveNew) return;
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      void queryClient.invalidateQueries({ queryKey: ["home"] });
+    }, 10000);
+    return () => window.clearInterval(id);
+  }, [name, liveNew, queryClient]);
   const modulesQuery = useQuery({
     queryKey: ["modules", nav.lang],
     enabled: name === "modules",
@@ -11626,15 +11655,39 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "a
   } else if (name === "newpages") {
     const sorted = [...articles].sort((x, y) => y.created_at.localeCompare(x.created_at));
     content = (
-      <ul className="space-y-2">
-        {sorted.map((a) => (
-          <li key={a.id} className="text-[0.95em]">
-            <span className="text-[var(--dim)]">{fmtDate(a.created_at)}</span>{" "}
-            <WLink title={a.title} nav={nav} className="font-bold" />
-            <span className="text-[var(--dim)]">{tr(UI_LANG, "（{0}・版{1}）", a.category, a.version)}</span>
-          </li>
-        ))}
-      </ul>
+      <>
+        <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button
+            type="button"
+            aria-pressed={liveNew}
+            onClick={() => setLiveNew(!liveNew)}
+            className="border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[0.9em] font-bold"
+          >
+            {liveNew ? tr(UI_LANG, "● ライブ更新中（一時停止）") : tr(UI_LANG, "○ ライブ更新を再開")}
+          </button>
+          <span className="text-[0.88em] text-[var(--dim)]">
+            {tr(UI_LANG, "10秒ごとに新着を確認し、新しい記事を先頭に追加して強調表示します")}
+          </span>
+          {freshIds.size > 0 && (
+            <span className="text-[0.88em] font-bold" role="status">
+              {tr(UI_LANG, "新着{0}件", freshIds.size)}
+            </span>
+          )}
+        </div>
+        <ul className="space-y-2">
+          {sorted.map((a) => (
+            <li
+              key={a.id}
+              className={`text-[0.95em] ${freshIds.has(a.id) ? "bg-[var(--surface-2)] px-2 py-1 outline outline-1 outline-[var(--accent)]" : ""}`}
+            >
+              <span className="text-[var(--dim)]">{fmtDate(a.created_at)}</span>{" "}
+              <WLink title={a.title} nav={nav} className="font-bold" />
+              <span className="text-[var(--dim)]">{tr(UI_LANG, "（{0}・版{1}）", a.category, a.version)}</span>
+              {freshIds.has(a.id) && <span className="ml-2 font-bold">{tr(UI_LANG, "新着")}</span>}
+            </li>
+          ))}
+        </ul>
+      </>
     );
   } else if (name === "oldpages" || name === "mostrevisions" || name === "fewestrevisions" || name === "mostlinked" || name === "deadend") {
     const linkCounts = new Map<string, number>();
@@ -15598,7 +15651,7 @@ export function App() {
           ) : view.type === "join" ? (
             <JoinView nav={nav} />
           ) : view.type === "recent" ? (
-            <RecentView home={scopedHome ?? home.data} nav={nav} />
+            <RecentView home={scopedHome ?? home.data} nav={nav} namespace={view.namespace} />
           ) : view.type === "categories" ? (
             <CategoriesView home={scopedHome ?? home.data} nav={nav} />
           ) : view.type === "category" ? (
