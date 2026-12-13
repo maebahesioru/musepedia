@@ -3315,7 +3315,7 @@ function isBlockTemplate(inner: string): boolean {
 }
 
 function Hatnote({ children }: { children: ReactNode }) {
-  return <p className="my-1.5 ps-6 text-[0.92em] italic text-[var(--dim)]">{children}</p>;
+  return <p className="hatnote my-1.5 ps-6 text-[0.95em] italic">{children}</p>;
 }
 
 /* ---------- CS1引用（cite web/book/journal/news 細部＋エラー表示） ---------- */
@@ -7106,9 +7106,9 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
       const anchor = headingAnchors.get(i) ?? headingAnchor(b.text);
       const cls =
         level === 1 ? "mt-6 mb-2 scroll-mt-[70px] text-[1.6em] font-bold"
-        : level === 3 ? "mt-5 mb-1.5 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.15em] font-bold"
-        : level === 4 ? "mt-4 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.02em] font-bold"
-        : level === 5 ? "mt-3 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[0.98em] font-bold"
+        : level === 3 ? "mt-5 mb-1.5 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.2em] font-bold"
+        : level === 4 ? "mt-4 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.1em] font-bold"
+        : level === 5 ? "mt-3 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[1.05em] font-bold"
         : "mt-3 mb-1 flex scroll-mt-[70px] items-center justify-between gap-3 text-[0.92em] font-bold text-[var(--dim)]";
       return (
         <Tag key={i} id={anchor} className={cls}>
@@ -7218,7 +7218,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
       );
     if (b.kind === "quote")
       return (
-        <blockquote key={i} className="my-3 ml-4 border-s-4 border-[var(--border-light)] ps-4 text-[var(--dim)] italic md:ml-6">
+        <blockquote key={i} className="my-4 ml-6 md:ml-10">
           {b.text.split("\n").filter(Boolean).map((line, j) => (
             <p key={j} className="my-1">{renderInline(line.replace(/^>\s?/, ""), nav, `${i}-${j}`, tctx)}</p>
           ))}
@@ -7234,7 +7234,7 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
   // 再描画で脚注が重複登録されないよう、最上位描画の開始時にリセットする
   if (!parentCtx) { tctx.cites.length = 0; if (tctx.notes) tctx.notes.length = 0; }
   return (
-    <div className="leading-[1.65]">
+    <div className="mw-parser-output leading-[1.65]">
       {sections.map((sec, si) => {
         if (!sec.heading) {
           if (!showToc)
@@ -16178,6 +16178,7 @@ export function App() {
           {home.isPending ? (
             (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ? (
               <div
+                className="mw-parser-output"
                 aria-label={t(lang, "loading")}
                 dangerouslySetInnerHTML={{
                   __html: (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ?? "",
