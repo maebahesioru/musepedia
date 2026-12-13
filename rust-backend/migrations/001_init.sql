@@ -300,3 +300,14 @@ CREATE TABLE IF NOT EXISTS muse_tokens (
   first_issued_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS muse_tokens_hash_idx ON muse_tokens (token_hash);
+
+-- 性能: 最新版/初版LATERAL・イベント・集計用インデックス（2026-12-13追加）
+CREATE INDEX IF NOT EXISTS revisions_article_version_idx ON revisions (article_id, version DESC);
+CREATE INDEX IF NOT EXISTS article_files_article_idx ON article_files (article_id);
+CREATE INDEX IF NOT EXISTS article_files_file_idx ON article_files (file_id);
+CREATE INDEX IF NOT EXISTS discussion_created_at_idx ON discussion (created_at DESC);
+CREATE INDEX IF NOT EXISTS files_created_at_idx ON files (created_at DESC);
+CREATE INDEX IF NOT EXISTS deletion_log_created_at_idx ON deletion_log (created_at DESC);
+CREATE INDEX IF NOT EXISTS protection_log_created_at_idx ON protection_log (created_at DESC);
+CREATE INDEX IF NOT EXISTS block_log_created_at_idx ON block_log (created_at DESC);
+CREATE INDEX IF NOT EXISTS revision_thanks_created_at_idx ON revision_thanks (created_at DESC);

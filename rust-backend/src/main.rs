@@ -87,7 +87,8 @@ struct App {
     admin_token: Option<String>,
     limiter: Mutex<HashMap<String, Vec<Instant>>>,
     recent_content: Mutex<HashMap<String, Vec<(String, Instant)>>>,
-    home_cache: Mutex<Option<(Instant, String)>>,
+    home_cache: Mutex<Option<(Instant, Arc<Value>, Arc<String>)>>,
+    home_lock: tokio::sync::Mutex<()>,
 }
 type Shared = Arc<App>;
 impl App {
@@ -660,35 +661,46 @@ async fn blocked_names(app: &Shared) -> R<HashSet<String>> {
     Ok(rows.iter().map(|r| s(r, "muse_name")).collect())
 }
 async fn load_users(app: &Shared) -> R<Vec<Value>> {
-    #[derive(Default)]
-    struct Agg { edits: i64, discussion: i64, uploads: i64, last: Option<DateTime<Utc>>, first: Option<DateTime<Utc>> }
-    let mut map: HashMap<String, Agg> = HashMap::new();
-    let bump = |map: &mut HashMap<String, Agg>, name: String, kind: &str, at: DateTime<Utc>| {
-        let u = map.entry(name).or_default();
-        match kind { "edits" => u.edits += 1, "discussion" => u.discussion += 1, _ => u.uploads += 1 }
-        u.last = Some(u.last.map(|l| l.max(at)).unwrap_or(at));
-        u.first = Some(u.first.map(|f| f.min(at)).unwrap_or(at));
-    };
-    for r in app.query("SELECT author, created_at FROM revisions WHERE NOT hidden_author", &[]).await? {
-        bump(&mut map, s(&r, "author"), "edits", r.get("created_at"));
-    }
-    for r in app.query("SELECT muse_name, created_at FROM discussion", &[]).await? {
-        bump(&mut map, s(&r, "muse_name"), "discussion", r.get("created_at"));
-    }
-    for r in app.query("SELECT uploader, created_at FROM files", &[]).await? {
-        bump(&mut map, s(&r, "uploader"), "uploads", r.get("created_at"));
-    }
+    // 全行を引いてRust側で数える代わりにSQLで集計する（結果は同一）
+    let rows = app.query(
+        "SELECT name, sum(edits)::bigint AS edits, sum(discussion)::bigint AS discussion, \
+                sum(uploads)::bigint AS uploads, min(first_at) AS first_at, max(last_at) AS last_at FROM (\
+           SELECT author AS name, count(*) AS edits, 0::bigint AS discussion, 0::bigint AS uploads, \
+                  min(created_at) AS first_at, max(created_at) AS last_at \
+             FROM revisions WHERE NOT hidden_author GROUP BY author \
+           UNION ALL \
+           SELECT muse_name, 0, count(*), 0, min(created_at), max(created_at) \
+             FROM discussion GROUP BY muse_name \
+           UNION ALL \
+           SELECT uploader, 0, 0, count(*), min(created_at), max(created_at) \
+             FROM files GROUP BY uploader \
+         ) u GROUP BY name", &[]).await?;
     let blocked = blocked_names(app).await?;
-    for name in &blocked { map.entry(name.clone()).or_default(); }
     let now = Utc::now();
-    let mut users: Vec<Value> = map.into_iter().map(|(name, u)| {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut users: Vec<Value> = rows.iter().map(|r| {
+        let name = s(r, "name");
+        seen.insert(name.clone());
+        let edits: i64 = r.get("edits");
+        let first: Option<DateTime<Utc>> = r.get("first_at");
+        let last: Option<DateTime<Utc>> = r.get("last_at");
         let is_blocked = blocked.contains(&name);
         json!({
-            "name": name, "edits": u.edits, "discussion": u.discussion, "uploads": u.uploads,
-            "last_active": iso(u.last.unwrap_or(now)), "first_active": iso(u.first.unwrap_or(now)),
-            "groups": user_groups(&name, u.edits, u.first, is_blocked), "blocked": is_blocked,
+            "name": name, "edits": edits, "discussion": r.get::<_, i64>("discussion"),
+            "uploads": r.get::<_, i64>("uploads"),
+            "last_active": iso(last.unwrap_or(now)), "first_active": iso(first.unwrap_or(now)),
+            "groups": user_groups(&name, edits, first, is_blocked), "blocked": is_blocked,
         })
     }).collect();
+    for name in &blocked {
+        if !seen.contains(name) {
+            users.push(json!({
+                "name": name, "edits": 0, "discussion": 0, "uploads": 0,
+                "last_active": iso(now), "first_active": iso(now),
+                "groups": user_groups(name, 0, None, true), "blocked": true,
+            }));
+        }
+    }
     users.sort_by(|a, b| {
         b["edits"].as_i64().cmp(&a["edits"].as_i64())
             .then(b["last_active"].as_str().cmp(&a["last_active"].as_str()))
@@ -701,27 +713,23 @@ async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> 
     let by_id: HashMap<i64, &Art> = arts.iter().map(|a| (a.id, a)).collect();
     let by_slug: HashMap<&str, &Art> = arts.iter().map(|a| (a.slug.as_str(), a)).collect();
     let mut events: Vec<Value> = Vec::new();
+    // 本文は引かない（バイト数はSQL側で計算）。limit有限時は各ソースを
+    // limit件に絞る（マージ後上位limit件は各ソース最大limit件で足りる）。
+    let lim: i64 = if limit == usize::MAX { -1 } else { limit.max(1) as i64 };
     let revs = app.query(
-        "SELECT article_id, version, body, author, edit_summary, created_at, hidden_text, hidden_summary, hidden_author \
-         FROM revisions ORDER BY created_at DESC", &[]).await?;
-    // byte diff needs previous version length; fetch lengths map
-    let lens = app.query("SELECT article_id, version, octet_length(body) AS n FROM revisions", &[]).await?;
-    let len_map: HashMap<(i64, i32), i32> = lens.iter()
-        .map(|r| ((r.get("article_id"), r.get("version")), r.get("n"))).collect();
-    let mut versions_of: HashMap<i64, Vec<i32>> = HashMap::new();
-    for (aid, version) in len_map.keys() {
-        versions_of.entry(*aid).or_default().push(*version);
-    }
-    for v in versions_of.values_mut() { v.sort(); }
+        "SELECT article_id, version, author, edit_summary, created_at, hidden_text, hidden_summary, hidden_author, \
+                octet_length(body) AS bytes, \
+                (SELECT octet_length(p.body) FROM revisions p \
+                  WHERE p.article_id = revisions.article_id AND p.version < revisions.version \
+                  ORDER BY p.version DESC LIMIT 1) AS prev_bytes \
+         FROM revisions ORDER BY created_at DESC LIMIT $1", &[&lim]).await?;
     for r in &revs {
         let aid: i64 = r.get("article_id");
         let art = by_id.get(&aid);
         let hidden_text: bool = r.get("hidden_text");
         let version: i32 = r.get("version");
-        let bytes = len_map.get(&(aid, version)).copied().unwrap_or(0);
-        let prev = versions_of.get(&aid)
-            .and_then(|vs| vs.iter().rev().find(|v| **v < version))
-            .and_then(|v| len_map.get(&(aid, *v)).copied());
+        let bytes: i32 = r.get::<_, Option<i32>>("bytes").unwrap_or(0);
+        let prev: Option<i32> = r.get("prev_bytes");
         events.push(json!({
             "kind": "edit",
             "actor": if r.get::<_, bool>("hidden_author") { HIDDEN_AUTHOR.to_string() } else { s(r, "author") },
@@ -740,7 +748,7 @@ async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> 
             "version": version,
         }));
     }
-    for r in app.query("SELECT article_id, muse_name, body, created_at FROM discussion ORDER BY created_at DESC", &[]).await? {
+    for r in app.query("SELECT article_id, muse_name, left(body, 400) AS body, created_at FROM discussion ORDER BY created_at DESC LIMIT $1", &[&lim]).await? {
         let art = by_id.get(&r.get::<_, i64>("article_id"));
         events.push(json!({
             "kind": "discussion", "actor": s(&r, "muse_name"),
@@ -751,7 +759,7 @@ async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> 
             "created_at": iso(r.get("created_at")),
         }));
     }
-    for r in app.query("SELECT * FROM deletion_log ORDER BY created_at DESC", &[]).await? {
+    for r in app.query("SELECT * FROM deletion_log ORDER BY created_at DESC LIMIT $1", &[&lim]).await? {
         events.push(json!({
             "kind": "delete", "actor": s(&r, "actor"), "title": s(&r, "title"), "slug": s(&r, "slug"),
             "language": by_slug.get(s(&r, "slug").as_str()).map(|a| a.language.clone()).unwrap_or_default(),
@@ -760,13 +768,13 @@ async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> 
             "created_at": iso(r.get("created_at")),
         }));
     }
-    for r in app.query("SELECT filename, caption, uploader, created_at FROM files ORDER BY created_at DESC", &[]).await? {
+    for r in app.query("SELECT filename, caption, uploader, created_at FROM files ORDER BY created_at DESC LIMIT $1", &[&lim]).await? {
         events.push(json!({
             "kind": "file", "actor": s(&r, "uploader"), "title": s(&r, "filename"), "slug": s(&r, "filename"),
             "language": "", "detail": s(&r, "caption"), "created_at": iso(r.get("created_at")),
         }));
     }
-    for r in app.query("SELECT * FROM protection_log ORDER BY created_at DESC", &[]).await? {
+    for r in app.query("SELECT * FROM protection_log ORDER BY created_at DESC LIMIT $1", &[&lim]).await? {
         let kind = s(&r, "kind");
         events.push(json!({
             "kind": kind, "actor": s(&r, "actor"), "title": s(&r, "title"), "slug": s(&r, "slug"),
@@ -776,7 +784,7 @@ async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> 
             "created_at": iso(r.get("created_at")),
         }));
     }
-    for r in app.query("SELECT * FROM block_log ORDER BY created_at DESC", &[]).await? {
+    for r in app.query("SELECT * FROM block_log ORDER BY created_at DESC LIMIT $1", &[&lim]).await? {
         let name = s(&r, "muse_name");
         let reason = os(&r, "reason").unwrap_or_default();
         let detail = if s(&r, "kind") == "block" {
@@ -793,7 +801,7 @@ async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> 
             "detail": detail, "created_at": iso(r.get("created_at")),
         }));
     }
-    for r in app.query("SELECT * FROM wiki_log WHERE kind IN ('move','revhide','revunhide','import') ORDER BY created_at DESC", &[]).await? {
+    for r in app.query("SELECT * FROM wiki_log WHERE kind IN ('move','revhide','revunhide','import') ORDER BY created_at DESC LIMIT $1", &[&lim]).await? {
         events.push(json!({
             "kind": s(&r, "kind"), "actor": s(&r, "actor"),
             "title": os(&r, "target_title").unwrap_or_else(|| s(&r, "title")),
@@ -803,7 +811,7 @@ async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> 
             "created_at": iso(r.get("created_at")),
         }));
     }
-    for r in app.query("SELECT * FROM revision_thanks ORDER BY created_at DESC", &[]).await? {
+    for r in app.query("SELECT * FROM revision_thanks ORDER BY created_at DESC LIMIT $1", &[&lim]).await? {
         let art = by_id.get(&r.get::<_, i64>("article_id"));
         events.push(json!({
             "kind": "thanks", "actor": s(&r, "from_muse"),
@@ -914,12 +922,23 @@ fn category_tree(arts: &[Art]) -> Vec<Value> {
 }
 
 // ---------------- actions ----------------
-async fn act_get_home(app: &Shared) -> R<Value> {
+/// getHome本体（重い）。通常は act_get_home_cached 経由で呼ぶこと。
+async fn act_get_home_uncached(app: &Shared) -> R<Value> {
     let arts = load_arts(app).await?;
-    let stats_row = app.one(
-        "SELECT (SELECT count(*) FROM revisions) AS revisions, (SELECT count(*) FROM files) AS files, \
-         (SELECT count(*) FROM discussion) AS discussion, \
-         (SELECT count(DISTINCT author) FROM revisions) AS editors", &[]).await?.unwrap();
+    // 独立した取得は並列化する（プール4接続）
+    let (stats_row, files, recent_events, users) = tokio::join!(
+        app.one(
+            "SELECT (SELECT count(*) FROM revisions) AS revisions, (SELECT count(*) FROM files) AS files, \
+             (SELECT count(*) FROM discussion) AS discussion, \
+             (SELECT count(DISTINCT author) FROM revisions) AS editors", &[]),
+        load_files(app, &arts),
+        load_events(app, &arts, 200),
+        load_users(app),
+    );
+    let stats_row = stats_row?.unwrap();
+    let files = files?;
+    let recent_events = recent_events?;
+    let users = users?;
     let mut categories: Vec<String> = arts.iter().flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
     categories.sort(); categories.dedup();
     let languages: HashSet<&str> = arts.iter().map(|a| a.language.as_str()).collect();
@@ -942,10 +961,36 @@ async fn act_get_home(app: &Shared) -> R<Value> {
                 "name": module_name_of_title(&a.title).unwrap_or_else(|| a.title.clone()),
                 "title": a.title, "slug": a.slug, "body": a.body, "language": a.language,
             })).collect::<Vec<_>>(),
-        "files": load_files(app, &arts).await?,
-        "recent_events": load_events(app, &arts, 200).await?,
-        "users": load_users(app).await?,
+        "files": files,
+        "recent_events": recent_events,
+        "users": users,
     }))
+}
+/// getHomeを30秒キャッシュし、REST/MW/検索など全経路で共有する。
+/// ミス時は単一フライト化して同時リクエストのスタンピードを防ぐ。
+/// 返り値: (値, /actions用シリアライズ済みペイロード, キャッシュヒットか)
+async fn act_get_home_cached(app: &Shared) -> R<(Arc<Value>, Arc<String>, bool)> {
+    if let Some((at, value, payload)) = app.home_cache.lock().unwrap().clone() {
+        if at.elapsed() < Duration::from_secs(30) {
+            return Ok((value, payload, true));
+        }
+    }
+    let _guard = app.home_lock.lock().await;
+    // ロック取得待ちの間に他リクエストが埋めたかもしれない
+    if let Some((at, value, payload)) = app.home_cache.lock().unwrap().clone() {
+        if at.elapsed() < Duration::from_secs(30) {
+            return Ok((value, payload, true));
+        }
+    }
+    let value = Arc::new(act_get_home_uncached(app).await?);
+    let payload = Arc::new(serde_json::to_string(&json!({
+        "result": &*value, "invalidate": false,
+    })).unwrap());
+    *app.home_cache.lock().unwrap() = Some((Instant::now(), value.clone(), payload.clone()));
+    Ok((value, payload, false))
+}
+async fn act_get_home(app: &Shared) -> R<Value> {
+    Ok((*act_get_home_cached(app).await?.0).clone())
 }
 async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R<Value> {
     let slug = req_str(args, "slug", 1, 500)?;
@@ -1728,12 +1773,10 @@ async fn actions_handler(
 ) -> R<Response> {
     let name = body.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if name == "getHome" {
-        if let Some((at, cached)) = app.home_cache.lock().unwrap().clone() {
-            if at.elapsed() < Duration::from_secs(30) {
-                return Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8"),
-                    (header::HeaderName::from_static("x-musepedia-cache"), "hit")], cached).into_response());
-            }
-        }
+        let (_, payload, hit) = act_get_home_cached(&app).await?;
+        return Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            (header::HeaderName::from_static("x-musepedia-cache"),
+             if hit { "hit" } else { "miss" })], (*payload).clone()).into_response());
     }
     let id = authenticate(&app, &headers).await;
     let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -1741,9 +1784,6 @@ async fn actions_handler(
     let payload = serde_json::to_string(&json!({
         "result": result, "invalidate": WRITE_ACTIONS.contains(&name.as_str()),
     })).unwrap();
-    if name == "getHome" {
-        *app.home_cache.lock().unwrap() = Some((Instant::now(), payload.clone()));
-    }
     Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8")], payload).into_response())
 }
 async fn issue_muse(
@@ -2182,7 +2222,13 @@ fn percent_encode(s: &str) -> String {
 
 // ---------------- security headers / page meta ----------------
 async fn security_headers(req: Request, next: Next) -> Response {
+    let started = Instant::now();
     let mut resp = next.run(req).await;
+    // アプリ内処理時間（ネットワーク/トンネル時間との切り分け用）
+    let ms = started.elapsed().as_secs_f64() * 1000.0;
+    if let Ok(v) = format!("app;dur={ms:.1}").parse() {
+        resp.headers_mut().insert(header::HeaderName::from_static("server-timing"), v);
+    }
     let h = resp.headers_mut();
     let pairs: [(&str, &str); 5] = [
         ("content-security-policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"),
@@ -2522,6 +2568,7 @@ async fn main() {
         limiter: Mutex::new(HashMap::new()),
         recent_content: Mutex::new(HashMap::new()),
         home_cache: Mutex::new(None),
+        home_lock: tokio::sync::Mutex::new(()),
     });
     boot_jobs(&app).await;
     let cors = CorsLayer::new()
@@ -2541,12 +2588,51 @@ async fn main() {
         .route("/api/muses", post(issue_muse))
         .route("/api/me", get(me))
         .route("/api/stats", get(|State(app): State<Shared>| async move {
-            let home = act_get_home(&app).await?;
-            let mut stats = home["stats"].clone();
-            stats["users"] = json!(home["users"].as_array().map(|a| a.len()).unwrap_or(0));
-            stats["categories"] = json!(home["categories"].as_array().map(|a| a.len()).unwrap_or(0));
-            stats["files"] = json!(home["files"].as_array().map(|a| a.len()).unwrap_or(0));
-            Ok::<_, Err>(Json(stats))
+            // 以前はgetHome全実行（5〜11秒）だった。集計SQL1本で同じ値を返す。
+            // categoriesは article_categories() と同じ規則（保存JSON＋本文[[カテゴリ:]]＋主カテゴリ、
+            // 非表示版は本文を見ない、接頭辞除去＋trim＋完全一致dedup）をSQLで再現する。
+            let row = app.one(
+                "WITH latest AS (\
+                   SELECT DISTINCT ON (article_id) article_id, body, hidden_text \
+                   FROM revisions ORDER BY article_id, version DESC), \
+                 cat_names AS (\
+                   SELECT btrim(regexp_replace(x, '^(カテゴリ|Category):', '')) AS name FROM (\
+                     SELECT CASE WHEN jsonb_typeof(e) = 'string' THEN e #>> '{}' \
+                                 ELSE e ->> 'name' END AS x \
+                       FROM articles a, jsonb_array_elements(\
+                              CASE WHEN jsonb_typeof(a.categories) = 'array' \
+                                   THEN a.categories ELSE '[]'::jsonb END) e \
+                     UNION ALL \
+                     SELECT (regexp_matches(l.body, '\\[\\[\\s*(?:カテゴリ|Category):([^\\]|]+)', 'g'))[1] \
+                       FROM latest l WHERE NOT l.hidden_text \
+                     UNION ALL \
+                     SELECT category FROM articles WHERE category <> ''\
+                   ) s WHERE x IS NOT NULL), \
+                 user_names AS (\
+                   SELECT author AS name FROM revisions WHERE NOT hidden_author \
+                   UNION SELECT muse_name FROM discussion \
+                   UNION SELECT uploader FROM files \
+                   UNION SELECT muse_name FROM muse_blocks \
+                          WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > now())) \
+                 SELECT (SELECT count(*) FROM articles) AS articles, \
+                        (SELECT count(*) FROM revisions) AS revisions, \
+                        (SELECT count(DISTINCT author) FROM revisions) AS editors, \
+                        (SELECT count(*) FROM files) AS files, \
+                        (SELECT count(*) FROM discussion) AS discussion, \
+                        (SELECT count(DISTINCT language) FROM articles) AS languages, \
+                        (SELECT count(*) FROM user_names) AS users, \
+                        (SELECT count(DISTINCT name) FROM cat_names WHERE name <> '') AS categories",
+                &[]).await?.unwrap();
+            Ok::<_, Err>(Json(json!({
+                "articles": row.get::<_, i64>("articles"),
+                "revisions": row.get::<_, i64>("revisions"),
+                "editors": row.get::<_, i64>("editors"),
+                "files": row.get::<_, i64>("files"),
+                "discussion": row.get::<_, i64>("discussion"),
+                "languages": row.get::<_, i64>("languages"),
+                "users": row.get::<_, i64>("users"),
+                "categories": row.get::<_, i64>("categories"),
+            })))
         }))
         .route("/api/articles", get(list_articles_rest).post(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
