@@ -7005,6 +7005,17 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
         out.push({ kind: `h${headingMark[1]}`, text: (headingMark[2] ?? "").trim() });
         continue;
       }
+      // Markdown見出し（## 〜 ######）はWikiリスト判定より先に処理する。
+      // 後段の見出し判定はWikiリスト（## = 入れ子順序リスト）に先に
+      // 食われて到達不能で、Markdown式で書かれた記事の見出しが
+      // 番号付きリスト項目として本文サイズで描画されていた。
+      // SSR側（rust-backend）も # 見出しとして扱うため、そちらに合わせる。
+      const mdHeading = /^(#{2,6})\s+(.+?)\s*#*$/.exec(t);
+      if (mdHeading) {
+        flush();
+        out.push({ kind: `h${(mdHeading[1] ?? "##").length}`, text: (mdHeading[2] ?? "").trim() });
+        continue;
+      }
       // Wikiリスト: * # の組み合わせ（入れ子・順序付き）
       const wikiItem = /^([*#]{1,4})\s+(.*)$/.exec(t);
       if (wikiItem && !(wikiItem[1] === "#" && /^#\s+\S+.*$/.test(t) && list.length === 0 && /^#{1}\s/.test(t) && false)) {
