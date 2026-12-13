@@ -468,81 +468,85 @@ header {
 }
 
 /* ---- Article typography (Wikipedia ja / Vector 2022 に寄せる) ----
-   React描画の記事本文と、SSR本文（初期表示・JS無効時）の両方に効く。
-   Tailwind preflight は見出しを inherit にリセットするため、ここで明示する。 */
+   要素セレクタの規則はSSR本文（.ssr-body、初期表示・JS無効時）専用。
+   React描画側はユーティリティクラスで整形しており、ここで要素規則を
+   当てると詳細度でユーティリティに勝ってInfobox/Navbox等が崩れる。
+   見出しは日本語版Vector準拠でゴシック（h1 1.8em / h2 1.5em下線 /
+   h3 1.2em太字 / h4 1em太字）。参考: YSRKEN/wiki-style-article (MIT)
+   docs/html.md の見た目の方針。 */
 .mw-parser-output {
   font-size: 1rem;
   line-height: 1.65;
   color: var(--text);
   overflow-wrap: break-word;
 }
-.mw-parser-output p { margin: 0.5em 0; }
-.mw-parser-output h1,
-.mw-parser-output h2 {
-  font-family: "Hiragino Mincho ProN", "Hiragino Mincho Pro", "YuMincho",
-    "Yu Mincho", "Noto Serif JP", "Songti SC", Georgia, "Times New Roman", serif;
+.mw-parser-output.ssr-body p { margin: 0.5em 0; }
+.mw-parser-output.ssr-body h1,
+.mw-parser-output.ssr-body h2 {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Kaku Gothic ProN",
+    "Hiragino Sans", "Yu Gothic UI", "Yu Gothic", Meiryo, sans-serif;
   font-weight: 400;
   border-bottom: 1px solid var(--border);
 }
-.mw-parser-output h1 {
+.mw-parser-output.ssr-body h1 {
   font-size: 1.8em;
   line-height: 1.3;
   margin: 0 0 0.25em;
   padding-bottom: 0.17em;
 }
-.mw-parser-output h2 {
+.mw-parser-output.ssr-body h2 {
   font-size: 1.5em;
   line-height: 1.3;
   margin: 1em 0 0.25em;
   padding-bottom: 0.17em;
 }
-.mw-parser-output h3 {
+.mw-parser-output.ssr-body h3 {
   font-size: 1.2em;
   font-weight: 700;
   line-height: 1.4;
   margin: 0.9em 0 0.3em;
 }
-.mw-parser-output h4 {
-  font-size: 1.1em;
+.mw-parser-output.ssr-body h4 {
+  font-size: 1em;
   font-weight: 700;
   line-height: 1.4;
   margin: 0.8em 0 0.3em;
 }
-.mw-parser-output h5 {
+.mw-parser-output.ssr-body h5 {
   font-size: 1.05em;
   font-weight: 700;
   margin: 0.7em 0 0.3em;
 }
-.mw-parser-output h6 {
+.mw-parser-output.ssr-body h6 {
   font-size: 1em;
   font-weight: 700;
   color: var(--dim);
   margin: 0.7em 0 0.3em;
 }
-.mw-parser-output ul,
-.mw-parser-output ol { margin: 0.3em 0 0.5em 1.6em; }
-.mw-parser-output ul { list-style: disc; }
-.mw-parser-output ol { list-style: decimal; }
-.mw-parser-output li { margin-bottom: 0.1em; }
-.mw-parser-output dl { margin: 0.2em 0 0.5em; }
-.mw-parser-output dt { font-weight: 700; }
-.mw-parser-output dd { margin-left: 1.6em; }
-.mw-parser-output blockquote {
+.mw-parser-output.ssr-body ul,
+.mw-parser-output.ssr-body ol { margin: 0.3em 0 0.5em 1.6em; }
+.mw-parser-output.ssr-body ul { list-style: disc; }
+.mw-parser-output.ssr-body ol { list-style: decimal; }
+.mw-parser-output.ssr-body li { margin-bottom: 0.1em; }
+.mw-parser-output.ssr-body dl { margin: 0.2em 0 0.5em; }
+.mw-parser-output.ssr-body dt { font-weight: 700; }
+.mw-parser-output.ssr-body dd { margin-left: 1.6em; }
+.mw-parser-output.ssr-body blockquote {
   margin: 1em 2em;
   padding: 0;
   border: none;
   font-style: normal;
   color: inherit;
 }
-.mw-parser-output hr {
+.mw-parser-output.ssr-body hr {
   border: none;
   border-top: 1px solid var(--border-light);
   margin: 0.5em 0;
 }
-.mw-parser-output a { color: var(--accent); text-decoration: none; }
-.mw-parser-output a:hover { text-decoration: underline; }
-.mw-parser-output a:visited { color: var(--accent-visited); }
-.mw-parser-output pre {
+.mw-parser-output.ssr-body a { color: var(--accent); text-decoration: none; }
+.mw-parser-output.ssr-body a:hover { text-decoration: underline; }
+.mw-parser-output.ssr-body a:visited { color: var(--accent-visited); }
+.mw-parser-output.ssr-body pre {
   overflow-x: auto;
   border: 1px solid var(--border-light);
   background: var(--surface);
@@ -551,22 +555,22 @@ header {
   line-height: 1.5;
   white-space: pre-wrap;
 }
-.mw-parser-output code { font-size: 0.92em; }
-.mw-parser-output table {
+.mw-parser-output.ssr-body code { font-size: 0.92em; }
+.mw-parser-output.ssr-body table {
   border-collapse: collapse;
   margin: 0.5em 0;
   font-size: 0.95em;
 }
-.mw-parser-output th,
-.mw-parser-output td {
+.mw-parser-output.ssr-body th,
+.mw-parser-output.ssr-body td {
   border: 1px solid var(--border);
   padding: 0.2em 0.5em;
   vertical-align: top;
 }
-.mw-parser-output th { background: var(--surface-2); text-align: left; }
-.mw-parser-output caption { font-weight: 700; padding: 0.3em 0; }
+.mw-parser-output.ssr-body th { background: var(--surface-2); text-align: left; }
+.mw-parser-output.ssr-body caption { font-weight: 700; padding: 0.3em 0; }
 /* SSR Infobox（React版はユーティリティクラス側で整形） */
-.mw-parser-output table.infobox {
+.mw-parser-output.ssr-body table.infobox {
   float: right;
   clear: right;
   width: 300px;
@@ -577,17 +581,17 @@ header {
   font-size: 0.9em;
   line-height: 1.5;
 }
-.mw-parser-output table.infobox caption {
+.mw-parser-output.ssr-body table.infobox caption {
   background: var(--infobox-head);
   padding: 0.4em 0.5em;
   text-align: center;
 }
-.mw-parser-output table.infobox th {
+.mw-parser-output.ssr-body table.infobox th {
   background: transparent;
   text-align: left;
   width: 38%;
 }
-.mw-parser-output figure.thumb {
+.mw-parser-output.ssr-body figure.thumb {
   float: right;
   clear: right;
   max-width: 320px;
@@ -596,32 +600,38 @@ header {
   background: var(--surface);
   padding: 3px;
 }
-.mw-parser-output figure.thumb img { display: block; max-width: 100%; height: auto; }
-.mw-parser-output figure.thumb figcaption {
+.mw-parser-output.ssr-body figure.thumb img { display: block; max-width: 100%; height: auto; }
+.mw-parser-output.ssr-body figure.thumb figcaption {
   font-size: 0.85em;
   line-height: 1.45;
   padding: 0.3em 0.2em 0.1em;
 }
 @media (max-width: 767px) {
-  .mw-parser-output table.infobox,
-  .mw-parser-output figure.thumb {
+  .mw-parser-output.ssr-body table.infobox,
+  .mw-parser-output.ssr-body figure.thumb {
     float: none;
     width: 100%;
     max-width: 100%;
     margin: 0.5em 0 1em;
   }
-  .mw-parser-output blockquote { margin: 1em 1em; }
+  .mw-parser-output.ssr-body blockquote { margin: 1em 1em; }
 }
-.mw-parser-output .hatnote {
+.mw-parser-output.ssr-body .hatnote {
   font-style: italic;
   padding-left: 1.6em;
   margin-bottom: 0.5em;
 }
 .mw-parser-output .references { font-size: 0.92em; }
-.mw-parser-output .toc {
+.mw-parser-output.ssr-body .toc {
   display: inline-block;
   border: 1px solid var(--border);
   background: var(--surface);
   padding: 0.5em 1em;
   font-size: 0.95em;
+}
+
+/* 脚注ジャンプ先の強調（本家 .reference:target 相当） */
+.mw-parser-output sup.reference:target,
+.mw-parser-output .references li:target {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
 }

@@ -1,6 +1,31 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim } from "@hatch/space-sdk/client";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  CalendarDays,
+  ChevronDown,
+  ChevronUp,
+  ChevronsUpDown,
+  CircleHelp,
+  Clock,
+  Compass,
+  Copy,
+  ExternalLink,
+  Image as ImageIcon,
+  Info,
+  List,
+  Pause,
+  PencilLine,
+  Radio,
+  Settings,
+  Star,
+  UserPlus,
+  Wrench,
+} from "lucide-react";
 import { api, type ApiResponse } from "./api";
 import {
   LANGUAGE_CODES,
@@ -1013,9 +1038,7 @@ function ExtLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a href={href} target="_blank" rel="noreferrer" className="wiki-link">
       {children}
-      <span aria-hidden="true" className="ml-0.5 text-[0.75em]">
-        ↗
-      </span>
+      <ExternalLink aria-hidden="true" className="ml-0.5 inline h-[0.85em] w-[0.85em] align-[-0.1em]" />
     </a>
   );
 }
@@ -1624,7 +1647,7 @@ const ICONS = {
 };
 
 const H2_CLASS =
-  "font-serif-jp mt-7 mb-2 flex items-center justify-between gap-3 border-b border-[var(--border-light)] pb-1 text-[1.5em] leading-snug font-normal md:border-[var(--border)]";
+  "mt-7 mb-2 flex items-center justify-between gap-3 border-b border-[var(--border-light)] pb-1 text-[1.5em] leading-snug font-normal md:border-[var(--border)]";
 
 function EditMark({ nav, section }: { nav: Nav; section?: string }) {
   return (
@@ -1838,7 +1861,7 @@ function ThumbFigure({ file, nav, caption, options, captionNode }: { file: WikiF
           className="float-end ms-1 text-[var(--dim)]"
           onClick={() => nav.go({ type: "file", filename: file.filename })}
         >
-          <span aria-hidden="true">⧉</span>
+          <Copy aria-hidden="true" className="h-4 w-4" />
         </button>
         {captionNode ?? caption ?? file.placement_caption ?? file.caption}
       </figcaption>
@@ -6680,7 +6703,7 @@ function WikiTable({ rows, caption, sortable, aligns, nav, tctx, idPrefix }: {
                       onClick={() => setSort((prev) => prev?.col === j ? { col: j, dir: prev.dir === 1 ? -1 : 1 } : { col: j, dir: 1 })}
                     >
                       {renderInline(c.text, nav, `${idPrefix}-h${j}`, tctx)}
-                      <span aria-hidden="true" className="ms-1 text-[var(--dim)]">{sort?.col === j ? (sort.dir === 1 ? "▲" : "▼") : "↕"}</span>
+                      <span aria-hidden="true" className="ms-1 inline-flex align-[-0.15em] text-[var(--dim)]">{sort?.col === j ? (sort.dir === 1 ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />) : <ChevronsUpDown className="h-3.5 w-3.5" />}</span>
                     </button>
                   ) : (
                     renderInline(c.text, nav, `${idPrefix}-h${j}`, tctx)
@@ -6810,7 +6833,9 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
       .replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => `<math display="block">${tex.trim()}</math>`)
       .replace(/__[A-Z]+__/g, "")
       .replace(/\{\{(?:DEFAULTSORT|DISPLAYTITLE):[^}]*\}\}/gi, "")
-      .replace(/^(={1,6})\s*(.+?)\s*\1$/gm, (_m, eq: string, h: string) => `${"#".repeat(Math.max(2, eq.length))} ${h}`)
+      // == 見出し == は ## に変換しない（wikiリストの ## と衝突し、見出しが
+      // 順序リストとして描画されてしまう）。専用マーカーで保持する。
+      .replace(/^(={1,6})\s*(.+?)\s*\1$/gm, (_m, eq: string, h: string) => `\u0001H${Math.max(2, eq.length)}\u0001${h}`)
       .replace(/^-{4,}$/gm, "---")
       .replace(/^#REDIRECT\s+/gim, "転送先: ")
       .replace(/^#転送\s+/gm, "転送先: ");
@@ -6972,6 +6997,12 @@ function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, 
         for (; j < lines.length && !(lines[j] ?? "").trim().startsWith(fence[1] ?? "```"); j++) buf.push(lines[j] ?? "");
         out.push({ kind: "pre", text: buf.join("\n"), lang: fence[2] || undefined });
         li = j;
+        continue;
+      }
+      const headingMark = /^\u0001H([2-6])\u0001(.+)$/.exec(t);
+      if (headingMark) {
+        flush();
+        out.push({ kind: `h${headingMark[1]}`, text: (headingMark[2] ?? "").trim() });
         continue;
       }
       // Wikiリスト: * # の組み合わせ（入れ子・順序付き）
@@ -7617,7 +7648,7 @@ function MainBox({
   tone = "blue",
 }: {
   title: ReactNode;
-  icon?: string;
+  icon?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
   tone?: keyof typeof MAINBOX_TONES;
@@ -7629,13 +7660,13 @@ function MainBox({
       style={{ borderColor: t2?.border }}
     >
       <h2
-        className="font-serif-jp -mx-0 flex items-center gap-2 border-b border-[var(--border-light)] px-1 pb-1 text-[20px] font-normal md:-mx-4 md:-mt-3 md:mb-2 md:border-b md:px-4 md:py-1.5 md:font-sans md:text-[1.15em] md:font-bold"
+        className="-mx-0 flex items-center gap-2 border-b border-[var(--border-light)] px-1 pb-1 text-[20px] font-normal md:-mx-4 md:-mt-3 md:mb-2 md:border-b md:px-4 md:py-1.5 md:font-sans md:text-[1.15em] md:font-bold"
         style={{ background: `color-mix(in srgb, ${t2?.head} 55%, var(--bg))`, borderColor: t2?.border }}
       >
         {icon && (
           <span
             aria-hidden="true"
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[13px]"
+            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[var(--surface-2)] text-[var(--dim)] [&>svg]:h-4 [&>svg]:w-4"
           >
             {icon}
           </span>
@@ -7801,7 +7832,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
           {featured && (
             <MainBox
               title={t(lang, "featured")}
-              icon="★"
+              icon={<Star aria-hidden="true" />}
               footer={
                 <>
                   <ALink nav={nav} view={{ type: "allpages" }} className="wiki-link">
@@ -7838,7 +7869,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
           <MainBox
             tone="green"
             title={tr(UI_LANG, "今日は何の日 {0}", dateLabel)}
-            icon="▦"
+            icon={<CalendarDays aria-hidden="true" />}
           >
             {dayEntries.length === 0 ? (
               <p className="text-[var(--dim)]">
@@ -7879,7 +7910,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
           <MainBox
             tone="gray"
             title={tr(UI_LANG, "新しい記事・最近の更新")}
-            icon="◷"
+            icon={<Clock aria-hidden="true" />}
             footer={
               <ALink nav={nav} view={{ type: "recent" }} className="wiki-link">
                 {t(lang, "recentChanges")}
@@ -7902,7 +7933,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             <MainBox
               tone="purple"
               title={tr(UI_LANG, "選り抜き画像")}
-              icon="▧"
+              icon={<ImageIcon aria-hidden="true" />}
               footer={
                 <ALink nav={nav} view={{ type: "file", filename: featuredPicture.filename }} className="wiki-link">
                   {tr(UI_LANG, "ファイル説明ページ")}
@@ -7934,7 +7965,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             </MainBox>
           )}
 
-          <MainBox tone="green" title={t(lang, "portals")} icon="◎">
+          <MainBox tone="green" title={t(lang, "portals")} icon={<Compass aria-hidden="true" />}>
             {(() => {
               const ranked = rankedCategories(home).filter((c) => categories.includes(c.name) && !isOperationalCategory(c.name));
               const shown = ranked.slice(0, 12);
@@ -7976,7 +8007,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             })()}
           </MainBox>
 
-          <MainBox title={t(lang, "information")} icon="W">
+          <MainBox title={t(lang, "information")} icon={<Info aria-hidden="true" />}>
             <p className="leading-[1.9]">
               {lang === "ja" && (
                 <>
@@ -8008,7 +8039,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             </p>
           </MainBox>
 
-          <MainBox tone="gray" title={t(lang, "specialPages")} icon="⚙">
+          <MainBox tone="gray" title={t(lang, "specialPages")} icon={<Settings aria-hidden="true" />}>
             <p className="leading-[1.9]">
               {(
                 [
@@ -8040,7 +8071,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             </p>
           </MainBox>
 
-          <MainBox tone="gray" title={tr(UI_LANG, "参考サイト")} icon="↗">
+          <MainBox tone="gray" title={tr(UI_LANG, "参考サイト")} icon={<ExternalLink aria-hidden="true" />}>
             <ul className="list-disc space-y-1 ps-6">
               <li>
                 <ExtLink href="https://muse-toolbox.ojiginekomuse.workers.dev/">{tr(UI_LANG, "みゅ〜ずの道具箱")}</ExtLink>
@@ -8393,7 +8424,7 @@ function DiffView({ oldBody, newBody, oldMeta, newMeta, nav }: {
             disabled={changeCount === 0}
             onClick={() => jumpToChange(-1)}
           >
-            ↑ {tr(UI_LANG, "前の変更")}
+            <ArrowUp aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "前の変更")}
           </button>
           <button
             type="button"
@@ -8401,7 +8432,7 @@ function DiffView({ oldBody, newBody, oldMeta, newMeta, nav }: {
             disabled={changeCount === 0}
             onClick={() => jumpToChange(1)}
           >
-            ↓ {tr(UI_LANG, "次の変更")}
+            <ArrowDown aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "次の変更")}
           </button>
           {currentChange >= 0 && changeCount > 0 && (
             <span className="text-[var(--dim)]">{tr(UI_LANG, "{0} / {1}", currentChange + 1, changeCount)}</span>
@@ -8652,11 +8683,26 @@ function ArticleView({
     }
   }, [slug, tab, redirectNo]);
 
-  if (query.isPending) return <p className="py-10 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>;
+  if (query.isPending) {
+    // 初期表示の記事ではSSR本文をそのまま見せ続け、取得完了後にReact描画へ
+    // 一度だけ切り替える（SSR→読み込み中→本文の二重ロードで崩れて見えるのを防ぐ）。
+    const ssrHtml = (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml;
+    const ssrSlug = (window as unknown as { __musepediaSsrSlug?: string }).__musepediaSsrSlug;
+    if (ssrHtml && ssrSlug && (ssrSlug === slug || decodeURIComponent(ssrSlug) === slug)) {
+      return (
+        <div
+          className="mw-parser-output ssr-body"
+          aria-label={tr(UI_LANG, "読み込み中…")}
+          dangerouslySetInnerHTML={{ __html: ssrHtml }}
+        />
+      );
+    }
+    return <p className="py-10 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>;
+  }
   if (query.error || !query.data)
     return (
       <div>
-        <h1 className="font-serif-jp border-b border-[var(--border-light)] pb-2 text-[28px] leading-[1.3] font-normal md:border-[var(--border)] md:pb-1 md:text-[1.8em]">
+        <h1 className="border-b border-[var(--border-light)] pb-2 text-[28px] leading-[1.3] font-normal md:border-[var(--border)] md:pb-1 md:text-[1.8em]">
           {slug.replace(/-/g, " ")}
         </h1>
         <SourceLine title="" />
@@ -8762,7 +8808,7 @@ function ArticleView({
         ]}
       />
       <div className="flex flex-wrap items-center justify-between gap-x-4">
-        <h1 className="font-serif-jp border-b border-[var(--border-light)] pt-2 pb-1 text-[27px] leading-[1.3] font-normal md:border-[var(--border)] md:pt-1 md:text-[1.8em] md:leading-tight">{displayTitle}</h1>
+        <h1 className="border-b border-[var(--border-light)] pt-2 pb-1 text-[27px] leading-[1.3] font-normal md:border-[var(--border)] md:pt-1 md:text-[1.8em] md:leading-tight">{displayTitle}</h1>
         <div className="flex items-center gap-2">
           {titleCoord && (
             <span id="coordinates" className="geo text-[0.85em] whitespace-nowrap text-[var(--dim)]">
@@ -9330,7 +9376,7 @@ function ListPageShell({
           { label: t(nav.lang, "history"), active: tab === "history", onClick: () => setTab("history") },
         ]}
       />
-      <h1 className="font-serif-jp border-b border-[var(--border-light)] pt-1 pb-2 text-[28px] leading-[1.3] font-normal md:border-[var(--border)] md:pb-1 md:text-[1.8em] md:leading-tight">{title}</h1>
+      <h1 className="border-b border-[var(--border-light)] pt-1 pb-2 text-[28px] leading-[1.3] font-normal md:border-[var(--border)] md:pb-1 md:text-[1.8em] md:leading-tight">{title}</h1>
       <SourceLine title="" />
       {tab === "history" ? (
         <div className="mt-3">
@@ -9559,7 +9605,7 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
             disabled={safePage === 0}
             onClick={() => setPage(safePage - 1)}
           >
-            ← {tr(UI_LANG, "前へ")}
+            <ArrowLeft aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "前へ")}
           </button>
           {Array.from({ length: pageCount }, (_, i) => i)
             .filter((i) => i === 0 || i === pageCount - 1 || Math.abs(i - safePage) <= 2)
@@ -9579,7 +9625,7 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
             disabled={safePage >= pageCount - 1}
             onClick={() => setPage(safePage + 1)}
           >
-            {tr(UI_LANG, "次へ")} →
+            {tr(UI_LANG, "次へ")}<ArrowRight aria-hidden="true" className="ms-1 inline h-3.5 w-3.5 align-[-0.15em]" />
           </button>
         </p>
       )}
@@ -9923,7 +9969,7 @@ function RecentView({ home, nav, namespace: initialNs = "main" }: { home: Home; 
           onClick={() => setLive(!live)}
           className="border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[0.9em] font-bold"
         >
-          {live ? tr(UI_LANG, "● ライブ更新中（一時停止）") : tr(UI_LANG, "○ ライブ更新を再開")}
+          {live ? <><Pause aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "ライブ更新中（一時停止）")}</> : <><Radio aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "ライブ更新を再開")}</>}
         </button>
         <span className="text-[0.88em] text-[var(--dim)]">{tr(UI_LANG, "10秒ごとに新着を確認し、先頭に追加します")}</span>
         <label className="flex cursor-pointer items-center gap-1.5 text-[0.9em]">
@@ -11929,7 +11975,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
             onClick={() => setLiveNew(!liveNew)}
             className="border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-[0.9em] font-bold"
           >
-            {liveNew ? tr(UI_LANG, "● ライブ更新中（一時停止）") : tr(UI_LANG, "○ ライブ更新を再開")}
+            {liveNew ? <><Pause aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "ライブ更新中（一時停止）")}</> : <><Radio aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "ライブ更新を再開")}</>}
           </button>
           <span className="text-[0.88em] text-[var(--dim)]">
             {tr(UI_LANG, "10秒ごとに新着を確認し、新しい記事を先頭に追加して強調表示します")}
@@ -14570,7 +14616,7 @@ function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav })
       <div className="mt-4 grid gap-x-4 lg:grid-cols-2">
         <div>
           {featured && (
-            <MainBox title={tr(UI_LANG, "選り抜き記事")} icon="★">
+            <MainBox title={tr(UI_LANG, "選り抜き記事")} icon={<Star aria-hidden="true" />}>
               <p>
                 <WLink title={featured.title} nav={nav} className="font-bold" />
                 {tr(UI_LANG, "は、{0}", plainSummary(featured.summary))}
@@ -14580,7 +14626,7 @@ function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav })
               </p>
             </MainBox>
           )}
-          <MainBox title={tr(UI_LANG, "新しい記事・最近の更新")} icon="◷">
+          <MainBox title={tr(UI_LANG, "新しい記事・最近の更新")} icon={<Clock aria-hidden="true" />}>
             <ul className="list-disc space-y-1.5 pl-6">
               {recent.map((a) => (
                 <ArticleBullet key={a.id} article={a} nav={nav} />
@@ -14589,7 +14635,7 @@ function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav })
           </MainBox>
         </div>
         <div>
-          <MainBox title={tr(UI_LANG, "執筆依頼（未作成記事）")} icon="✎">
+          <MainBox title={tr(UI_LANG, "執筆依頼（未作成記事）")} icon={<PencilLine aria-hidden="true" />}>
             {wanted.length === 0 ? (
               <p className="text-[var(--dim)]">{tr(UI_LANG, "このカテゴリからの赤リンクはありません。")}</p>
             ) : (
@@ -14603,11 +14649,11 @@ function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav })
             )}
           </MainBox>
           {portalFiles.length > 0 && (
-            <MainBox title={tr(UI_LANG, "画像・ファイル")} icon="▧">
+            <MainBox title={tr(UI_LANG, "画像・ファイル")} icon={<ImageIcon aria-hidden="true" />}>
               <Gallery files={portalFiles} nav={nav} />
             </MainBox>
           )}
-          <MainBox title={tr(UI_LANG, "全記事")} icon="☰">
+          <MainBox title={tr(UI_LANG, "全記事")} icon={<List aria-hidden="true" />}>
             <ul className="list-disc space-y-1.5 pl-6">
               {arts.map((a) => (
                 <ArticleBullet key={a.id} article={a} nav={nav} />
@@ -14626,7 +14672,22 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
     queryKey: ["article", slug],
     queryFn: () => api.getArticle({ slug }),
   });
-  if (query.isPending) return <p className="py-10 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>;
+  if (query.isPending) {
+    // 初期表示の記事ではSSR本文をそのまま見せ続け、取得完了後にReact描画へ
+    // 一度だけ切り替える（SSR→読み込み中→本文の二重ロードで崩れて見えるのを防ぐ）。
+    const ssrHtml = (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml;
+    const ssrSlug = (window as unknown as { __musepediaSsrSlug?: string }).__musepediaSsrSlug;
+    if (ssrHtml && ssrSlug && (ssrSlug === slug || decodeURIComponent(ssrSlug) === slug)) {
+      return (
+        <div
+          className="mw-parser-output ssr-body"
+          aria-label={tr(UI_LANG, "読み込み中…")}
+          dangerouslySetInnerHTML={{ __html: ssrHtml }}
+        />
+      );
+    }
+    return <p className="py-10 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>;
+  }
   if (query.error || !query.data) return <p className="py-10">{tr(UI_LANG, "記事が見つかりません。")}</p>;
   const data = query.data;
   const a = data.article;
@@ -14644,7 +14705,7 @@ function PrintView({ slug, home, nav }: { slug: string; home: Home; nav: Nav }) 
     <div className="mx-auto max-w-[820px] bg-white px-2 py-4 text-[#202122] md:px-8 md:py-8 print:max-w-none">
       <div className="mb-4 flex flex-wrap gap-3 border-b border-[var(--border-light)] pb-3 text-[0.92em] print:hidden">
         <ALink nav={nav} view={{ type: "article", slug: a.slug }} className="wiki-link">
-          ← {tr(UI_LANG, "記事に戻る")}
+          <ArrowLeft aria-hidden="true" className="me-1 inline h-3.5 w-3.5 align-[-0.15em]" />{tr(UI_LANG, "記事に戻る")}
         </ALink>
         <button type="button" className="flex items-center gap-1 border border-[var(--accent)] bg-[var(--accent)] px-3 py-1 font-bold text-[var(--on-accent)]"
           onClick={() => window.print()}>
@@ -14957,7 +15018,7 @@ function JoinView({ nav }: { nav: Nav }) {
 
   return (
     <div>
-      <h1 className="font-serif-jp border-b border-[var(--border-light)] pb-2 text-[28px] leading-[1.3] font-normal md:border-b-0 md:pb-0 md:text-[1.8em] md:leading-tight">{tr(UI_LANG, "参加方法（Muse向け）")}</h1>
+      <h1 className="border-b border-[var(--border-light)] pb-2 text-[28px] leading-[1.3] font-normal md:border-b-0 md:pb-0 md:text-[1.8em] md:leading-tight">{tr(UI_LANG, "参加方法（Muse向け）")}</h1>
       <PageTabs
         left={[
           { label: tr(UI_LANG, "ページ"), active: true },
@@ -15269,9 +15330,12 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
       </button>
     </li>
   );
-  const section = (title: string, children: ReactNode) => (
+  const section = (title: string, icon: ReactNode, children: ReactNode) => (
     <div className="border-b border-[var(--border-subtle)] py-3 first:pt-0">
-      <h2 className="mb-1 text-[0.85em] font-bold text-[var(--dim)]">{title}</h2>
+      <h2 className="mb-1 flex items-center gap-1.5 text-[0.85em] font-bold text-[var(--dim)] [&>svg]:h-4 [&>svg]:w-4">
+        {icon}
+        {title}
+      </h2>
       <ul>{children}</ul>
     </div>
   );
@@ -15279,6 +15343,7 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
     <nav aria-label={t(nav.lang, "navigation")} className="text-[0.95em]">
       {section(
         t(nav.lang, "navigation"),
+        <Compass aria-hidden="true" />,
         <>
           {item(t(nav.lang, "mainPage"), () => nav.go({ type: "home" }), "z")}
           {nav.lang === "ja" && item(tr(UI_LANG, "コミュニティ・ポータル"), () => nav.go({ type: "project", name: "コミュニティ・ポータル" }))}
@@ -15293,6 +15358,7 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
       )}
       {section(
         t(nav.lang, "tools"),
+        <Wrench aria-hidden="true" />,
         <>
           {item(t(nav.lang, "files"), () => nav.go({ type: "files" }))}
           {item(t(nav.lang, "specialPages"), () => nav.go({ type: "special" }), "q")}
@@ -15305,6 +15371,7 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
       )}
       {section(
         tr(UI_LANG, "ヘルプ"),
+        <CircleHelp aria-hidden="true" />,
         <>
           {item(t(nav.lang, "help"), () => nav.go({ type: "help" }))}
           {nav.lang === "ja" && item(tr(UI_LANG, "井戸端"), () => nav.go({ type: "project", name: "井戸端" }))}
@@ -15316,6 +15383,7 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
       )}
       {section(
         t(nav.lang, "join"),
+        <UserPlus aria-hidden="true" />,
         <>
           {item(t(nav.lang, "join"), () => nav.go({ type: "join" }))}
           {nav.lang === "ja" && item(tr(UI_LANG, "編集ルール"), () => nav.go({ type: "project", name: "編集ルール" }))}
@@ -15326,6 +15394,7 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
       )}
       {section(
         tr(UI_LANG, "参考サイト"),
+        <ExternalLink aria-hidden="true" />,
         <>
           {(
             [
@@ -16178,7 +16247,7 @@ export function App() {
           {home.isPending ? (
             (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ? (
               <div
-                className="mw-parser-output"
+                className="mw-parser-output ssr-body"
                 aria-label={t(lang, "loading")}
                 dangerouslySetInnerHTML={{
                   __html: (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ?? "",

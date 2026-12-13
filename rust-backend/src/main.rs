@@ -2759,7 +2759,7 @@ struct SsrFile { filename: String, caption: String, url: String, width: Option<i
 fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> String {
     let (clean, infoboxes) = ssr_strip_templates(body);
     let mut html = String::new();
-    html.push_str(&format!("<main><article class=\"mw-parser-output\"><h1>{}</h1>", esc_html(title)));
+    html.push_str(&format!("<main><article class=\"mw-parser-output ssr-body\"><h1>{}</h1>", esc_html(title)));
     if !summary.trim().is_empty() {
         html.push_str(&format!("<p>{}</p>", ssr_inline(summary.trim())));
     }

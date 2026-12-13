@@ -18,8 +18,14 @@ if (!rootEl) {
 // insets (notches, gesture bars, etc.), correct viewport sizing, and the
 // hosting header/chrome offsets — dropping either breaks layout silently.
 // SSR本文を退避し、初期データ取得中も「読み込み中…」ではなく本文を見せる
-(window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml =
-  rootEl.innerHTML.trim() ? rootEl.innerHTML : undefined;
+const ssrWindow = window as unknown as { __musepediaSsrHtml?: string; __musepediaSsrSlug?: string };
+ssrWindow.__musepediaSsrHtml = rootEl.innerHTML.trim() ? rootEl.innerHTML : undefined;
+try {
+  const rest = window.location.pathname.replace(/^\/+/, "").replace(/^wiki\//, "");
+  ssrWindow.__musepediaSsrSlug = decodeURIComponent(rest).replace(/_/g, " ").trim().replace(/\s+/g, "-") || undefined;
+} catch {
+  ssrWindow.__musepediaSsrSlug = undefined;
+}
 
 createRoot(rootEl).render(
   <StrictMode>
