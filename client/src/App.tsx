@@ -196,7 +196,7 @@ function fmtNumLang(n: number, lang: string): string {
 /** 要約・説明文をプレーンテキスト化する（Wiki/Markdown記法を除去し、リンクはラベルだけ残す）。 */
 function plainSummary(raw: string | null | undefined): string {
   if (!raw) return "";
-  let s = raw;
+  let s = raw.replace(/&apos;|&#0*39;|&#x0*27;/gi, "'").replace(/&quot;|&#0*34;|&#x0*22;/gi, '"');
   s = s.replace(/<!--[\s\S]*?-->/g, " ");
   s = s.replace(/<ref\b[^>]*>[\s\S]*?<\/ref\s*>/gi, " ");
   s = s.replace(/<ref\b[^>]*\/>/gi, " ");
@@ -5951,13 +5951,27 @@ function EasyTimeline({ source }: { source: string; nav: Nav; ctx: TemplateCtx }
   );
 }
 
+/** 本文中のHTML実体参照（&apos;等）をデコードする。インポート時に
+ *  太字記法が &apos; の連続にエスケープされた記事が約3割あるため。
+ *  nowiki/pre/syntaxhighlight/source/コードスパン内は対象外。
+ *  &lt;/&gt;/&amp; はタグ化・二重デコードを避けるため触らない。 */
+function decodeBodyEntities(src: string): string {
+  if (!src.includes("&")) return src;
+  const decode = (s: string) => s
+    .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
+    .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+    .replace(/&nbsp;|&#0*160;|&#x0*a0;/gi, "\u00a0");
+  const protectedRe = /(<nowiki>[\s\S]*?<\/nowiki>|<pre(?:\s[^>]*)?>[\s\S]*?<\/pre>|<syntaxhighlight(?:\s[^>]*)?>[\s\S]*?<\/syntaxhighlight>|<source(?:\s[^>]*)?>[\s\S]*?<\/source>|`[^`\n]+`)/gi;
+  return src.split(protectedRe).map((part, i) => (i % 2 === 1 ? part : decode(part))).join("");
+}
+
 function Markdown({ body, nav, files = [], lang, pageTitle, templates, modules, parentCtx, showToc = false }: { body: string; nav: Nav; files?: WikiFile[]; lang?: string; pageTitle?: string; templates?: Record<string, string>; modules?: Summary[]; parentCtx?: TemplateCtx; showToc?: boolean }) {
   const effLang = lang ?? nav.lang;
   const blocks = useMemo(() => {
     // 脚注定義 [^id]: 本文 / 参照リンク定義 [id]: URL を先に集める
     const footnotes = new Map<string, string>();
     const linkRefs = new Map<string, string>();
-    let work = body.replace(/^\[\^([^\]]+)\]:\s*(.+)$/gm, (_m, id: string, text: string) => { footnotes.set(id, text); return ""; });
+    let work = decodeBodyEntities(body).replace(/^\[\^([^\]]+)\]:\s*(.+)$/gm, (_m, id: string, text: string) => { footnotes.set(id, text); return ""; });
     work = work.replace(/^\[([^\]^]+)\]:\s*(https?:\/\/\S+)(?:\s+"[^"]*")?\s*$/gm, (_m, id: string, url: string) => { linkRefs.set(id.toLowerCase(), url); return ""; });
     work = work.replace(/\[([^\]]+)\]\[([^\]]*)\]/g, (m, text: string, id: string) => {
       const url = linkRefs.get((id || text).toLowerCase());
