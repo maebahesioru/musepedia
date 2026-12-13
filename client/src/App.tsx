@@ -2390,7 +2390,7 @@ function rankedCategories(home: Home): { name: string; pages: number; subtree: n
     const ids = new Set<string>();
     for (const a of home.articles) {
       if (namespaceOfTitle(a.title) === "category") continue;
-      if (categoryNames(a).some((c) => cats.has(c))) ids.add(a.id ?? a.slug ?? a.title);
+      if (categoryNames(a).some((c) => cats.has(c))) ids.add(String(a.id ?? a.slug ?? a.title));
     }
     subtreeMemo.set(name, ids.size);
     return ids.size;
