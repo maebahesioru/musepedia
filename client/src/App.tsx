@@ -9431,7 +9431,7 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
   const language = nav.lang;
   const [sort, setSort] = useState<"relevance" | "updated" | "prefix">("relevance");
   const [namespaces, setNamespaces] = useState<Set<NamespaceKey>>(new Set());
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(50);
   const [page, setPage] = useState(0);
   const search = useQuery({
     queryKey: ["search", query, category, language],
@@ -9456,6 +9456,7 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
     }
     return y.score - x.score || y.article.updated_at.localeCompare(x.article.updated_at);
   });
+  const exactMatch = raw.find(({ article: a }) => a.title === query.trim());
   const pageCount = Math.max(1, Math.ceil(results.length / pageSize));
   const safePage = Math.min(page, pageCount - 1);
   const pageResults = results.slice(safePage * pageSize, safePage * pageSize + pageSize);
@@ -9492,6 +9493,13 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
             : tr(UI_LANG, "検索結果は0件です")}
         <span className="ml-2 text-[0.9em] text-[var(--dim)]">{tr(UI_LANG, "タイトル・要約・本文・カテゴリを横断検索しています。演算子: intitle: incategory: insource: hastemplate: prefix: filetype: OR -除外 \"フレーズ\"")}</span>
       </p>
+      {exactMatch && (
+        <p className="mt-2 border border-[var(--mainbox-border)] bg-[var(--welcome-bg)] px-3 py-2">
+          {tr(UI_LANG, "タイトルが完全に一致する記事があります:")}{" "}
+          <WLink title={exactMatch.article.title} nav={nav} className="font-bold" />
+          <span className="ms-2 text-[0.9em] text-[var(--dim)]">{plainSummary(exactMatch.article.summary)}</span>
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-2 border-y border-[var(--border-subtle)] py-2">
         <p className="flex flex-wrap items-center gap-x-2 text-[0.9em]">
           <span>{tr(UI_LANG, "並び替え:")}</span>
@@ -10104,8 +10112,11 @@ function CategoriesView({ home, nav }: { home: Home; nav: Nav }) {
         {tr(UI_LANG, "で確認できます。")}
       </p>
       {home.articles.length === 0 && <NoEditionNotice lang={nav.lang} />}
-      <ul className="mt-4 list-disc space-y-1 pl-6">
-        {shown.map((c) => {
+      {groupByInitial(shown, (c) => c.name).map(([label, items]) => (
+      <section key={label}>
+      <h2 className={H2_CLASS}><span>{label}</span></h2>
+      <ul className="mt-2 list-disc space-y-1 pl-6">
+        {items.map((c) => {
           const parents = [...(graph.get(c.name)?.parents ?? [])];
           return (
             <li key={c.name}>
@@ -10122,6 +10133,8 @@ function CategoriesView({ home, nav }: { home: Home; nav: Nav }) {
           );
         })}
       </ul>
+      </section>
+      ))}
       {ranked.length > shown.length ? (
         <p className="mt-3 flex flex-wrap items-center gap-x-4">
           <button
@@ -10618,6 +10631,19 @@ function AllPagesView({
           </button>
         )}
       </div>
+      <p className="mt-3 flex flex-wrap gap-1.5" aria-label={tr(UI_LANG, "頭文字・五十音で絞り込む")}>
+        <button type="button" onClick={() => goFilter(namespace, undefined)} className={`border px-2 py-0.5 text-[0.9em] ${!initial ? "border-[var(--accent)] bg-[var(--welcome-bg)] font-bold" : "border-[var(--border)] bg-[var(--surface)]"}`}>
+          {tr(UI_LANG, "すべて")}
+        </button>
+        {initialOptions.map((k) => {
+          const n = langFiltered.filter((e) => (namespace === "all" || e.namespace === namespace) && kanaRow(e.sortTitle) === k).length;
+          return (
+            <button key={k} type="button" onClick={() => goFilter(namespace, k)} className={`border px-2 py-0.5 text-[0.9em] ${initial === k ? "border-[var(--accent)] bg-[var(--welcome-bg)] font-bold" : "border-[var(--border)] bg-[var(--surface)]"}`}>
+              {k}<span className="ms-1 text-[var(--dim)]">({fmtNum(n)})</span>
+            </button>
+          );
+        })}
+      </p>
       {sorted.length === 0 ? (
         <p className="mt-4 text-[var(--dim)]">{tr(UI_LANG, "条件に合うページはありません。")}</p>
       ) : sort === "title" ? (
