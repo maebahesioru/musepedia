@@ -33,7 +33,7 @@ type Home = ApiResponse<typeof api, "getHome">;
 type Summary = Home["articles"][number];
 type ArticleData = ApiResponse<typeof api, "getArticle">;
 type WikiFile = Home["files"][number];
-type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree" | "random" | "randomincategory" | "randomredirect" | "booksources" | "blocklist" | "expandtemplates" | "comparepages" | "filepath" | "nearby" | "supportedlanguages" | "languagestats" | "grouprights" | "undelete" | "allmessages" | "tags" | "apisandbox" | "watchlist" | "mypage" | "mytalk" | "mycontributions" | "search2" | "wantedcategories" | "wantedfiles" | "wantedtemplates" | "mostlinkedcategories" | "mostlinkedtemplates" | "mostlinkedfiles" | "deletedcontributions";
+type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree" | "random" | "randomincategory" | "randomredirect" | "booksources" | "blocklist" | "expandtemplates" | "comparepages" | "filepath" | "nearby" | "supportedlanguages" | "languagestats" | "grouprights" | "undelete" | "allmessages" | "tags" | "apisandbox" | "watchlist" | "mypage" | "mytalk" | "mycontributions" | "search2" | "wantedcategories" | "wantedfiles" | "wantedtemplates" | "mostlinkedcategories" | "mostlinkedtemplates" | "mostlinkedfiles" | "deletedcontributions" | "uncategorizedcategories";
 type ArticleTab = "body" | "talk" | "history" | "source";
 
 /* ---------- namespaces (特別:全ページ / 検索フィルタ共通) ---------- */
@@ -588,6 +588,7 @@ const SPECIAL_URL_NAMES: Record<SpecialName, string> = {
   mostlinkedtemplates: "被リンクの多いテンプレート",
   mostlinkedfiles: "被リンクの多いファイル",
   deletedcontributions: "削除された投稿記録",
+  uncategorizedcategories: "カテゴリ分類されていないカテゴリ",
 };
 
 function wikiPath(title: string): string {
@@ -679,7 +680,47 @@ function pathToView(pathname: string, search: string): View {
     if (prefix === "モジュール" || prefix === "Module") return { type: "module", name };
     if ((prefix === "Musepedia" || prefix === "Museペディア") && name !== "サンドボックス") return { type: "project", name };
     if ((prefix === "Musepedia" || prefix === "Museペディア") && name === "サンドボックス") return { type: "sandbox" };
+      // 日本語版の正規名・別名（本家jaの特別ページ名）→ Musepediaの正規名
+      const JA_SPECIAL_ALIASES: Record<string, string> = {
+        "存在しないページへのリンク": "必要なページ", "短いページ": "短い記事",
+        "孤立しているページ": "孤立記事", "新しいページ": "新しい記事",
+        "更新されていないページ": "古い記事", "編集履歴の多いページ": "版数の多い記事",
+        "保護されているページ": "保護されたページ",
+        "カテゴリ未導入のページ": "カテゴリ分類されていないページ",
+        "カテゴリ未導入のファイル": "カテゴリ分類されていないファイル",
+        "カテゴリ未導入のテンプレート": "カテゴリ分類されていないテンプレート",
+        "カテゴリ未導入のカテゴリ": "カテゴリ分類されていないカテゴリ",
+        "二重リダイレクト": "二重転送", "前方一致ページ一覧": "先頭が同じ全ページ",
+        "外部リンク検索": "外部リンクの検索", "新着ファイル": "新しいファイルのギャラリー",
+        "データ書き出し": "ページの書き出し", "投稿記録": "利用者の投稿記録",
+        "おまかせリダイレクト": "ランダムリダイレクト",
+        "テンプレートを展開": "テンプレート展開", "ページの比較": "ページ比較",
+        "付近": "近くの記事", "復元": "削除されたページの表示",
+        "メッセージ一覧": "全メッセージ", "利用者ページ": "マイページ",
+        "トークページ": "マイトーク", "ランダムページ": "おまかせ表示",
+        "全ページ一覧": "全ページ", "ログ一覧": "ログ", "統計情報": "統計",
+        "バージョン": "バージョン情報", "曖昧さ回避": "曖昧さ回避ページ一覧",
+        "リダイレクト": "リダイレクト一覧", "長いページ": "長い記事",
+        "行き止まりのページ": "行き止まりページ",
+        "被リンクの多いページ": "被リンクの多い記事",
+        "版数の少ないページ": "版数の少ない記事",
+        "未使用ファイル": "使われていないファイル", "未使用カテゴリ": "使われていないカテゴリ",
+        "未使用テンプレート": "使われていないテンプレート",
+        "ブロック中の利用者": "ブロック一覧", "タグ": "タグ一覧",
+        "言語間リンクのないページ": "言語間リンクのない記事",
+        "座標のあるページ": "座標付き記事", "関連する変更": "関連ページの更新状況",
+        "リンクしているページ": "リンク元", "活動的な利用者": "活動中の利用者",
+        "削除された投稿": "削除された投稿記録", "対応言語一覧": "対応言語",
+        "言語別統計": "言語統計", "グループ権限": "グループ権限一覧",
+        "ファイルパス": "ファイルへのリダイレクト",
+        "カテゴリ内ランダム": "カテゴリ内おまかせ表示",
+      };
+      const aliasBase = name.split("/")[0] ?? name;
+      const canonicalName = JA_SPECIAL_ALIASES[aliasBase]
+        ? JA_SPECIAL_ALIASES[aliasBase] + name.slice(aliasBase.length)
+        : name;
     if (prefix === "特別") {
+      const name = canonicalName;
       if (name === "参加方法") return { type: "join" };
       if (name === "最近の更新") return { type: "recent", namespace: parseNamespaceParam(params.get("namespace")) };
       if (name === "カテゴリ") return { type: "categories" };
@@ -756,6 +797,7 @@ function pathToView(pathname: string, search: string): View {
         UncategorizedPages: { type: "specialPage", name: "uncategorizedpages" },
         UncategorizedFiles: { type: "specialPage", name: "uncategorizedfiles" },
         UncategorizedTemplates: { type: "specialPage", name: "uncategorizedtemplates" },
+        UncategorizedCategories: { type: "specialPage", name: "uncategorizedcategories" },
         UnusedFiles: { type: "specialPage", name: "unusedfiles" },
         UnusedCategories: { type: "specialPage", name: "unusedcategories" },
         UnusedTemplates: { type: "specialPage", name: "unusedtemplates" },
@@ -10182,7 +10224,7 @@ function ArticleSpecialView({
 
 
 const SPECIAL_GROUPS: { group: string; names: SpecialName[] }[] = [
-  { group: "レポート", names: ["concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "wantedcategories", "wantedfiles", "wantedtemplates", "mostlinkedcategories", "mostlinkedtemplates", "mostlinkedfiles", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
+  { group: "レポート", names: ["concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "wantedcategories", "wantedfiles", "wantedtemplates", "mostlinkedcategories", "mostlinkedtemplates", "mostlinkedfiles", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "uncategorizedcategories", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
   { group: "最近の更新とログ", names: ["recent" as SpecialName, "newpages", "oldpages", "logs", "relatedchanges"] },
   { group: "ページの一覧", names: ["allpages" as SpecialName, "prefixindex", "index", "categories" as SpecialName, "categorytree", "redirects", "disambiguations", "files" as SpecialName, "newfiles", "templates" as SpecialName] },
   { group: "利用者", names: ["users" as SpecialName, "activeusers", "contributions", "deletedcontributions", "blocklist", "grouprights", "mypage", "mytalk", "mycontributions", "watchlist"] },
@@ -10217,6 +10259,7 @@ const SPECIAL_PAGES: { name: SpecialName; title: string; desc: string }[] = [
   { name: "uncategorizedpages", title: "カテゴリ分類されていないページ", desc: "カテゴリ未分類の記事" },
   { name: "uncategorizedfiles", title: "カテゴリ分類されていないファイル", desc: "カテゴリ未分類のファイル" },
   { name: "uncategorizedtemplates", title: "カテゴリ分類されていないテンプレート", desc: "カテゴリ未分類のテンプレート" },
+  { name: "uncategorizedcategories", title: "カテゴリ分類されていないカテゴリ", desc: "親カテゴリに分類されていないカテゴリ" },
   { name: "unusedfiles", title: "使われていないファイル", desc: "どの記事にも添付されていないファイル" },
   { name: "unusedcategories", title: "使われていないカテゴリ", desc: "記事の無いカテゴリ" },
   { name: "unusedtemplates", title: "使われていないテンプレート", desc: "本文で使われていないテンプレート" },
@@ -11200,6 +11243,20 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNs = "a
         ))}
       </ul>
     );
+  } else if (name === "uncategorizedcategories") {
+    // 親カテゴリを持たないカテゴリ（カテゴリページの[[カテゴリ:親]]宣言が無いもの）
+    const tree = (home as Home & { category_tree?: { name: string; language: string; parents: string[]; article_count: number }[] }).category_tree ?? [];
+    const list = tree.filter((c) => c.language === nav.lang && c.parents.length === 0);
+    content = list.length === 0
+      ? <p className="text-[var(--dim)]">{tr(UI_LANG, "カテゴリ分類されていないカテゴリはありません。")}</p>
+      : (<ul className="list-disc space-y-1 pl-6">
+          {list.map((c) => (
+            <li key={c.name}>
+              <ALink nav={nav} view={{ type: "category", name: c.name }} className="wiki-link">{tr(UI_LANG, "カテゴリ:{0}", c.name)}</ALink>
+              <span className="text-[var(--dim)]">（{tr(UI_LANG, "{0}件", c.article_count)}）</span>
+            </li>
+          ))}
+        </ul>);
   } else if (name === "unusedfiles") {
     const unused = home.files.filter((f) => !(f.used_in && f.used_in.length > 0) && !articles.some((a) => (a.file_links ?? []).includes(f.filename)));
     content = unused.length === 0
