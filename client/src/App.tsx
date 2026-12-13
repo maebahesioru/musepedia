@@ -7461,8 +7461,13 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
     recent.forEach(push);
     return out;
   })();
+  /* 今日の1枚: 自由ライセンスの実在写真のみ。Wikimedia Commons出典URLがあり、
+     横長で、AI生成の説明イラストでないファイルを日替わりで選ぶ。 */
   const picturePool = home.files
-    .filter((f) => f.mime_type.startsWith("image/"))
+    .filter((f) => f.mime_type.startsWith("image/")
+      && (f.source_url ?? "").includes("commons.wikimedia.org")
+      && (f.width ?? 0) > (f.height ?? 0)
+      && !/生成した|AI生成|イメージイラスト/.test(`${f.source_label ?? ""} ${f.caption ?? ""} ${f.description ?? ""}`))
     .sort((x, y) => stableHash(x.filename) - stableHash(y.filename));
   const featuredPicture =
     picturePool.length > 0
@@ -7581,11 +7586,6 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
             tone="green"
             title={tr(UI_LANG, "今日は何の日 {0}", dateLabel)}
             icon="▦"
-            footer={
-              <span>
-                {tr(UI_LANG, "この言語版の記事の日付記述から動的に抽出しています。")}
-              </span>
-            }
           >
             {dayEntries.length === 0 ? (
               <p className="text-[var(--dim)]">
@@ -7612,9 +7612,6 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
                 ))}
               </ul>
             )}
-            <p className="mt-2 text-[0.85em] text-[var(--dim)]">
-              {tr(UI_LANG, "日本時間（JST）で表示しています。")}
-            </p>
           </MainBox>
 
           <MainBox
@@ -7817,7 +7814,9 @@ function Infobox({ data, nav, body }: { data: ArticleData; nav: Nav; body?: stri
   if (!img) return null;
   // 本文記法 [[ファイル:名前|thumb|...]] で埋め込み済みなら二重表示しない
   const src = body ?? data.body;
-  if (src.includes(`[[ファイル:${img.filename}`) || src.includes(`[[File:${img.filename}`)) return null;
+  if (src.includes(`[[ファイル:${img.filename}`) || src.includes(`[[File:${img.filename}`)
+    || src.includes(`画像=${img.filename}`) || src.includes(`image=${img.filename}`)
+    || src.includes(`国旗=${img.filename}`)) return null;
   const url = fileUrl(img);
   return (
     <aside
