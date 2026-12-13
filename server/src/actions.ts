@@ -2018,6 +2018,7 @@ request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().option
 response: z.object({
 article: summarySchema,
 body: z.string(),
+html: z.string(),
 body_hidden: z.boolean(),
 sources: z.array(sourceSchema),
 revisions: z.array(
@@ -2112,6 +2113,9 @@ page_slug: tree.find((e) => e.language === article.language && e.name.toLowerCas
 return {
 article: summary,
 body: latest && (canSeeHidden || latest.hiddenText !== 1) ? latest.body : "",
+// 描画一本化: 本番RustがSSRと同一の記事フラグメントHTMLを返す。
+// TS参照実装では空（クライアントはhtmlがあればそれだけを表示する）。
+html: "",
 body_hidden: latest?.hiddenText === 1,
 sources: latest && (canSeeHidden || latest.hiddenText !== 1) ? parseSources(latest.sources) : [],
 revisions: revs.map((r) => ({
@@ -2147,6 +2151,16 @@ translations: summaries
 .map((x) => ({ slug: x.slug, title: x.title, language: x.language }))
 .sort((x, y) => x.language.localeCompare(y.language)),
 };
+},
+}),
+
+renderWikitext: defineAction({
+description: "本文（旧版・議論・ガイド等）をサーバー側でHTML描画して返す。描画はRust描画器に一本化され、Reactは本文を再パースしない。",
+request: z.object({ body: z.string().max(60000), title: z.string().trim().max(200).optional(), language: z.string().trim().min(2).max(20).optional() }),
+response: z.object({ html: z.string() }),
+async handler() {
+// 本番Rust実装が描画する。TS参照実装では空を返す。
+return { html: "" };
 },
 }),
 
