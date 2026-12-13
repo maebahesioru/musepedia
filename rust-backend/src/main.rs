@@ -2634,6 +2634,19 @@ fn ssr_inline(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     loop {
+        // 脚注マーカー（ssr_extract_refs が <ref>/cite を置換したもの）
+        if let Some(start) = rest.find("\u{1}REF") {
+            let after = &rest[start + 4..]; // "\u{1}REF" は4バイト
+            if let Some(end_rel) = after.find('\u{1}') {
+                if let Ok(n) = after[..end_rel].parse::<usize>() {
+                    out.push_str(&ssr_inline_plain(&rest[..start]));
+                    out.push_str(&format!(
+                        "<sup class=\"reference\"><a href=\"#cite_note-{n}\">[{n}]</a></sup>"));
+                    rest = &after[end_rel + 1..];
+                    continue;
+                }
+            }
+        }
         // [[内部リンク]] / [[ファイル:...]]（ファイルはブロック側で処理、ここでは説明文のみ）
         if let Some(start) = rest.find("[[") {
             if let Some(end_rel) = rest[start + 2..].find("]]") {
@@ -2759,9 +2772,417 @@ fn ssr_strip_templates(body: &str) -> (String, Vec<(String, Vec<(String, String)
     }
     (out, infoboxes)
 }
+
+/// React側 isStub（App.tsx）と同じスタブ系テンプレート判定。
+/// 正規表現 /\{\{\s*([^}|]*-stub|Stub|スタブ|書きかけ)/i の再現。
+fn ssr_has_stub_template(body: &str) -> bool {
+    let mut rest = body;
+    while let Some(start) = rest.find("{{") {
+        let after = rest[start + 2..].trim_start();
+        let seg = &after[..after.find(['|', '}']).unwrap_or(after.len())];
+        let lower = seg.to_lowercase();
+        if lower.contains("-stub") || lower.starts_with("stub")
+            || seg.starts_with("スタブ") || seg.starts_with("書きかけ") {
+            return true;
+        }
+        rest = &rest[start + 2..];
+    }
+    false
+}
+/// ASCII部分だけ大文字小文字を無視して探す（バイト位置を返す）。
+fn ssr_find_ci(haystack: &str, needle: &str) -> Option<usize> {
+    let (h, n) = (haystack.as_bytes(), needle.as_bytes());
+    if n.is_empty() || h.len() < n.len() { return None; }
+    (0..=h.len() - n.len()).find(|&i| h[i..i + n.len()].eq_ignore_ascii_case(n))
+}
+/// HTMLタグ属性値（name="..." / name='...' / name=...）を取り出す。
+fn ssr_attr(attrs: &str, key: &str) -> Option<String> {
+    let mut rest = attrs;
+    loop {
+        let pos = ssr_find_ci(rest, key)?;
+        let after = rest[pos + key.len()..].trim_start();
+        if let Some(v) = after.strip_prefix('=') {
+            let v = v.trim_start();
+            if let Some(q) = v.chars().next().filter(|c| *c == '"' || *c == '\'') {
+                let inner = &v[q.len_utf8()..];
+                return Some(inner[..inner.find(q).unwrap_or(inner.len())].to_string());
+            }
+            let end = v.find(|c: char| c.is_whitespace() || c == '/' || c == '>')
+                .unwrap_or(v.len());
+            return Some(v[..end].to_string());
+        }
+        rest = &rest[pos + key.len()..];
+    }
+}
+/// テンプレート内側をトップレベルの | で分割する。
+fn ssr_split_template_parts(inner: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut d = 0i32;
+    for c in inner.chars() {
+        match c {
+            '{' | '[' => { d += 1; cur.push(c); }
+            '}' | ']' => { d -= 1; cur.push(c); }
+            '|' if d == 0 => { parts.push(cur.clone()); cur.clear(); }
+            _ => cur.push(c),
+        }
+    }
+    parts.push(cur);
+    parts
+}
+/// s 先頭の {{...}} に対応する終端（入れ子を数える）。無ければ None。
+fn ssr_template_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if &bytes[i..i + 2] == b"{{" { depth += 1; i += 2; }
+        else if &bytes[i..i + 2] == b"}}" {
+            depth -= 1;
+            if depth == 0 { return Some(i + 2); }
+            i += 2;
+        } else { i += s[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1); }
+    }
+    None
+}
+/// {{cite web|title=…|url=…}} 等を参考文献1行分のテキストへ（SSR簡易版）。
+/// cite系でなければ None。返り値は ssr_inline に通す前提（リンク記法を含む）。
+fn ssr_cite_text(inner: &str) -> Option<String> {
+    let parts = ssr_split_template_parts(inner);
+    let name = parts.first().map(|p| p.trim().to_lowercase()).unwrap_or_default();
+    if !(name == "citation" || name == "cite" || name.starts_with("cite ")) { return None; }
+    let get = |keys: &[&str]| -> Option<String> {
+        for p in &parts[1..] {
+            if let Some((k, v)) = p.split_once('=') {
+                if keys.iter().any(|key| k.trim().eq_ignore_ascii_case(key)) {
+                    let v = v.trim();
+                    if !v.is_empty() { return Some(v.to_string()); }
+                }
+            }
+        }
+        None
+    };
+    let author = get(&["author", "authors", "著者"]).or_else(|| {
+        match (get(&["last", "last1"]), get(&["first", "first1"])) {
+            (Some(l), Some(f)) => Some(format!("{l} {f}")),
+            (Some(l), None) => Some(l),
+            _ => None,
+        }
+    });
+    let title = get(&["title", "題名"]);
+    let url = get(&["url"]);
+    let media = get(&["website", "publisher", "journal", "newspaper", "work", "site", "出版社", "発行元"]);
+    let date = get(&["date", "year", "年月日", "発行年"]);
+    let mut out: Vec<String> = Vec::new();
+    if let Some(a) = author { out.push(a); }
+    match (title, url) {
+        (Some(t), Some(u)) if u.starts_with("http://") || u.starts_with("https://") => {
+            let label = t.replace(['[', ']'], "");
+            let href = u.replace(' ', "%20").replace(')', "%29");
+            out.push(format!("[{label}]({href})"));
+        }
+        (Some(t), _) => out.push(format!("「{t}」")),
+        (None, Some(u)) if u.starts_with("http://") || u.starts_with("https://") => {
+            let href = u.replace(' ', "%20").replace(')', "%29");
+            out.push(format!("[{u}]({href})"));
+        }
+        _ => {}
+    }
+    if let Some(m) = media { out.push(m); }
+    if let Some(d) = date { out.push(d); }
+    if out.is_empty() { None } else { Some(out.join("、")) }
+}
+/// <ref> の中身を参考文献テキストへ。{{cite …}} を含めばそちらを主に使う。
+fn ssr_ref_text(raw: &str) -> String {
+    let t = raw.trim();
+    if let Some(start) = t.find("{{") {
+        if let Some(end) = ssr_template_end(&t[start..]) {
+            if let Some(cite) = ssr_cite_text(&t[start + 2..start + end - 2]) {
+                let before = ssr_strip_templates(&t[..start]).0;
+                let after = ssr_strip_templates(&t[start + end..]).0;
+                let extra = [before.trim(), after.trim()].into_iter()
+                    .filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+                return if extra.is_empty() { cite } else { format!("{cite} {extra}") };
+            }
+        }
+    }
+    let (clean, _) = ssr_strip_templates(t);
+    clean.lines().map(|l| l.trim()).filter(|l| !l.is_empty())
+        .collect::<Vec<_>>().join(" ")
+}
+/// 脚注を登録して番号（1始まり）を返す。同名 ref は React と同じく同一番号に統合。
+fn ssr_register_ref(refs: &mut Vec<String>, names: &mut Vec<Option<String>>,
+                    name: Option<String>, text: String) -> usize {
+    if let Some(n) = name.as_deref().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        if let Some(i) = names.iter().position(|x| x.as_deref() == Some(n)) {
+            if refs[i].is_empty() { refs[i] = text; }
+            else if !text.is_empty() && !refs[i].contains(&text) {
+                refs[i] = format!("{} {text}", refs[i]);
+            }
+            return i + 1;
+        }
+    }
+    if refs.len() >= 200 { return refs.len(); }
+    refs.push(text);
+    names.push(name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
+    refs.len()
+}
+/// <ref>…</ref> / <ref …/> を脚注として登録し、markers=true なら
+/// 本文中の位置を脚注マーカーに置換した文字列を返す。
+fn ssr_scan_ref_tags(s: &str, refs: &mut Vec<String>, names: &mut Vec<Option<String>>,
+                     markers: bool) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    loop {
+        let Some(start) = ssr_find_ci(rest, "<ref") else { out.push_str(rest); break };
+        let after = &rest[start + 4..];
+        if !after.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
+            out.push_str(&rest[..start + 4]);
+            rest = &rest[start + 4..];
+            continue;
+        }
+        let Some(gt) = after.find('>') else { out.push_str(rest); break };
+        let attrs = &after[..gt];
+        let name = ssr_attr(attrs, "name");
+        out.push_str(&rest[..start]);
+        if attrs.trim_end().ends_with('/') {
+            let n = ssr_register_ref(refs, names, name, String::new());
+            if markers { out.push_str(&format!("\u{1}REF{n}\u{1}")); }
+            rest = &after[gt + 1..];
+            continue;
+        }
+        let inner_start = &after[gt + 1..];
+        let Some(close) = ssr_find_ci(inner_start, "</ref") else {
+            out.push_str(&rest[start..]);
+            break;
+        };
+        let n = ssr_register_ref(refs, names, name, ssr_ref_text(&inner_start[..close]));
+        if markers { out.push_str(&format!("\u{1}REF{n}\u{1}")); }
+        let close_rest = &inner_start[close..];
+        let end = close_rest.find('>').map(|i| i + 1).unwrap_or(close_rest.len());
+        rest = &close_rest[end..];
+    }
+    out
+}
+/// 本文中の単独 {{cite …}} を脚注マーカー化する（React の cite 描画相当・簡易版）。
+fn ssr_scan_cite_templates(s: &str, refs: &mut Vec<String>,
+                           names: &mut Vec<Option<String>>) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(start) = rest.find("{{") {
+        let Some(end) = ssr_template_end(&rest[start..]) else { break };
+        match ssr_cite_text(&rest[start + 2..start + end - 2]) {
+            Some(cite) => {
+                out.push_str(&rest[..start]);
+                let n = ssr_register_ref(refs, names, None, cite);
+                out.push_str(&format!("\u{1}REF{n}\u{1}"));
+                rest = &rest[start + end..];
+            }
+            None => {
+                // 他テンプレートの中の cite も拾えるよう、中へ進む
+                out.push_str(&rest[..start + 2]);
+                rest = &rest[start + 2..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+/// <ref> / {{cite …}} / <references> を抽出し、本文はマーカー置換済み、
+/// 参考文献テキスト一覧を返す。{{reflist}} 自体は後段の
+/// ssr_strip_templates で除かれ、リストは記事末尾にまとめて出す。
+fn ssr_extract_refs(body: &str) -> (String, Vec<String>) {
+    let mut refs: Vec<String> = Vec::new();
+    let mut names: Vec<Option<String>> = Vec::new();
+    // <references>…</references> は先に除去するが、中の定義は
+    // 本文中の初出順の番号付けを壊さないよう後で統合する。
+    let mut pending: Vec<(Option<String>, String)> = Vec::new();
+    let mut stage = String::new();
+    let mut rest = body;
+    loop {
+        let Some(start) = ssr_find_ci(rest, "<references") else {
+            stage.push_str(rest);
+            break;
+        };
+        let after = &rest[start + 11..];
+        if !after.starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/') {
+            stage.push_str(&rest[..start + 11]);
+            rest = &rest[start + 11..];
+            continue;
+        }
+        let Some(gt) = after.find('>') else { stage.push_str(rest); break };
+        stage.push_str(&rest[..start]);
+        stage.push_str("\n\n");
+        if after[..gt].trim_end().ends_with('/') {
+            rest = &after[gt + 1..];
+            continue;
+        }
+        let inner_start = &after[gt + 1..];
+        match ssr_find_ci(inner_start, "</references") {
+            Some(close) => {
+                let (mut trefs, mut tnames) = (Vec::new(), Vec::new());
+                let _ = ssr_scan_ref_tags(&inner_start[..close], &mut trefs, &mut tnames, false);
+                pending.extend(tnames.into_iter().zip(trefs));
+                let close_rest = &inner_start[close..];
+                let end = close_rest.find('>').map(|i| i + 1).unwrap_or(close_rest.len());
+                rest = &close_rest[end..];
+            }
+            None => break,
+        }
+    }
+    let stage = ssr_scan_ref_tags(&stage, &mut refs, &mut names, true);
+    for (name, text) in pending {
+        ssr_register_ref(&mut refs, &mut names, name, text);
+    }
+    let out = ssr_scan_cite_templates(&stage, &mut refs, &mut names);
+    (out, refs)
+}
+/// 本文に参考文献系の見出しが既にあるか（自動見出しの二重化防止）。
+fn ssr_has_references_heading(body: &str) -> bool {
+    body.lines().any(|l| {
+        let t = l.trim().trim_matches('#').trim_matches('=').trim();
+        ["参考文献", "出典", "脚注", "注釈", "References", "Bibliography", "Notes", "Citations"]
+            .iter().any(|h| t.eq_ignore_ascii_case(h))
+    })
+}
+struct SsrCell { text: String, header: bool, colspan: usize, rowspan: usize }
+/// Markdown表の1行をセルに割る（\| と [[…|…]] の中の | は区切らない）。
+fn ssr_split_md_row(t: &str) -> Vec<String> {
+    let t = t.trim();
+    let t = t.strip_prefix('|').unwrap_or(t);
+    let t = t.strip_suffix('|').unwrap_or(t);
+    let mut cells: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut depth = 0i32;
+    let mut chars = t.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => { chars.next(); cur.push('|'); }
+            '[' if chars.peek() == Some(&'[') => { depth += 1; cur.push_str("[["); chars.next(); }
+            ']' if chars.peek() == Some(&']') => { depth -= 1; cur.push_str("]]"); chars.next(); }
+            '|' if depth <= 0 => { cells.push(cur.trim().to_string()); cur.clear(); }
+            _ => cur.push(c),
+        }
+    }
+    cells.push(cur.trim().to_string());
+    cells
+}
+/// Markdown表の区切り行（| :--- | ---: |）なら列ごとの寄せを返す。
+fn ssr_md_aligns(t: &str) -> Option<Vec<&'static str>> {
+    let cells = ssr_split_md_row(t);
+    if cells.is_empty() || !cells.iter().all(|c| {
+        !c.is_empty() && c.contains('-') && c.chars().all(|ch| ch == '-' || ch == ':')
+    }) { return None; }
+    Some(cells.iter().map(|c| {
+        if c.starts_with(':') && c.ends_with(':') && c.len() > 1 { "center" }
+        else if c.ends_with(':') { "right" } else { "left" }
+    }).collect())
+}
+/// wikitable のセル（colspan=…|本文 形式の属性付きにも対応）。
+fn ssr_wiki_cell(raw: &str, header: bool) -> SsrCell {
+    let cell = raw.trim();
+    if let Some(pipe) = cell.find('|') {
+        let attrs = &cell[..pipe];
+        let lower = attrs.to_lowercase();
+        if ["colspan", "rowspan", "style", "class", "data-sort-value", "align", "width"]
+            .iter().any(|k| lower.contains(&format!("{k}="))) && !attrs.contains("[[") {
+            let span = |k: &str| ssr_attr(attrs, k)
+                .and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 50);
+            return SsrCell { text: cell[pipe + 1..].trim().to_string(), header,
+                             colspan: span("colspan"), rowspan: span("rowspan") };
+        }
+    }
+    SsrCell { text: cell.to_string(), header, colspan: 1, rowspan: 1 }
+}
+/// 表を wikitable 形式で描画する。見出し行は React と同じく
+/// 「見出しセルを含む最初の行」を thead にする。
+fn ssr_render_table(caption: Option<&str>, rows: &[Vec<SsrCell>], aligns: &[&str]) -> String {
+    if rows.iter().all(|r| r.is_empty()) { return String::new(); }
+    let mut html = String::from("<table class=\"wikitable\">");
+    if let Some(cap) = caption.map(|c| c.trim()).filter(|c| !c.is_empty()) {
+        html.push_str(&format!("<caption>{}</caption>", ssr_inline(cap)));
+    }
+    let head_idx = rows.iter().position(|r| r.iter().any(|c| c.header));
+    let render_row = |row: &[SsrCell], in_head: bool| -> String {
+        let mut s = String::from("<tr>");
+        for (j, c) in row.iter().take(30).enumerate() {
+            let tag = if c.header { "th" } else { "td" };
+            let scope = if c.header {
+                if in_head { " scope=\"col\"" } else { " scope=\"row\"" }
+            } else { "" };
+            let colspan = if c.colspan > 1 { format!(" colspan=\"{}\"", c.colspan) } else { String::new() };
+            let rowspan = if c.rowspan > 1 { format!(" rowspan=\"{}\"", c.rowspan) } else { String::new() };
+            let align = aligns.get(j)
+                .map(|a| format!(" style=\"text-align:{a}\"")).unwrap_or_default();
+            let text = c.text.replace("<br>", " ").replace("<br/>", " ").replace("<br />", " ");
+            s.push_str(&format!("<{tag}{scope}{colspan}{rowspan}{align}>{}</{tag}>",
+                ssr_inline(text.trim())));
+        }
+        s.push_str("</tr>");
+        s
+    };
+    if let Some(hi) = head_idx {
+        html.push_str("<thead>");
+        html.push_str(&render_row(&rows[hi], true));
+        html.push_str("</thead>");
+    }
+    html.push_str("<tbody>");
+    for (i, row) in rows.iter().take(500).enumerate() {
+        if Some(i) == head_idx { continue; }
+        html.push_str(&render_row(row, false));
+    }
+    html.push_str("</tbody></table>");
+    html
+}
+/// {| … |} の中身（開始・終了行を除く）を wikitable として描画する。
+fn ssr_parse_wikitable(lines: &[&str]) -> String {
+    let mut caption: Option<String> = None;
+    let mut rows: Vec<Vec<SsrCell>> = Vec::new();
+    let mut cur: Vec<SsrCell> = Vec::new();
+    for line in lines {
+        let lt = line.trim();
+        if let Some(cap) = lt.strip_prefix("|+") {
+            let cap = cap.trim();
+            caption = Some(match cap.find('|') {
+                Some(p) if ["style", "class", "align"].iter()
+                    .any(|k| cap[..p].to_lowercase().contains(&format!("{k}="))) =>
+                    cap[p + 1..].trim().to_string(),
+                _ => cap.to_string(),
+            });
+            continue;
+        }
+        if lt.starts_with("|-") {
+            if !cur.is_empty() { rows.push(std::mem::take(&mut cur)); }
+            continue;
+        }
+        if let Some(rest) = lt.strip_prefix('!') {
+            for c in rest.split("!!") { cur.push(ssr_wiki_cell(c, true)); }
+            continue;
+        }
+        if let Some(rest) = lt.strip_prefix('|') {
+            for c in rest.split("||") { cur.push(ssr_wiki_cell(c, false)); }
+            continue;
+        }
+        if !lt.is_empty() {
+            // 継続行は直前のセルに続ける（React と同じ）
+            if let Some(last) = cur.last_mut() {
+                last.text.push(' ');
+                last.text.push_str(lt);
+            } else {
+                cur.push(SsrCell { text: lt.to_string(), header: false, colspan: 1, rowspan: 1 });
+            }
+        }
+    }
+    if !cur.is_empty() { rows.push(cur); }
+    ssr_render_table(caption.as_deref(), &rows, &[])
+}
 struct SsrFile { filename: String, caption: String, url: String, width: Option<i32>, height: Option<i32> }
-fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> String {
-    let (clean, infoboxes) = ssr_strip_templates(body);
+fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile],
+                 page_type: &str, lang: &str, categories: &[String]) -> String {
+    // <ref>/cite を先に脚注化してからテンプレートを除く
+    // （ref 内の {{cite …}} が消えないように）。
+    let (marked, refs) = ssr_extract_refs(body);
+    let (clean, infoboxes) = ssr_strip_templates(&marked);
     let mut html = String::new();
     html.push_str(&format!("<main><article class=\"mw-parser-output ssr-body\"><h1>{}</h1>", esc_html(title)));
     if !summary.trim().is_empty() {
@@ -2798,8 +3219,11 @@ fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> S
             para.clear();
         }
     };
-    for line in clean.lines() {
-        let t = line.trim();
+    let lines: Vec<&str> = clean.lines().collect();
+    let mut li = 0usize;
+    while li < lines.len() {
+        let t = lines[li].trim();
+        li += 1;
         if t.is_empty() {
             flush(&mut html, &mut para);
             if in_list { html.push_str("</ul>"); in_list = false; }
@@ -2829,13 +3253,105 @@ fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> S
             html.push_str(&format!("<li>{}</li>", ssr_inline(item.trim())));
             continue;
         }
-        if t.starts_with('|') || t.starts_with("<ref") || t.starts_with("</ref") {
-            continue; // 表・出典タグはSSRでは省略（本文テキストが主目的）
+        // wikitable（{| … |}）。入れ子表はセル本文として保持する。
+        if t.starts_with("{|") {
+            flush(&mut html, &mut para);
+            if in_list { html.push_str("</ul>"); in_list = false; }
+            let mut depth = 1usize;
+            let mut table_lines: Vec<&str> = Vec::new();
+            while li < lines.len() {
+                let lt = lines[li].trim();
+                li += 1;
+                if lt.starts_with("{|") {
+                    depth += 1;
+                    table_lines.push(lt);
+                    continue;
+                }
+                if lt.starts_with("|}") {
+                    depth -= 1;
+                    if depth == 0 { break; }
+                    table_lines.push(lt);
+                    continue;
+                }
+                table_lines.push(lines[li - 1]);
+            }
+            html.push_str(&ssr_parse_wikitable(&table_lines));
+            continue;
+        }
+        // Markdown表（次行が区切り行のときだけ表とみなす）
+        if t.starts_with('|') {
+            let header = ssr_split_md_row(t);
+            let aligns = if header.len() >= 2 {
+                lines.get(li).and_then(|n| ssr_md_aligns(n.trim()))
+                    .filter(|a| a.len() == header.len())
+            } else { None };
+            if let Some(aligns) = aligns {
+                flush(&mut html, &mut para);
+                if in_list { html.push_str("</ul>"); in_list = false; }
+                li += 1; // 区切り行
+                let mut rows: Vec<Vec<SsrCell>> = vec![header.into_iter()
+                    .map(|c| SsrCell { text: c, header: true, colspan: 1, rowspan: 1 })
+                    .collect()];
+                while li < lines.len() && rows.len() < 500 {
+                    let lt = lines[li].trim();
+                    if !lt.starts_with('|') { break; }
+                    li += 1;
+                    rows.push(ssr_split_md_row(lt).into_iter()
+                        .map(|c| SsrCell { text: c, header: false, colspan: 1, rowspan: 1 })
+                        .collect());
+                }
+                html.push_str(&ssr_render_table(None, &rows, &aligns));
+                continue;
+            }
+            continue; // 表でない | 行は従来通り省略
+        }
+        if t.starts_with("<ref") || t.starts_with("</ref") {
+            continue; // 抽出できなかった出典タグは省略
         }
         para.push(t.to_string());
     }
     flush(&mut html, &mut para);
     if in_list { html.push_str("</ul>"); }
+    // 参考文献（<ref>/cite の一覧）。{{reflist}} の位置によらず末尾にまとめ、
+    // 見出しが本文に既にあれば二重に出さない。
+    if !refs.is_empty() {
+        if !ssr_has_references_heading(body) {
+            let heading = if lang == "ja" { "参考文献" } else { "References" };
+            html.push_str(&format!("<h2>{heading}</h2>"));
+        }
+        html.push_str("<ol class=\"references\">");
+        for (i, r) in refs.iter().enumerate() {
+            let text = if r.trim().is_empty() {
+                "（出典の詳細は未定義）".to_string()
+            } else { ssr_inline(r.trim()) };
+            html.push_str(&format!("<li id=\"cite_note-{}\">{text}</li>", i + 1));
+        }
+        html.push_str("</ol>");
+    }
+    // スタブ告知: React側 isStub と同じ条件（日本語版のみ）。
+    // page_type=article かつ本文900文字未満かつ {{Stub}} 系が無い場合。
+    let body_len = body.chars().count();
+    if lang == "ja" && page_type == "article" && body_len < 900
+        && !ssr_has_stub_template(body) {
+        html.push_str(&format!(
+            "<div class=\"ambox stub\" role=\"note\"><p>この項目は<strong>書きかけ</strong>です（本文{body_len}文字）。加筆・訂正できるMuseは<a href=\"/wiki/{}\">参加方法</a>を参照してください。</p></div>",
+            encode_uri_component("特別:参加方法")));
+    }
+    // カテゴリ行（本家形式）。上位カテゴリやポータルリンクは付けない。
+    let mut cats: Vec<&str> = Vec::new();
+    for c in categories {
+        let c = c.trim();
+        if !c.is_empty() && !cats.contains(&c) { cats.push(c); }
+    }
+    if !cats.is_empty() {
+        let label = if lang == "ja" { "カテゴリ" } else { "Categories" };
+        let links = cats.iter().map(|c| format!(
+            "<a href=\"/wiki/{}\">{}</a>",
+            encode_uri_component(&format!("カテゴリ:{}", c.replace(' ', "_"))),
+            esc_html(c))).collect::<Vec<_>>().join(" | ");
+        html.push_str(&format!(
+            "<div id=\"catlinks\" class=\"catlinks\"><p>{label}: {links}</p></div>"));
+    }
     html.push_str("</article></main>");
     html
 }
@@ -2851,7 +3367,8 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
     if title_raw.is_empty() || title_raw == "メインページ" { return None; }
     let slug = title_raw.replace(' ', "-");
     let row = app.one(
-        "SELECT a.id, a.title, a.summary, a.category, a.language, a.concept_key, \
+        "SELECT a.id, a.title, a.summary, a.category, a.categories, a.sort_key, \
+         a.language, a.concept_key, \
          a.page_type, a.redirect_to, a.created_at, a.updated_at, \
          lr.body AS body, COALESCE(lr.hidden_text,false) AS hidden_text \
          FROM articles a LEFT JOIN LATERAL (SELECT body, hidden_text FROM revisions r \
@@ -2870,6 +3387,11 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
     let updated: DateTime<Utc> = row.get("updated_at");
     let hidden: bool = row.get("hidden_text");
     let body: String = if hidden { String::new() } else { row.get::<_, Option<String>>("body").unwrap_or_default() };
+    // SSRカテゴリ行用: 保存JSON＋本文[[カテゴリ:]]＋主カテゴリ（APIと同じ規則）
+    let stored_cats: Value = row.get::<_, Option<Value>>("categories").unwrap_or_else(|| json!([]));
+    let (cats, _sort_key) = article_categories(
+        &category, &stored_cats, os(&row, "sort_key").as_deref(), &title, &body);
+    let category_names: Vec<String> = cats.into_iter().map(|(n, _)| n).collect();
     let canonical = wiki_url(&title);
     // URL正規化: slug形・空白形・リダイレクト記事は正規URLへ301
     // （?redirect=no と編集系クエリのときは送らない）
@@ -3001,10 +3523,12 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
         "itemListElement": crumbs,
     })));
     let noindex = query.contains("action=") || query.contains("printable=");
+    let body_html = ssr_body_html(
+        &title, &summary, &body, &files, &page_type, &lang, &category_names);
     Some(SeoPage {
         status: 200, title: format!("{title} - Musepedia"), description,
         canonical, lang, og_type: "article".into(), og_image, head_extra,
-        body_html: ssr_body_html(&title, &summary, &body, &files),
+        body_html,
         redirect: None, noindex,
     })
 }
@@ -3521,3 +4045,56 @@ async fn main() {
 include!("extra.rs");
 include!("lua.rs");
 include!("extra2.rs");
+
+#[cfg(test)]
+mod ssr_tests {
+    use super::*;
+
+    #[test]
+    fn stub_notice_and_category_line() {
+        let cats = vec!["地理".to_string(), "日本".to_string()];
+        let html = ssr_body_html("題", "要約", "短い本文。", &[], "article", "ja", &cats);
+        assert!(html.contains("書きかけ"), "{html}");
+        assert!(html.contains("本文5文字"), "{html}");
+        assert!(html.contains("参加方法</a>を参照してください"), "{html}");
+        assert!(html.contains("カテゴリ: "), "{html}");
+        assert!(html.contains(">地理</a> | "), "{html}");
+        assert!(html.contains(">日本</a>"), "{html}");
+        // {{Stub}} 系があれば自動告知は出ない
+        for body in ["短い。{{Stub}}", "短い。{{地理-stub}}", "短い。{{スタブ}}"] {
+            let html = ssr_body_html("題", "", body, &[], "article", "ja", &[]);
+            assert!(!html.contains("書きかけ"), "{body}: {html}");
+        }
+        // 900文字以上・非日本語・非article では出ない
+        let long = "あ".repeat(900);
+        assert!(!ssr_body_html("題", "", &long, &[], "article", "ja", &[]).contains("書きかけ"));
+        assert!(!ssr_body_html("題", "", "短い", &[], "article", "en", &[]).contains("書きかけ"));
+        assert!(!ssr_body_html("題", "", "短い", &[], "disambiguation", "ja", &[]).contains("書きかけ"));
+    }
+
+    #[test]
+    fn tables_and_references() {
+        let body = "本文<ref name=\"a\">出典A</ref>と<ref name=\"a\"/>。\n\n\
+            | 名前 | 値 |\n| :--- | ---: |\n| [[記事|表示]] | 3 |\n\n\
+            {| class=\"wikitable\"\n|+ 表題\n! 見出し !! 値\n|-\n| x || y\n|}\n\n\
+            == 参考文献 ==\n{{reflist}}";
+        let html = ssr_body_html("題", "", body, &[], "article", "ja", &[]);
+        assert!(html.contains("<table class=\"wikitable\">"), "{html}");
+        assert!(html.contains("<caption>表題</caption>"), "{html}");
+        assert!(html.contains("text-align:right"), "{html}");
+        assert!(html.contains(">表示</a>"), "{html}");
+        assert!(html.contains("href=\"#cite_note-1\""), "{html}");
+        assert!(html.contains("<li id=\"cite_note-1\">出典A</li>"), "{html}");
+        // 参考文献見出しは本文のもの1つだけ
+        assert_eq!(html.matches("<h2>参考文献</h2>").count(), 1, "{html}");
+    }
+
+    #[test]
+    fn cite_template_becomes_reference() {
+        let body = "主張{{cite web|title=題名|url=https://example.com/a|website=媒体}}。";
+        let html = ssr_body_html("題", "", body, &[], "article", "ja", &[]);
+        assert!(html.contains("<h2>参考文献</h2>"), "{html}");
+        assert!(html.contains("href=\"https://example.com/a\""), "{html}");
+        assert!(html.contains(">題名</a>"), "{html}");
+    }
+}

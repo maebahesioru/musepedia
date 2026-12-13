@@ -9090,15 +9090,8 @@ function ArticleView({
                 <ALink nav={nav} view={{ type: "category", name: c }} className="wiki-link">
                   {c}
                 </ALink>
-                {CATEGORY_PARENTS[c] && (
-                  <span className="text-[var(--dim)]"> （{lbl(L, "parent")}: {categoryParent(c)}）</span>
-                )}
               </span>
             ))}
-            {" ・ "}
-            <ALink nav={nav} view={{ type: "portal", name: a.category}} className="wiki-link">
-              {t(L, "portals")}:{a.category}
-            </ALink>
           </p>
         </div>
       )}
