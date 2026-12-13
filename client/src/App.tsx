@@ -2247,7 +2247,7 @@ function SvgMap({ lat, lon, span, markers, width = 320, height = 220, label }: {
 
 
 /** OpenStreetMap実タイル地図（Leaflet不使用・タイル直接描画）。
- *  タイル利用ポリシー遵守: tile.openstreetmap.org、帰属表示、通常の閲覧範囲のみ取得。
+ *  タイルはCARTO basemaps（voyager）を使用。OSM標準タイルはReferer必須・大量利用不可のため使わない。帰属表示維持。
  *  ズーム（ボタン/ホイール/ダブルクリック/ピンチ）・パン（ドラッグ/矢印キー）対応。
  *  タイルが読めない環境では従来のSVG簡易地図にフォールバックする。 */
 function lonToWorldX(lon: number, zoom: number): number {
@@ -2380,7 +2380,7 @@ function OsmMap({ lat, lon, zoom: initialZoom, markers, width = 320, height = 22
       {tiles.map((t) => (
         <img
           key={t.key}
-          src={`https://tile.openstreetmap.org/${zoom}/${t.x}/${t.y}.png`}
+          src={`https://basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${t.x}/${t.y}.png`}
           alt=""
           width={256}
           height={256}
@@ -2425,7 +2425,7 @@ function OsmMap({ lat, lon, zoom: initialZoom, markers, width = 320, height = 22
       </div>
       <div className="absolute right-0 bottom-0 bg-white/80 px-1.5 py-px text-[11px] text-[#202122]">
         © <a className="underline" target="_blank" rel="noreferrer"
-          href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors
+          href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors © <a className="underline" target="_blank" rel="noreferrer" href="https://carto.com/attributions">CARTO</a>
       </div>
     </div>
   );
@@ -2825,7 +2825,7 @@ function enhanceMaps(root: HTMLElement, lang: string) {
         let img = tileLayer.querySelector<HTMLImageElement>(`img[data-tile-key="${key}"]`);
         if (!img) {
           img = document.createElement("img");
-          img.src = `https://tile.openstreetmap.org/${zoom}/${t.x}/${t.y}.png`;
+          img.src = `https://basemaps.cartocdn.com/rastertiles/voyager/${zoom}/${t.x}/${t.y}.png`;
           img.alt = "";
           img.width = 256;
           img.height = 256;

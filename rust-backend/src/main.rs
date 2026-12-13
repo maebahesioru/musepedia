@@ -2891,7 +2891,9 @@ async fn security_headers(req: Request, next: Next) -> Response {
         ("cross-origin-resource-policy", "same-site"),
     ];
     for (k, v) in pairs {
-        if !h.contains_key(k) {
+        // referrer-policyは上流（プロキシ等）が same-origin を付けていると
+        // クロスオリジン画像へRefererが送られず外部タイル等がブロックされるため常に上書きする
+        if k == "referrer-policy" || !h.contains_key(k) {
             if let Ok(val) = v.parse() { h.insert(header::HeaderName::from_static(k), val); }
         }
     }
