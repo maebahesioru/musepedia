@@ -2884,8 +2884,9 @@ const INFOBOX_TYPES: Record<string, { fields: string; color?: string }> = {
   "Infobox航空機": { fields: tr(UI_LANG, "名前, 画像, 用途, 分類, 製造者, 運用者, 初飛行, 生産数, 運用状況") },
   "Infobox船舶": { fields: tr(UI_LANG, "名前, 画像, 船種, 船籍, 所有者, 建造所, 進水, 就航, 総トン数, 全長, 全幅") },
   "Infobox事件": { fields: tr(UI_LANG, "名前, 画像, 場所, 日付, 概要, 死者, 負傷者") },
-  "Infobox戦争": { fields: tr(UI_LANG, "名前, 画像, 期間, 場所, 結果, 交戦勢力, 指揮官, 戦力, 損害"), color: "#f5deb3" },
-  "Infobox戦闘": { fields: tr(UI_LANG, "名前, 画像, 戦争, 年月日, 場所, 結果, 交戦勢力, 指揮官, 戦力, 損害"), color: "#f5deb3" },
+  "Infobox戦争": { fields: tr(UI_LANG, "conflict, partof, image, caption, date, place, result, combatant1, combatant2, commander1, commander2, strength1, strength2, casualties1, casualties2"), color: "#f5deb3" },
+  "Infobox軍事紛争": { fields: tr(UI_LANG, "conflict, partof, image, caption, date, place, result, combatant1, combatant2, commander1, commander2, strength1, strength2, casualties1, casualties2"), color: "#f5deb3" },
+  "Infobox戦闘": { fields: tr(UI_LANG, "conflict, partof, image, caption, date, place, result, combatant1, combatant2, commander1, commander2, strength1, strength2, casualties1, casualties2"), color: "#f5deb3" },
   "Infobox選挙": { fields: tr(UI_LANG, "名前, 前回, 次回, 選挙日, 投票率, 改選数, 当選者") },
   "Infoboxスポーツ大会": { fields: tr(UI_LANG, "名前, 画像, 開催地, 開催期間, 主催, 参加チーム数, 優勝") },
   "Infoboxソフトウェア": { fields: tr(UI_LANG, "名前, 画像, 作者, 開発元, 初版, 最新版, 対応OS, 種別, ライセンス, 公式サイト") },
@@ -2908,6 +2909,133 @@ const INFOBOX_TYPES: Record<string, { fields: string; color?: string }> = {
   "Infobox賞": { fields: tr(UI_LANG, "名前, 画像, 受賞対象, 主催者, 報酬, 初回") },
 };
 const INFOBOX_NAMES = Object.keys(INFOBOX_TYPES);
+
+/* Infobox本家形式: フィールド名→表示ラベル（ja版Wikipediaの各Infobox準拠）。
+   英語キー（birth_date等）を生表示せず本家ラベルへ変換する。
+   原典: ja.wikipedia.org の各 Template:基礎情報/Infobox 系（CC BY-SA）。 */
+const INFOBOX_LABELS: Record<string, string> = {
+  // 人物
+  birth_date: "生年月日", birth_place: "出生地", death_date: "没年月日", death_place: "没地",
+  death_cause: "死因", nationality: "国籍", citizenship: "市民権", occupation: "職業",
+  spouse: "配偶者", partner: "パートナー", children: "子女", parents: "両親",
+  father: "父", mother: "母", relatives: "親族", education: "学歴", alma_mater: "出身校",
+  employer: "雇用者", known_for: "業績", notable_works: "代表作", awards: "受賞歴",
+  title: "称号", term_start: "在任開始", term_end: "在任終了", predecessor: "前任者",
+  successor: "後任者", party: "政党", office: "役職", height: "身長", weight: "体重",
+  blood_type: "血液型", genre: "ジャンル", years_active: "活動期間", label: "レーベル",
+  instrument: "担当楽器", instruments: "担当楽器", voice_type: "声種", agent: "事務所",
+  // 軍事紛争（Infobox military conflict）
+  conflict: "名称", partof: "戦争", date: "年月日", place: "場所", result: "結果",
+  combatant1: "交戦勢力", combatant2: "交戦勢力", commander1: "指揮官", commander2: "指揮官",
+  strength1: "戦力", strength2: "戦力", casualties1: "損害", casualties2: "損害",
+  territory: "領土の変化", campaign: "作戦", units1: "部隊", units2: "部隊",
+  // 国・自治体
+  conventional_long_name: "正式名称", common_name: "通称", native_name: "現地名",
+  capital: "首都", largest_city: "最大の都市", official_languages: "公用語",
+  government_type: "政体", leader_title1: "元首", leader_name1: "元首",
+  area_km2: "面積", population_estimate: "人口", population_density_km2: "人口密度",
+  currency: "通貨", timezone: "時間帯", calling_code: "国際電話番号", cctld: "ccTLD",
+  subdivision_type: "区分", subdivision_name: "所在地", leader_name: "首長",
+  area_total_km2: "面積", population_total: "人口", elevation_m: "標高",
+  // 生物
+  taxon: "学名", binomial: "学名", regnum: "界", phylum: "門", classis: "綱",
+  ordo: "目", familia: "科", genus: "属", species: "種", authority: "命名者",
+  conservation_status: "保全状況", synonyms: "シノニム",
+  // 映画・書籍・音楽
+  director: "監督", producer: "製作", writer: "脚本", screenplay: "脚本",
+  starring: "出演者", music: "音楽", cinematography: "撮影", editing: "編集",
+  studio: "製作会社", distributor: "配給", released: "公開", runtime: "上映時間",
+  country: "製作国", language: "言語", budget: "製作費", gross: "興行収入",
+  author: "著者", illustrator: "イラスト", publisher: "発行元", pub_date: "発行日",
+  pages: "ページ数", isbn: "ISBN", translator: "翻訳者", artist: "アーティスト",
+  album: "収録アルバム", released_date: "リリース", recorded: "録音", length: "時間",
+  // 駅・河川・山・地理
+  location: "所在地", operator: "運営者", line: "路線", lines: "路線",
+  distance: "キロ程", opened: "開業年月日", passengers: "乗車人員",
+  source1: "水源", mouth: "河口", length_km: "延長", basin_size_km2: "流域面積",
+  discharge: "流量", tributaries: "支流", prominence: "突出度", first_ascent: "初登頂",
+  mountain_range: "山系", coordinates: "座標", elevation: "標高",
+  // 組織・企業・一般
+  founded: "設立", founder: "創業者", headquarters: "本社所在地", industry: "業種",
+  products: "製品", revenue: "売上高", num_employees: "従業員数", website: "ウェブサイト",
+  type: "種類", status: "現在の状態", url: "URL", owner: "所有者", ceo: "代表者",
+  key_people: "代表者", native_name_lang: "現地名", former_name: "旧称",
+  etymology: "語源", motto: "モットー", anthem: "国歌", demonym: "住民呼称",
+  // 日本語キーで本家と表記が異なるもの
+  生誕地: "出生地", 死去日: "没年月日", 死没地: "没地", 出身地: "出生地",
+  最大都市: "最大の都市", 長さ: "延長", 源流: "水源", 関係国: "流域国",
+};
+/* 本家Infoboxの表示順（使用頻度の高い型）。ここに無い項目は元の順で後ろに付く。 */
+const INFOBOX_FIELD_ORDER: Record<string, string[]> = {
+  "Infobox人物": ["生年月日", "birth_date", "出生地", "birth_place", "生誕地", "出身地", "没年月日", "death_date", "死去日", "没地", "death_place", "死没地", "死因", "death_cause", "国籍", "nationality", "職業", "occupation", "称号", "title", "配偶者", "spouse", "子女", "children", "父母", "parents", "学歴", "education", "代表作", "notable_works", "業績", "known_for", "受賞歴", "awards"],
+  "Infobox国": ["正式名称", "conventional_long_name", "英語名", "現地名", "native_name", "首都", "capital", "最大の都市", "最大都市", "largest_city", "公用語", "official_languages", "政体", "government_type", "元首", "leader_name1", "面積", "area_km2", "人口", "population_estimate", "人口密度", "通貨", "currency", "時間帯", "timezone"],
+  "Infobox市区町村": ["所在地", "subdivision_name", "区分", "subdivision_type", "首長", "leader_name", "市長", "面積", "area_total_km2", "人口", "population_total", "人口密度", "標高", "elevation_m"],
+  "Infobox生物": ["学名", "binomial", "分類", "界", "regnum", "門", "phylum", "綱", "classis", "目", "ordo", "科", "familia", "属", "genus", "種", "species", "保全状況", "conservation_status"],
+  "Infobox動物": ["学名", "binomial", "分類", "界", "門", "綱", "目", "科", "属", "種", "保全状況", "conservation_status"],
+  "Infobox植物": ["学名", "binomial", "分類", "界", "門", "綱", "目", "科", "属", "種"],
+  "Infobox映画": ["監督", "director", "脚本", "screenplay", "製作", "producer", "出演者", "starring", "音楽", "music", "撮影", "cinematography", "編集", "editing", "製作会社", "studio", "配給", "distributor", "公開", "released", "上映時間", "runtime", "製作国", "country", "言語", "language", "製作費", "budget", "興行収入", "gross"],
+  "Infobox書籍": ["著者", "author", "イラスト", "illustrator", "発行日", "pub_date", "発行元", "publisher", "ページ数", "pages", "ISBN", "isbn"],
+  "Infobox駅": ["所在地", "location", "所属事業者", "operator", "路線", "line", "キロ程", "distance", "電報略号", "開業年月日", "opened", "乗車人員", "passengers"],
+  "Infobox川": ["水系", "延長", "長さ", "length_km", "流域面積", "basin_size_km2", "水源", "源流", "source1", "河口", "mouth", "流量", "discharge", "流域", "関係国"],
+  "Infobox山": ["標高", "elevation", "所在地", "location", "位置", "coordinates", "山系", "mountain_range", "初登頂", "first_ascent"],
+  "Infobox企業": ["種類", "type", "本社所在地", "headquarters", "設立", "founded", "業種", "industry", "事業内容", "代表者", "key_people", "資本金", "売上高", "revenue", "従業員数", "num_employees", "ウェブサイト", "website"],
+};
+/** Infoboxの行を本家順序に並べ、ラベルを変換する。緯度/経度は座標行に統合。 */
+function infoboxRows(name: string, named: Record<string, string>): { key: string; label: string; value: string }[] {
+  const skip = new Set(["title", "名前", "名称", "題名", "name", "image", "画像", "caption", "説明", "正式名称",
+    "image2", "画像2", "caption2", "説明2", "below", "下部", "footnote", "脚注",
+    "alt", "alt2", "代替テキスト", "imagesize", "image_size", "image_upright", "child", "subbox", "module",
+    "conflict", "flag", "国旗", "image_flag", "image_coat", "国章", "symbol", "latd", "longd"]);
+  const entries = Object.entries(named).filter(([k, v]) => !skip.has(k) && v.trim() !== "");
+  const order = INFOBOX_FIELD_ORDER[name] ?? [];
+  const rank = (k: string) => { const i = order.indexOf(k); return i === -1 ? order.length + 1 : i; };
+  const lat = named["緯度"] ?? named.latitude, lon = named["経度"] ?? named.longitude;
+  const rows: { key: string; label: string; value: string; orig: number }[] = [];
+  entries.forEach(([k, v], i) => {
+    if ((k === "緯度" || k === "latitude") && lat && lon) {
+      rows.push({ key: "座標", label: "座標", value: `北緯${lat}度 東経${lon}度`, orig: i });
+      return;
+    }
+    if (k === "経度" || k === "longitude") { if (lat && lon) return; }
+    rows.push({ key: k, label: INFOBOX_LABELS[k] ?? k, value: v, orig: i });
+  });
+  rows.sort((a, b) => rank(a.key) - rank(b.key) || a.orig - b.orig);
+  return rows.map(({ key, label, value }) => ({ key, label, value }));
+}
+/** 旧形式の戦争Infobox（交戦勢力=A 対 B 等）を本家正式フィールドへ分解する。
+    誤分解を避けるため「 対 」で明示された場合のみ2列に分ける。 */
+function decomposeMilitary(named: Record<string, string>): Record<string, string> {
+  const out = { ...named };
+  const splitVs = (v?: string): [string, string] | null => {
+    if (!v) return null;
+    const m = v.split(/\s+対\s+/);
+    return m.length === 2 && m[0] && m[1] ? [m[0].trim(), m[1].trim()] : null;
+  };
+  const pairs: [string, string, string][] = [
+    ["交戦勢力", "combatant1", "combatant2"], ["指揮官", "commander1", "commander2"],
+  ];
+  for (const [ja, f1, f2] of pairs) {
+    if (!out[f1] && out[ja]) { const sp = splitVs(out[ja]); if (sp) { out[f1] = sp[0]; out[f2] = sp[1]; delete out[ja]; } }
+  }
+  for (const [ja, f1, f2] of [["戦力", "strength1", "strength2"], ["損害", "casualties1", "casualties2"]] as [string, string, string][]) {
+    if (!out[f1] && out[ja]) {
+      const sp = splitVs(out[ja]);
+      if (sp) { out[f1] = sp[0]; out[f2] = sp[1]; delete out[ja]; continue; }
+      // 「イギリス側約45万人、ボーア側約8万8千人」形式: 「、」で2分割し両方に「側」を含む場合のみ
+      const parts = out[ja].split("、");
+      if (parts.length >= 2 && parts[0]?.includes("側") && parts.slice(1).join("、").includes("側")) {
+        out[f1] = (parts[0] ?? "").trim(); out[f2] = parts.slice(1).join("、").trim(); delete out[ja];
+      }
+    }
+  }
+  if (!out.date && out["期間"]) { out.date = out["期間"]; delete out["期間"]; }
+  if (!out.place && out["場所"]) { out.place = out["場所"]; delete out["場所"]; }
+  if (!out.result && out["結果"]) { out.result = out["結果"]; delete out["結果"]; }
+  if (!out.partof && out["戦争"]) { out.partof = out["戦争"]; delete out["戦争"]; }
+  if (!out.conflict && (out["名前"] ?? out["名称"])) out.conflict = (out["名前"] ?? out["名称"]) as string;
+  return out;
+}
+const MILITARY_INFOBOXES = new Set(["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"]);
 
 const TEMPLATE_ALIASES: Record<string, string> = {
   stub: "Stub", スタブ: "Stub", 書きかけ: "Stub",
@@ -2980,7 +3108,7 @@ const TEMPLATE_ALIASES: Record<string, string> = {
   issn: "ISSN", pmid: "PMID", oclc: "OCLC", lccn: "LCCN",
   "birth date": "start date", "end date": "start date", "death date": "start date",
   "use dmy dates": "dateformat", "use mdy dates": "dateformat", "toc limit": "dateformat",
-  "基礎情報": "Infobox", "基礎情報人物": "Infobox人物", "基礎情報組織": "Infobox組織",
+  "基礎情報": "Infobox", "infobox 軍事紛争": "Infobox軍事紛争", "軍事紛争": "Infobox軍事紛争", "基礎情報人物": "Infobox人物", "基礎情報組織": "Infobox組織",
 };
 
 function canonicalTemplate(name: string): string {
@@ -2988,7 +3116,7 @@ function canonicalTemplate(name: string): string {
   const hit = TEMPLATE_ALIASES[n] ?? TEMPLATE_ALIASES[n.toLowerCase()];
   if (hit) return hit;
   const EN_INFOBOX: Record<string, string> = {
-    "infobox military conflict": "Infobox戦争", "infobox war": "Infobox戦争",
+    "infobox war": "Infobox軍事紛争",
     "infobox battle": "Infobox戦闘", "infobox settlement": "Infobox市区町村",
     "infobox country": "Infobox国", "infobox company": "Infobox企業",
     "infobox film": "Infobox映画", "infobox book": "Infobox書籍",
@@ -3016,7 +3144,7 @@ function canonicalTemplate(name: string): string {
     "infobox ethnic group": "Infobox民族", "infobox religion": "Infobox宗教",
     "infobox planet": "Infobox惑星", "infobox animal": "Infobox動物",
     "infobox plant": "Infobox植物", "infobox species": "Infobox生物",
-    "基礎情報戦争": "Infobox戦争", "基礎情報軍事紛争": "Infobox戦争",
+    "基礎情報戦争": "Infobox軍事紛争", "基礎情報軍事紛争": "Infobox軍事紛争", "infobox military conflict": "Infobox軍事紛争",
   };
   if (EN_INFOBOX[n.toLowerCase()]) return EN_INFOBOX[n.toLowerCase()] as string;
   if (/^infobox\b/i.test(n) || n.startsWith("基礎情報")) return "Infobox";
@@ -5437,83 +5565,122 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       return <span key={key} hidden />;
     default: {
       if (INFOBOX_TYPES[name] || name === "Infobox") {
-        const title = args.named.title ?? args.named.名前 ?? args.named.名称 ?? args.named.題名 ?? args.named.name ?? args.named.正式名称 ?? (p[0] && !/^infobox/i.test(p[0]) ? p[0] : undefined) ?? ctx.pageTitle ?? "";
-        const imageName = args.named.image ?? args.named.画像 ?? args.named.国旗;
+        const isMilitary = MILITARY_INFOBOXES.has(name);
+        const named = isMilitary ? decomposeMilitary(args.named) : args.named;
+        const title = named.conflict ?? named.title ?? named.名前 ?? named.名称 ?? named.題名 ?? named.name ?? named.正式名称 ?? (p[0] && !/^infobox/i.test(p[0]) ? p[0] : undefined) ?? ctx.pageTitle ?? "";
+        const imageName = named.image ?? named.画像 ?? named.国旗;
         const imageFile = imageName ? ctx.files.find((f) => f.filename === imageName) : undefined;
-        const below = args.named.below ?? args.named.下部 ?? args.named.footnote ?? args.named.脚注;
-        const caption = args.named.caption ?? args.named.説明;
-        const image2Name = args.named.image2 ?? args.named.画像2;
+        const below = named.below ?? named.下部 ?? named.footnote ?? named.脚注;
+        const caption = named.caption ?? named.説明;
+        const image2Name = named.image2 ?? named.画像2;
         const image2File = image2Name ? ctx.files.find((f) => f.filename === image2Name) : undefined;
-        const caption2 = args.named.caption2 ?? args.named.説明2;
-        const rows = Object.entries(args.named).filter(
-          ([k, v]) =>
-            !["title", "名前", "名称", "題名", "name", "image", "画像", "caption", "説明", "正式名称",
-              "image2", "画像2", "caption2", "説明2", "below", "下部", "footnote", "脚注",
-              "alt", "代替テキスト", "imagesize", "image_size"].includes(k) && v.trim() !== "",
-        );
+        const caption2 = named.caption2 ?? named.説明2;
+        const child = /^(yes|true|1)$/i.test((named.child ?? "").trim());
+        const imgSize = (() => {
+          const m = /^(\d+)(?:x\d+)?(?:px)?$/.exec((named.imagesize ?? named.image_size ?? "").trim());
+          return m ? Math.min(400, Math.max(40, Number(m[1]))) : undefined;
+        })();
         const headColor = INFOBOX_TYPES[name]?.color;
+        const imgFigure = (file: typeof imageFile, cap?: string, alt?: string) => file && fileUrl(file) ? (
+          <figure className="px-2 pt-2">
+            {mediaKind(file) !== "image" ? <MediaPlayer file={file} /> : (
+              <button type="button" className="block w-full" aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", file.filename)}
+                onClick={() => ctx.nav.go({ type: "file", filename: file.filename })}>
+                <img src={fileUrl(file) ?? ""} alt={alt ?? file.caption} className="mx-auto block h-auto bg-white" loading="lazy"
+                  style={imgSize ? { width: imgSize, maxWidth: "100%" } : { width: "100%" }} />
+              </button>
+            )}
+            {cap && <figcaption className="pt-1 pb-1 text-center text-[12.5px] leading-[1.45]">{inline(cap)}</figcaption>}
+          </figure>
+        ) : cap ? (
+          <p className="px-2 pt-2 text-center text-[12.5px] leading-[1.45]">{inline(cap)}</p>
+        ) : null;
+        const pairRow = (label: string, v1?: string, v2?: string) => (v1 || v2) ? (
+          <>
+            <tr className="border-t border-[var(--border-subtle)]">
+              <th scope="col" colSpan={2} className="bg-[var(--surface-2)] px-2 py-1 text-center align-top font-bold">{label}</th>
+            </tr>
+            <tr className="border-t border-[var(--border-subtle)]">
+              <td className="w-1/2 px-2 py-1 align-top">{v1 ? inline(v1) : null}</td>
+              <td className="w-1/2 px-2 py-1 align-top">{v2 ? inline(v2) : null}</td>
+            </tr>
+          </>
+        ) : null;
+        const singleRow = (label: string, v?: string) => v ? (
+          <tr className="border-t border-[var(--border-subtle)]">
+            <th scope="row" className="w-[38%] px-2 py-1 text-start align-top font-bold">{label}</th>
+            <td className="px-2 py-1 align-top">{inline(v)}</td>
+          </tr>
+        ) : null;
+        const militaryKeys = new Set(["partof", "date", "place", "result", "territory",
+          "combatant1", "combatant2", "commander1", "commander2", "units1", "units2",
+          "strength1", "strength2", "casualties1", "casualties2"]);
+        const rows = infoboxRows(name, isMilitary
+          ? Object.fromEntries(Object.entries(named).filter(([k]) => !militaryKeys.has(k)))
+          : named);
         return (
           <aside
             key={key}
             aria-label={tr(UI_LANG, "{0}の情報ボックス", title)}
-            className="infobox my-3 w-full border border-[var(--border)] bg-[var(--surface)] text-[0.92em] md:float-end md:clear-end md:mt-1 md:mb-3 md:ms-4 md:w-[280px]"
+            className={child
+              ? "infobox infobox-child w-full text-[0.92em]"
+              : "infobox my-3 w-full border border-[var(--border)] bg-[var(--surface)] text-[0.92em] md:float-end md:clear-end md:mt-1 md:mb-3 md:ms-4 md:w-[280px]"}
           >
-            <p className="px-2 py-1.5 text-center font-bold" style={headColor ? { background: headColor, color: "#202122" } : undefined}>
-              <span className={headColor ? "" : "bg-[var(--infobox-head)] -mx-2 -my-1.5 block px-2 py-1.5"}>{title}</span>
-            </p>
-            {imageFile && fileUrl(imageFile) && (
-              <figure className="px-2 pt-2">
-                {mediaKind(imageFile) !== "image" ? (
-                  <MediaPlayer file={imageFile} />
-                ) : (
-                  <button
-                    type="button"
-                    className="block w-full"
-                    aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", imageFile.filename)}
-                    onClick={() => ctx.nav.go({ type: "file", filename: imageFile.filename })}
-                  >
-                    <img src={fileUrl(imageFile) ?? ""} alt={args.named.alt ?? args.named.代替テキスト ?? imageFile.caption} className="block h-auto w-full bg-white" loading="lazy" />
-                  </button>
-                )}
-                {caption && (
-                  <figcaption className="pt-1 pb-1 text-center text-[12.5px] leading-[1.45]">
-                    {inline(caption)}
-                  </figcaption>
-                )}
-              </figure>
+            {!child && (
+              <p className="px-2 py-1.5 text-center font-bold" style={headColor ? { background: headColor, color: "#202122" } : undefined}>
+                <span className={headColor ? "" : "bg-[var(--infobox-head)] -mx-2 -my-1.5 block px-2 py-1.5"}>{inline(title)}</span>
+              </p>
             )}
-            {image2File && fileUrl(image2File) && (
-              <figure className="px-2 pt-1">
-                <button
-                  type="button"
-                  className="block w-full"
-                  aria-label={tr(UI_LANG, "ファイル:{0} の説明ページを開く", image2File.filename)}
-                  onClick={() => ctx.nav.go({ type: "file", filename: image2File.filename })}
-                >
-                  <img src={fileUrl(image2File) ?? ""} alt={image2File.caption} className="block h-auto w-full bg-white" loading="lazy" />
-                </button>
-                {caption2 && (
-                  <figcaption className="pt-1 pb-1 text-center text-[12.5px] leading-[1.45]">
-                    {inline(caption2)}
-                  </figcaption>
-                )}
-              </figure>
-            )}
+            {imgFigure(imageFile, caption, named.alt ?? named.代替テキスト)}
+            {imgFigure(image2File, caption2, named.alt2)}
             <table className="w-full border-collapse">
               <tbody>
-                {rows.map(([k, v]) =>
+                {isMilitary && (
+                  <>
+                    {singleRow(tr(UI_LANG, "戦争"), named.partof)}
+                    {singleRow(tr(UI_LANG, "年月日"), named.date)}
+                    {singleRow(tr(UI_LANG, "場所"), named.place)}
+                    {singleRow(tr(UI_LANG, "結果"), named.result)}
+                    {singleRow(tr(UI_LANG, "領土の変化"), named.territory)}
+                    {pairRow(tr(UI_LANG, "交戦勢力"), named.combatant1, named.combatant2)}
+                    {pairRow(tr(UI_LANG, "指揮官"), named.commander1, named.commander2)}
+                    {pairRow(tr(UI_LANG, "部隊"), named.units1, named.units2)}
+                    {pairRow(tr(UI_LANG, "戦力"), named.strength1, named.strength2)}
+                    {pairRow(tr(UI_LANG, "損害"), named.casualties1, named.casualties2)}
+                  </>
+                )}
+                {rows.map(({ key: k, label, value }) =>
                   /^(header|見出し)\d*$/.test(k) ? (
                     <tr key={k} className="border-t border-[var(--border-subtle)]">
                       <th scope="col" colSpan={2} className="bg-[var(--surface-2)] px-2 py-1 text-center align-top font-bold">
-                        {inline(v)}
+                        {inline(value)}
                       </th>
                     </tr>
-                  ) : (
+                  ) : /^(label|data)\d+$/.test(k) ? null : (
                     <tr key={k} className="border-t border-[var(--border-subtle)]">
-                      <th scope="row" className="w-[38%] px-2 py-1 text-start align-top font-bold">{k}</th>
-                      <td className="px-2 py-1 align-top">{inline(v)}</td>
+                      <th scope="row" className="w-[38%] px-2 py-1 text-start align-top font-bold">{label}</th>
+                      <td className="px-2 py-1 align-top">{inline(value)}</td>
                     </tr>
                   ),
+                )}
+                {Array.from({ length: 20 }, (_, i) => i + 1).map((i) => {
+                  const lb = named[`label${i}`], dt = named[`data${i}`];
+                  if (!dt) return null;
+                  return lb ? (
+                    <tr key={`ld${i}`} className="border-t border-[var(--border-subtle)]">
+                      <th scope="row" className="w-[38%] px-2 py-1 text-start align-top font-bold">{inline(lb)}</th>
+                      <td className="px-2 py-1 align-top">{inline(dt)}</td>
+                    </tr>
+                  ) : (
+                    <tr key={`ld${i}`} className="border-t border-[var(--border-subtle)]">
+                      <td colSpan={2} className="px-2 py-1 align-top">{inline(dt)}</td>
+                    </tr>
+                  );
+                })}
+                {(named.module ?? named.subbox) && (
+                  <tr className="border-t border-[var(--border-subtle)]">
+                    <td colSpan={2} className="p-0 align-top">{inline(named.module ?? named.subbox ?? "")}</td>
+                  </tr>
                 )}
                 {below && (
                   <tr className="border-t border-[var(--border-subtle)]">
