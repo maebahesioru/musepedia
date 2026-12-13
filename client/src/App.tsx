@@ -7467,7 +7467,9 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
     .filter((f) => f.mime_type.startsWith("image/")
       && (f.source_url ?? "").includes("commons.wikimedia.org")
       && (f.width ?? 0) > (f.height ?? 0)
-      && !/生成した|AI生成|イメージイラスト/.test(`${f.source_label ?? ""} ${f.caption ?? ""} ${f.description ?? ""}`))
+      && !/生成した|AI生成|イメージイラスト/.test(`${f.source_label ?? ""} ${f.caption ?? ""} ${f.description ?? ""}`)
+      && !f.filename.includes("国旗")
+      && !(f.description ?? "").includes(".svg」より転載"))
     .sort((x, y) => stableHash(x.filename) - stableHash(y.filename));
   const featuredPicture =
     picturePool.length > 0
