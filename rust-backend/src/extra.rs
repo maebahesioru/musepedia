@@ -1335,6 +1335,55 @@ async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
                 }
             }
         }
+        // Infoboxの年月日・時期・期間（戦争・時代など。範囲は開始と終了の両方）
+        for field in ["date", "年月日", "時期", "期間"] {
+            let needle = format!("|{field}=");
+            if let Some(at) = art.body.find(&needle) {
+                let rest = &art.body[at + needle.len()..];
+                let value: String = rest.chars().take_while(|c| *c != '|' && *c != '}').collect();
+                // 値中の YYYY年M月D日 をすべて列挙
+                let mut dates: Vec<(i64, u32, u32)> = Vec::new();
+                let bytes: Vec<char> = value.chars().collect();
+                let mut i = 0;
+                while i < bytes.len() {
+                    if bytes[i].is_ascii_digit() {
+                        let start = i;
+                        while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; }
+                        let num: String = bytes[start..i].iter().collect();
+                        if i < bytes.len() && bytes[i] == '年' && num.len() == 4 {
+                            let year: i64 = num.parse().unwrap_or(0);
+                            let mut j = i + 1;
+                            let ms = j;
+                            while j < bytes.len() && bytes[j].is_ascii_digit() { j += 1; }
+                            if j > ms && j < bytes.len() && bytes[j] == '月' {
+                                let m: u32 = bytes[ms..j].iter().collect::<String>().parse().unwrap_or(0);
+                                let mut k = j + 1;
+                                let ds = k;
+                                while k < bytes.len() && bytes[k].is_ascii_digit() { k += 1; }
+                                if k > ds && k < bytes.len() && bytes[k] == '日' {
+                                    let d: u32 = bytes[ds..k].iter().collect::<String>().parse().unwrap_or(0);
+                                    dates.push((year, m, d));
+                                    i = k;
+                                }
+                            }
+                        }
+                    } else { i += 1; }
+                }
+                for (idx, (year, m, d)) in dates.iter().enumerate() {
+                    if *m != month || *d != day { continue; }
+                    let suffix = if dates.len() >= 2 && idx == 0 { "が始まる" }
+                        else if dates.len() >= 2 { "が終わる" } else { "" };
+                    let text = format!("{}{}", art.title, suffix);
+                    if seen_texts.insert(text.clone()) {
+                        entries.push(json!({
+                            "kind": "event", "year": year, "text": text,
+                            "author": art.last_author, "source_slug": art.slug,
+                            "source_title": art.title, "language": art.language,
+                        }));
+                    }
+                }
+            }
+        }
         for line in art.body.split('\n') {
             let trimmed = line.trim();
             // テンプレート・表・カテゴリ・見出し行は対象外（空文字や住所の誤抽出を防ぐ）

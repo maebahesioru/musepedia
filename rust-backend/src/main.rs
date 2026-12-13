@@ -2817,6 +2817,8 @@ async fn main() {
         .route("/api/files", get(|State(app): State<Shared>| async move {
             let arts = load_arts_cached(&app).await?;
             Ok::<_, Err>(Json(json!({ "files": load_files(&app, &arts).await? })))
+        }).post(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
+            rest_action(&app, &headers, addr, "uploadImage", body).await
         }))
         .route("/api/files/{filename}", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(filename): Path<String>| async move {
@@ -2829,6 +2831,8 @@ async fn main() {
                     "day": q.get("day").and_then(|v| v.parse::<i64>().ok()),
                     "language": q.get("language"),
                 })).await
+            }).put(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
+                rest_action(&app, &headers, addr, "setOnThisDay", body).await
             }))
         .route("/api/recent-changes", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
