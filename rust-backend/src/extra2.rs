@@ -765,7 +765,7 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
             })).collect::<Vec<_>>() })).into_response()
         }
         "query" => mw_query(app, &ctx, &arts, &arts_all, headers).await,
-        "edit" | "move" | "delete" | "rollback" => {
+        "edit" | "move" | "delete" | "rollback" | "protect" | "block" | "unblock" | "watch" | "unwatch" | "thank" | "upload" => {
             if *method != Method::POST {
                 return mw_error_response(405, "mustbeposted",
                     "書き込みアクションはPOSTで送信してください".to_string());
@@ -1102,6 +1102,127 @@ async fn mw_write(app: &Shared, ctx: &MwCtx, arts: &[&Art], action: &str) -> Res
                 Ok(v) => Json(json!({ "rollback": {
                     "title": art.title, "revid": v["version"],
                 }})).into_response(),
+                Err(e) => mw_map_error(e),
+            }
+        }
+        "protect" => {
+            // 本家 action=protect: protections=edit=sysop|move=sysop / expiry / reason。
+            // Musepediaの保護は単段階（管理トークンのみ編集可）のため、
+            // edit=sysop系の指定を保護ON、edit=all系を保護解除として扱う。
+            let title = ctx.param("title").map(|t| t.replace('_', " "));
+            let pageid = ctx.param("pageid").and_then(|v| v.parse::<i64>().ok());
+            let existing = match (&title, pageid) {
+                (_, Some(pid)) => arts.iter().copied().find(|a| a.id == pid),
+                (Some(t), _) => mw_find(arts, t),
+                _ => None,
+            };
+            let Some(art) = existing else {
+                return mw_error_response(404, "missingtitle",
+                    "ページが見つかりません".to_string());
+            };
+            let protections = ctx.param("protections").unwrap_or("");
+            let unprotect = protections.split('|').any(|kv| {
+                let mut it = kv.split('=');
+                matches!((it.next(), it.next()), (Some("edit"), Some("all" | "")))
+            });
+            let action_name = if unprotect { "unprotectArticle" } else { "protectArticle" };
+            let args = json!({ "slug": art.slug,
+                "reason": ctx.param("reason").unwrap_or("MediaWiki API経由の保護設定") });
+            match run_action(app, action_name, &args, &id, &ctx.ip).await {
+                Ok(_) => Json(json!({ "protect": {
+                    "title": art.title,
+                    "reason": ctx.param("reason").unwrap_or(""),
+                    "protections": [{ "edit": if unprotect { "all" } else { "sysop" },
+                        "expiry": ctx.param("expiry").unwrap_or("infinity") }],
+                }})).into_response(),
+                Err(e) => mw_map_error(e),
+            }
+        }
+        "block" | "unblock" => {
+            // 本家 action=block/unblock（管理トークンのみ）。user=対象Muse名。
+            if !id.as_ref().map(|i| i.admin).unwrap_or(false) {
+                return mw_error_response(403, "permissiondenied",
+                    "ブロック操作は管理トークンのみ実行できます".to_string());
+            }
+            let Some(user) = ctx.param("user").map(|u| u.replace('_', " ")) else {
+                return mw_error_response(400, "invalidparam", "user が必要です".to_string());
+            };
+            let reason = ctx.param("reason").unwrap_or("");
+            let result = if action == "block" {
+                let hours = ctx.param("expiry").and_then(|e| {
+                    if e == "never" || e == "infinity" || e == "indefinite" { None }
+                    else { e.trim_end_matches(" hours").trim_end_matches(" hour")
+                        .parse::<f64>().ok() }
+                });
+                block_muse(app, &user, reason, hours, true).await
+            } else {
+                unblock_muse(app, &user, Some(reason)).await
+            };
+            match result {
+                Ok(_) => Json(json!({ action: { "user": user, "reason": reason } })).into_response(),
+                Err(e) => mw_map_error(e),
+            }
+        }
+        "watch" | "unwatch" => {
+            // 本家 action=watch/unwatch: titles（パイプ区切り複数可）。
+            let titles: Vec<String> = ctx.param("titles").unwrap_or("")
+                .split('|').filter(|t| !t.is_empty())
+                .map(|t| t.replace('_', " ")).collect();
+            if titles.is_empty() {
+                return mw_error_response(400, "invalidparam", "titles が必要です".to_string());
+            }
+            let mut results = Vec::new();
+            for title in &titles {
+                let Some(art) = mw_find(arts, title) else {
+                    results.push(json!({ "title": title, "missing": "" }));
+                    continue;
+                };
+                let action_name = if action == "watch" { "watchArticle" } else { "unwatchArticle" };
+                match run_action(app, action_name,
+                    &json!({ "slug": art.slug }), &id, &ctx.ip).await {
+                    Ok(_) => {
+                        let key = if action == "watch" { "watched" } else { "unwatched" };
+                        results.push(json!({ "title": art.title, key: "" }));
+                    }
+                    Err(e) => return mw_map_error(e),
+                }
+            }
+            Json(json!({ action: results })).into_response()
+        }
+        "thank" => {
+            // 本家 action=thank: rev=版ID（Musepediaでは slug + version）。
+            let title = ctx.param("title").map(|t| t.replace('_', " "));
+            let version = ctx.param("rev").and_then(|v| v.parse::<i64>().ok())
+                .or_else(|| ctx.param("version").and_then(|v| v.parse::<i64>().ok()));
+            let Some(art) = title.as_deref().and_then(|t| mw_find(arts, t)) else {
+                return mw_error_response(404, "missingtitle",
+                    "ページが見つかりません（title が必要です）".to_string());
+            };
+            let version = version.unwrap_or(art.version as i64);
+            match run_action(app, "thankRevision",
+                &json!({ "slug": art.slug, "version": version }), &id, &ctx.ip).await {
+                Ok(_) => Json(json!({ "thank": { "success": 1 } })).into_response(),
+                Err(e) => mw_map_error(e),
+            }
+        }
+        "upload" => {
+            // 本家 action=upload: filename + file（base64）/ url。
+            // Musepediaの uploadImage（filename/caption/description/source_label/license）へ委譲。
+            let Some(filename) = ctx.param("filename") else {
+                return mw_error_response(400, "invalidparam", "filename が必要です".to_string());
+            };
+            let mut args = json!({
+                "filename": filename,
+                "caption": ctx.param("comment").unwrap_or(filename),
+                "description": ctx.param("text").filter(|t| !t.is_empty()).unwrap_or(filename),
+                "source_label": ctx.param("source_label").unwrap_or("MediaWiki API経由のアップロード"),
+                "license": ctx.param("license").filter(|t| !t.is_empty()).unwrap_or("未指定"),
+            });
+            if let Some(data) = ctx.param("file") { args["data_base64"] = json!(data); }
+            if let Some(url) = ctx.param("url") { args["media_url"] = json!(url); }
+            match run_action(app, "uploadImage", &args, &id, &ctx.ip).await {
+                Ok(v) => Json(json!({ "upload": {
+                    "result": "Success", "filename": filename, "detail": v } })).into_response(),
                 Err(e) => mw_map_error(e),
             }
         }
