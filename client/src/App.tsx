@@ -8552,7 +8552,7 @@ function ArticleView({
         </p>
       )}
 
-      <div className="relative mt-2 hidden flex-wrap items-center justify-end gap-x-4 gap-y-1 text-[0.9em] md:flex">
+      <div className="relative mt-2 flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-[0.9em]">
         <button
           type="button"
           aria-expanded={toolsOpen}
