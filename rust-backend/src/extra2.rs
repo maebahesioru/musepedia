@@ -1025,14 +1025,16 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                     let args = json!({
                         "query": srsearch,
                         "language": if ctx.lang == "all" { Value::Null } else { json!(ctx.lang) },
+                        "limit": limit, "offset": offset,
                     });
                     match run_action(app, "searchArticles", &args, &ctx.identity, &ctx.ip).await {
                         Ok(v) => {
                             let results = v["results"].as_array().cloned().unwrap_or_default();
+                            let total = v["total"].as_u64().unwrap_or(results.len() as u64) as usize;
                             query.insert("searchinfo".into(),
-                                json!({ "totalhits": results.len() }));
+                                json!({ "totalhits": total }));
                             query.insert("search".into(), json!(results.iter()
-                                .skip(offset).take(limit).map(|r| {
+                                .map(|r| {
                                     let bytes = r["bytes"].as_i64().unwrap_or(0);
                                     json!({
                                         "ns": mw_ns(r["article"]["title"].as_str().unwrap_or("")),
@@ -1043,7 +1045,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                                         "timestamp": r["article"]["updated_at"],
                                     })
                                 }).collect::<Vec<_>>()));
-                            if offset + limit < results.len() {
+                            if offset + limit < total {
                                 continue_map.insert("sroffset".into(), json!(offset + limit));
                             }
                         }

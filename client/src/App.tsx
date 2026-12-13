@@ -8469,7 +8469,7 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
   const [page, setPage] = useState(0);
   const search = useQuery({
     queryKey: ["search", query, category, language],
-    queryFn: () => api.searchArticles({ query, category, language }),
+    queryFn: () => api.searchArticles({ query, category, language, limit: 200 }),
   });
   const raw = search.data?.results ?? [];
   const nsCounts = new Map<NamespaceKey, number>();
@@ -8519,7 +8519,10 @@ function SearchView({ home, query, nav }: { home: Home; query: string; nav: Nav 
         {search.isPending
           ? tr(UI_LANG, "検索中…")
           : results.length > 0
-            ? tr(UI_LANG, "検索結果 {0} - {1} / {2} 件", safePage * pageSize + 1, safePage * pageSize + pageResults.length, results.length)
+            ? tr(UI_LANG, "検索結果 {0} - {1} / {2} 件", safePage * pageSize + 1, safePage * pageSize + pageResults.length, results.length) +
+              ((search.data?.total ?? results.length) > raw.length
+                ? tr(UI_LANG, "（全{0}件中上位{1}件を表示）", search.data?.total ?? 0, raw.length)
+                : "")
             : tr(UI_LANG, "検索結果は0件です")}
         <span className="ml-2 text-[0.9em] text-[var(--dim)]">{tr(UI_LANG, "タイトル・要約・本文・カテゴリを横断検索しています。演算子: intitle: incategory: insource: hastemplate: prefix: filetype: OR -除外 \"フレーズ\"")}</span>
       </p>

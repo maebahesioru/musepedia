@@ -2669,15 +2669,24 @@ async fn main() {
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
                 rest_action(&app, &headers, addr, "searchArticles", json!({
                     "query": q.get("q").cloned().unwrap_or_default(),
-                    "category": q.get("category"), "language": q.get("language"),
+                    "category": q.get("category"),
+                    // 言語分離: 既定はja（language=allで全言語）
+                    "language": q.get("language").cloned().unwrap_or_else(|| "ja".to_string()),
+                    "limit": q.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                    "offset": q.get("offset").and_then(|v| v.parse::<i64>().ok()),
                 })).await
             }))
-        .route("/api/categories", get(|State(app): State<Shared>| async move {
-            let arts = load_arts(&app).await?;
+        .route("/api/categories", get(|State(app): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
+            // 言語分離: 既定はja（language=allで全言語）
+            let language = q.get("language").map(|l| l.to_lowercase())
+                .unwrap_or_else(|| "ja".to_string());
+            let arts: Vec<Art> = load_arts(&app).await?.into_iter()
+                .filter(|a| language == "all" || a.language.to_lowercase() == language)
+                .collect();
             let mut categories: Vec<String> = arts.iter()
                 .flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
             categories.sort(); categories.dedup();
-            Ok::<_, Err>(Json(json!({ "categories": categories, "category_tree": category_tree(&arts) })))
+            Ok::<_, Err>(Json(json!({ "categories": categories, "category_tree": category_tree(&arts), "language": language })))
         }))
         .route("/api/users", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {

@@ -1964,6 +1964,8 @@ async fn act_search_full(app: &Shared, args: &Value) -> R<Value> {
     }
     let category = arg_str(args, "category");
     let language = arg_str(args, "language").map(|l| l.to_lowercase());
+    let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
+    let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
     let arts = load_arts(app).await?;
     let filtered: Vec<&Art> = arts.iter().filter(|a| {
         if let Some(cat) = &category {
@@ -1974,9 +1976,9 @@ async fn act_search_full(app: &Shared, args: &Value) -> R<Value> {
         }
         true
     }).collect();
-    if query.is_empty() {
-        let results: Vec<Value> = filtered.iter().map(|a| search_result_json(a, 0, &[], &a.summary)).collect();
-        return Ok(json!({ "results": results }));
+    if query.trim().is_empty() {
+        // 空クエリで全件（2MB超）を返さない
+        return Ok(json!({ "results": [], "total": 0, "limit": limit, "offset": offset }));
     }
     let tokens = search_tokens(&query);
     let mut parser = SearchParser { tokens, pos: 0, depth: 0 };
@@ -2029,10 +2031,11 @@ async fn act_search_full(app: &Shared, args: &Value) -> R<Value> {
         }
     }
     scored.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.updated_at.cmp(&a.0.updated_at)));
-    let results: Vec<Value> = scored.iter().map(|(a, score, matched)| {
+    let total = scored.len();
+    let results: Vec<Value> = scored.iter().skip(offset).take(limit).map(|(a, score, matched)| {
         search_result_json(a, *score, matched, &search_snippet(a, &terms))
     }).collect();
-    Ok(json!({ "results": results }))
+    Ok(json!({ "results": results, "total": total, "limit": limit, "offset": offset }))
 }
 fn search_result_json(a: &Art, score: i64, matched: &[String], snippet: &str) -> Value {
     json!({
