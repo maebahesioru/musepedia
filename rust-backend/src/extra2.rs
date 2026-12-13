@@ -124,14 +124,19 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                 with_body(json!({ "request_id": seg(1).parse::<i64>().ok() }))).await
         }
         ("GET", "sandbox") => {
+            let interval = env_usize("MUSEPEDIA_SANDBOX_RESET_INTERVAL_HOURS", 24).max(1) as i64;
+            let next_reset = sandbox_reset_boundary(Utc::now(), interval)
+                + chrono::Duration::hours(interval);
             match load_art(app, SANDBOX_SLUG).await {
                 Ok(art) => Json(json!({
                     "slug": art.slug, "title": art.title, "body": art.body,
                     "version": art.version, "updated_at": iso(art.updated_at),
+                    "next_reset_at": iso(next_reset), "interval_hours": interval,
                 })).into_response(),
                 Err(_) => Json(json!({
                     "slug": SANDBOX_SLUG, "title": "Musepedia:サンドボックス",
                     "body": seeds()["sandbox_initial_body"], "version": 0,
+                    "next_reset_at": iso(next_reset), "interval_hours": interval,
                 })).into_response(),
             }
         }

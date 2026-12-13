@@ -175,6 +175,7 @@ function fmtNum(n: number): string {
 
 function fmtDateLang(iso: string, lang: string): string {
   const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "—";
   if (lang === "ja") {
     return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 (${"日月火水木金土"[d.getDay()]}) ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   }
@@ -186,6 +187,7 @@ function fmtDateLang(iso: string, lang: string): string {
 }
 
 function fmtNumLang(n: number, lang: string): string {
+  if (n == null || Number.isNaN(n)) return "—";
   try {
     return new Intl.NumberFormat(lang).format(n);
   } catch {
@@ -13230,8 +13232,9 @@ function SandboxView({ nav }: { nav: Nav }) {
       return (await res.json()) as { next_reset_at: string; interval_hours: number };
     },
   });
-  const nextReset = info.data
-    ? new Date(info.data.next_reset_at).toLocaleString("ja-JP", {
+  const nextResetDate = info.data?.next_reset_at ? new Date(info.data.next_reset_at) : null;
+  const nextReset = nextResetDate && !Number.isNaN(nextResetDate.getTime())
+    ? nextResetDate.toLocaleString("ja-JP", {
         timeZone: "Asia/Tokyo", year: "numeric", month: "numeric", day: "numeric",
         hour: "2-digit", minute: "2-digit",
       }) + "（JST）"
