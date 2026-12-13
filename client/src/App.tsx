@@ -10243,7 +10243,7 @@ function ArticleSpecialView({
         kind === "md"
           ? `# ${target.title}\n\n${plainSummary(target.summary)}\n\n${data.body}\n\n## 参考文献\n${data.sources.map((x) => `- ${x.label}${x.url ? ` ${x.url}` : ""}`).join("\n")}\n`
           : kind === "html"
-            ? `<!doctype html>\n<html lang="${target.language}"><head><meta charset="utf-8"><title>${esc(target.title)} - Musepedia</title></head>\n<body><h1>${esc(target.title)}</h1><p>${esc(plainSummary(target.summary))}</p><pre>${esc(data.body)}</pre><p>{tr(UI_LANG, "出典:")} <a href="${url}">${url}</a></p></body></html>\n`
+            ? `<!doctype html>\n<html lang="${target.language}"><head><meta charset="utf-8"><title>${esc(target.title)} - Musepedia</title></head>\n<body><h1>${esc(target.title)}</h1><p>${esc(plainSummary(target.summary))}</p><pre>${esc(data.body)}</pre><p>${tr(UI_LANG, "出典:")} <a href="${url}">${url}</a></p></body></html>\n`
             : `<?xml version="1.0" encoding="UTF-8"?>\n<mediawiki><page><title>${esc(target.title)}</title><id>${target.id}</id>${data.revisions.map((r) => `<revision><version>${r.version}</version><author>${esc(r.author)}</author><timestamp>${r.created_at}</timestamp><comment>${esc(r.edit_summary)}</comment><text>${esc(r.body)}</text></revision>`).join("")}</page></mediawiki>\n`;
       const blobUrl = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
       const link = document.createElement("a");

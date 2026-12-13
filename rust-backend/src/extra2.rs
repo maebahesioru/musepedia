@@ -506,8 +506,13 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
             let search = ctx.param("search").unwrap_or("").to_string();
             let limit = ctx.limit("limit", 10, 500);
             let needle = search.to_lowercase();
+            // 本家準拠: namespace既定は0（標準名前空間のみ）
+            let namespaces: HashSet<i64> = ctx.param("namespace")
+                .map(|v| v.split('|').filter_map(|x| x.parse().ok()).collect())
+                .unwrap_or_else(|| [0].into_iter().collect());
             let hits: Vec<&Art> = arts.iter().copied()
-                .filter(|a| a.title.to_lowercase().contains(&needle)).take(limit).collect();
+                .filter(|a| namespaces.contains(&mw_ns(&a.title))
+                    && a.title.to_lowercase().contains(&needle)).take(limit).collect();
             Json(json!([
                 search,
                 hits.iter().map(|a| a.title.clone()).collect::<Vec<_>>(),
@@ -902,6 +907,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
 {
     let mut query = Map::new();
     let mut continue_map = Map::new();
+    let mut warnings: Vec<String> = Vec::new();
     if let Some(meta) = ctx.param("meta") {
         for m in meta.split('|') {
             match m {
@@ -937,11 +943,17 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                     if siprop.contains("namespaces") {
                         let mut ns = Map::new();
                         for (id, name, canonical) in [
-                            (-1, "特別", "Special"), (0, "", ""), (1, "ノート", "Talk"),
-                            (2, "利用者", "User"), (4, "Musepedia", "Project"),
-                            (6, "ファイル", "File"), (10, "Template", "Template"),
-                            (12, "ヘルプ", "Help"), (14, "カテゴリ", "Category"),
-                            (100, "ポータル", "Portal"), (828, "モジュール", "Module"),
+                            (-2, "メディア", "Media"), (-1, "特別", "Special"),
+                            (0, "", ""), (1, "ノート", "Talk"),
+                            (2, "利用者", "User"), (3, "利用者・トーク", "User talk"),
+                            (4, "Musepedia", "Project"), (5, "Musepedia・ノート", "Project talk"),
+                            (6, "ファイル", "File"), (7, "ファイル・ノート", "File talk"),
+                            (8, "MediaWiki", "MediaWiki"), (9, "MediaWiki・ノート", "MediaWiki talk"),
+                            (10, "テンプレート", "Template"), (11, "Template・ノート", "Template talk"),
+                            (12, "ヘルプ", "Help"), (13, "ヘルプ・ノート", "Help talk"),
+                            (14, "カテゴリ", "Category"), (15, "カテゴリ・ノート", "Category talk"),
+                            (100, "ポータル", "Portal"), (101, "ポータル・ノート", "Portal talk"),
+                            (828, "モジュール", "Module"), (829, "モジュール・ノート", "Module talk"),
                         ] {
                             ns.insert(id.to_string(), json!({
                                 "id": id, "case": "first-letter",
@@ -1011,7 +1023,8 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                         Err(e) => return mw_map_error(e),
                     }
                 }
-                _ => {}
+                other => warnings.push(format!(
+                    "Unrecognized value for parameter \"meta\": {other}")),
             }
         }
     }
@@ -1327,7 +1340,8 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                         Err(e) => return mw_map_error(e),
                     }
                 }
-                _ => {}
+                other => warnings.push(format!(
+                    "Unrecognized value for parameter \"list\": {other}")),
             }
         }
     }
@@ -1336,7 +1350,98 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
         .map(|t| t.split('|').map(|v| v.to_string()).collect()).unwrap_or_default();
     let pageids: Vec<i64> = ctx.param("pageids")
         .map(|t| t.split('|').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
-    if !titles.is_empty() || !pageids.is_empty() || ctx.params.contains_key("prop") {
+    let revids: Vec<i64> = ctx.param("revids")
+        .map(|t| t.split('|').filter_map(|v| v.parse().ok()).collect()).unwrap_or_default();
+    // generator: list系の結果をprop対象ページにする（本家互換の主要分）
+    let mut generator_arts: Vec<&Art> = Vec::new();
+    if let Some(generator) = ctx.param("generator") {
+        match generator {
+            "search" => {
+                let args = json!({
+                    "query": ctx.param("gsrsearch").unwrap_or(""),
+                    "language": if ctx.lang == "all" { Value::Null } else { json!(ctx.lang) },
+                    "limit": ctx.limit("gsrlimit", 10, 50),
+                    "offset": ctx.offset("gsroffset"),
+                });
+                match run_action(app, "searchArticles", &args, &ctx.identity, &ctx.ip).await {
+                    Ok(v) => {
+                        if let Some(results) = v["results"].as_array() {
+                            for r in results {
+                                if let Some(id) = r["article"]["id"].as_i64() {
+                                    if let Some(a) = arts.iter().copied().find(|a| a.id == id) {
+                                        generator_arts.push(a);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => return mw_map_error(e),
+                }
+            }
+            "allpages" => {
+                let prefix = ctx.param("gapprefix").unwrap_or("").to_lowercase();
+                let ns: Option<i64> = ctx.param("gapnamespace").and_then(|v| v.parse().ok());
+                let limit = ctx.limit("gaplimit", 10, 50);
+                let mut sorted: Vec<&Art> = arts.iter().copied()
+                    .filter(|a| ns.map(|n| mw_ns(&a.title) == n).unwrap_or(true)
+                        && a.title.to_lowercase().starts_with(&prefix))
+                    .collect();
+                sorted.sort_by(|a, b| a.title.cmp(&b.title));
+                generator_arts = sorted.into_iter().take(limit).collect();
+            }
+            "categorymembers" => {
+                let cat = ctx.param("gcmtitle").unwrap_or("")
+                    .trim_start_matches("カテゴリ:").trim_start_matches("Category:")
+                    .replace('_', " ");
+                let limit = ctx.limit("gcmlimit", 10, 50);
+                generator_arts = arts.iter().copied()
+                    .filter(|a| a.categories.iter().any(|(n, _)| n.eq_ignore_ascii_case(&cat)))
+                    .take(limit).collect();
+            }
+            "random" => {
+                let ns: Option<i64> = ctx.param("grnnamespace").and_then(|v| v.parse().ok());
+                let limit = ctx.limit("grnlimit", 1, 20);
+                let mut pool: Vec<&Art> = arts.iter().copied()
+                    .filter(|a| a.page_type == "article"
+                        && ns.map(|n| mw_ns(&a.title) == n).unwrap_or(true))
+                    .collect();
+                // 簡易シャッフル（時刻シード）
+                let mut seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64).unwrap_or(1);
+                for i in (1..pool.len()).rev() {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    pool.swap(i, (seed >> 33) as usize % (i + 1));
+                }
+                generator_arts = pool.into_iter().take(limit).collect();
+            }
+            "links" | "categories" | "images" | "templates" => {
+                for title in &titles {
+                    if let Some(a) = mw_find(arts, title) {
+                        let names: Vec<String> = match generator {
+                            "links" => extract_links(&a.body),
+                            "categories" => a.categories.iter()
+                                .map(|(n, _)| format!("カテゴリ:{n}")).collect(),
+                            "templates" => extract_templates(&a.body).iter()
+                                .map(|n| format!("Template:{n}")).collect(),
+                            _ => Vec::new(),
+                        };
+                        for name in names.iter().take(ctx.limit("gpllimit", 10, 50)) {
+                            if let Some(t) = mw_find(arts, name) {
+                                if !generator_arts.iter().any(|x| x.id == t.id) {
+                                    generator_arts.push(t);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            other => warnings.push(format!(
+                "Unrecognized value for parameter \"generator\": {other}")),
+        }
+    }
+    if !titles.is_empty() || !pageids.is_empty() || !revids.is_empty()
+        || !generator_arts.is_empty() || ctx.params.contains_key("prop") {
         let props: HashSet<String> = ctx.param("prop")
             .map(|p| p.split('|').map(|v| v.to_string()).collect()).unwrap_or_default();
         let mut pages: Vec<Value> = Vec::new();
@@ -1362,6 +1467,34 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
             let found = arts.iter().copied().find(|a| a.id == *pid);
             targets.push((found.map(|a| a.title.clone()).unwrap_or_default(), found));
         }
+        for a in &generator_arts {
+            targets.push((a.title.clone(), Some(a)));
+        }
+        if !revids.is_empty() {
+            // revidは版番号（prop=revisionsのrevidと同体系）。該当版を持つ記事を対象にする
+            let versions: Vec<i32> = revids.iter().map(|v| *v as i32).collect();
+            if let Ok(rows) = app.query(
+                "SELECT DISTINCT article_id FROM revisions WHERE version = ANY($1)",
+                &[&versions]).await {
+                for r in rows {
+                    let aid: i64 = r.get("article_id");
+                    if let Some(a) = arts.iter().copied().find(|a| a.id == aid) {
+                        if !targets.iter().any(|(_, f)| f.map(|x| x.id) == Some(aid)) {
+                            targets.push((a.title.clone(), Some(a)));
+                        }
+                    }
+                }
+            }
+        }
+        const KNOWN_PROPS: &[&str] = &["info", "extracts", "categories", "links",
+            "langlinks", "imageinfo", "revisions", "pageimages", "templates",
+            "coordinates", "description", "pageprops", "contributors", "redirects"];
+        for prop in &props {
+            if !KNOWN_PROPS.contains(&prop.as_str()) {
+                warnings.push(format!(
+                    "Unrecognized value for parameter \"prop\": {prop}"));
+            }
+        }
         for (display, found) in targets {
             match found {
                 None => {
@@ -1374,7 +1507,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                     if let (Some(name), true) = (file_name, props.contains("imageinfo")) {
                         if let Ok(Some(row)) = app.one(
                             "SELECT * FROM files WHERE filename=$1", &[&name]).await {
-                            page = json!({ "pageid": -1, "ns": 6, "title": display });
+                            page = json!({ "pageid": row.get::<_, i64>("id"), "ns": 6, "title": display });
                             page["imageinfo"] = json!([mw_imageinfo(app, ctx, &row).await]);
                         }
                     }
@@ -1450,11 +1583,14 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                             .map(|p| p.split('|').map(|v| v.to_string()).collect())
                             .unwrap_or_else(|| ["ids", "timestamp", "user", "comment", "content"]
                                 .iter().map(|s| s.to_string()).collect());
+                        let rev_filter: Vec<i32> = revids.iter().map(|v| *v as i32).collect();
                         match app.query(
                             "SELECT version, author, edit_summary, body, created_at, \
                              hidden_text, hidden_summary, hidden_author FROM revisions \
-                             WHERE article_id=$1 ORDER BY version DESC LIMIT $2",
-                            &[&a.id, &limit]).await {
+                             WHERE article_id=$1 \
+                               AND (cardinality($3::int[]) = 0 OR version = ANY($3)) \
+                             ORDER BY version DESC LIMIT $2",
+                            &[&a.id, &limit, &rev_filter]).await {
                             Ok(revs) => {
                                 let admin = ctx.identity.as_ref()
                                     .map(|i| i.admin).unwrap_or(false);
@@ -1517,9 +1653,16 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
             query.insert("pages".into(), json!(pages));
         } else {
             let mut obj = Map::new();
-            for page in pages {
-                let key = page["pageid"].as_i64().map(|id| id.to_string())
-                    .unwrap_or_else(|| "-1".to_string());
+            let mut missing_seq = 0i64;
+            for mut page in pages {
+                let key = match page["pageid"].as_i64() {
+                    Some(id) => id.to_string(),
+                    None => {
+                        missing_seq -= 1;
+                        page["pageid"] = json!(missing_seq);
+                        missing_seq.to_string()
+                    }
+                };
                 obj.insert(key, page);
             }
             query.insert("pages".into(), Value::Object(obj));
@@ -1531,6 +1674,17 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
         continue_map.insert("continue".into(), json!("-||"));
         out.insert("continue".into(), Value::Object(continue_map));
     }
+    if !warnings.is_empty() {
+        if ctx.fv2 {
+            out.insert("warnings".into(), json!(warnings.iter().map(|w| json!({
+                "code": "unrecognizedvalues", "module": "main", "*": w,
+            })).collect::<Vec<_>>()));
+        } else {
+            out.insert("warnings".into(), json!({
+                "main": { "*": warnings.join("\n") },
+            }));
+        }
+    }
     out.insert("query".into(), Value::Object(query));
     Json(Value::Object(out)).into_response()
 }
@@ -1541,7 +1695,12 @@ async fn mw_imageinfo(app: &Shared, ctx: &MwCtx, row: &Row) -> Value {
         .unwrap_or_else(|| ["url", "size", "mime"].iter().map(|s| s.to_string()).collect());
     let mut info = Map::new();
     if iiprop.contains("url") {
-        info.insert("url".into(), file["url"].clone());
+        // 本家準拠: 絶対URLで返す
+        let url = file["url"].as_str().map(|u| {
+            if u.starts_with("http://") || u.starts_with("https://") { u.to_string() }
+            else { format!("{}{}", ctx.origin, u) }
+        });
+        info.insert("url".into(), json!(url));
         info.insert("descriptionurl".into(), json!(format!(
             "{}/wiki/ファイル:{}", ctx.origin,
             percent_encode(file["filename"].as_str().unwrap_or("")))));

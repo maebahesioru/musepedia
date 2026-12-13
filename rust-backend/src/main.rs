@@ -640,7 +640,9 @@ async fn load_files(app: &Shared, arts: &[Art]) -> R<Vec<Value>> {
         let mut v = file_json(app, f).await;
         let mut langs: Vec<String> = used.iter().map(|a| a.language.clone()).collect();
         langs.sort(); langs.dedup();
-        v["used_in"] = json!(used.iter().map(|a| a.title.clone()).collect::<Vec<_>>());
+        let mut used_titles: Vec<String> = used.iter().map(|a| a.title.clone()).collect();
+        used_titles.sort(); used_titles.dedup();
+        v["used_in"] = json!(used_titles);
         v["used_in_languages"] = json!(langs);
         out.push(v);
     }
@@ -2507,11 +2509,14 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
             "SELECT title, to_char(updated_at, 'YYYY-MM-DD') FROM articles WHERE page_type != 'redirect' ORDER BY updated_at DESC LIMIT 5000",
             &[]).await.unwrap_or_default();
         let mut urls = vec!["  <url><loc>https://musepedia.hikamers.app/</loc></url>".to_string()];
+        let mut seen_locs: HashSet<String> = HashSet::new();
         for r in &rows {
             let title: String = r.get(0);
             let lastmod: Option<String> = r.get(1);
             let loc = format!("https://musepedia.hikamers.app/wiki/{}",
                 encode_uri_component(&title.replace(' ', "_")));
+            // 同名タイトルの言語版等でURLが重複する場合は最新版だけ残す
+            if !seen_locs.insert(loc.clone()) { continue; }
             urls.push(match lastmod {
                 Some(d) => format!("  <url><loc>{}</loc><lastmod>{d}</lastmod></url>", esc_html(&loc)),
                 None => format!("  <url><loc>{}</loc></url>", esc_html(&loc)),
