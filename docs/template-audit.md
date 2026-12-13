@@ -95,3 +95,33 @@ Infobox植物 16 / Infobox川 12 / Infobox化学物質 12 / その他少数。
    自動生成ポータルで、運営カテゴリ除外と実数表示まで対応。
 9. 英語版記事向けに英語版Wikipedia形式のラベル・文面を分離実装
    （現状はUI言語で切替、記事言語との完全分離は未完）。
+
+## 今回バッチの結果（2026-12-13）
+
+- Infobox軍事紛争: 正式フィールド＋2列対比を実装し、戦争記事18件すべてを
+  記事側も正式フィールドへ変換（開始18件→変換18件、残り0件）。
+  ボーア戦争は conflict/date/place/result/combatant1・2/commander1・2/
+  strength1・2/casualties1・2 形式で本番確認済み。
+- Infobox全般: 英語キー→本家ラベル変換、人物・国・市区町村・生物・映画・
+  書籍・駅・川・山・企業の本家表示順、緯度/経度→座標統合、child/subbox/
+  module、labelN/dataN、imagesize、caption/alt（alt2含む）対応。
+- 帽子: 冒頭ブロックを hatnote→告知→本文 の順に自動整列（全記事対象）。
+  告知の date/section/talk 引数、Stub種別版（○○-stub）、自動スタブとの
+  二重表示防止、__DISAMBIG__ 対応。
+- Navbox: subgroup/collapsible/listclass/evenodd/image/navbar
+  「表・話・編・歴」（テンプレート名 name= 対応）。
+- Convert: 単位表拡充（長さ・質量・面積・体積・速度・圧力・エネルギー・
+  電力・時間・温度）、範囲・分数・abbr・disp・sigfig・精度対応。
+- CS1: encyclopedia/conference/thesis/report/map/episode/AV media/
+  magazine/press release/arxiv/patent/podcast/mailing list/newsgroup/
+  sign/speech/interview を種別として分離し固有書式を追加。
+- 欠落追加: succession box、marriage、ライセンス系（PD-*/CC-BY-SA/
+  GFDL/self）、姉妹プロジェクト、flagcountry、party color、
+  election box、legend、nowrap、sup/sub。Authority control を
+  Wikidata/VIAF/ISNI/LCCN/GND/NDL/ORCID等へリンク化。
+- ポータル: 配下件数を実数（重複なし）に修正（学問: 旧2,054→実数1,005、
+  ja記事総数1,221以下）。運営系カテゴリ（Musepediaの方針等）を
+  ポータル一覧とメインページのポータル欄から除外。「上位だけ表示＋
+  もっと見る」は維持。運営ページは左サイドバー導線から辿れる。
+- テンプレート説明: 新規分を追加し、各説明ページに原典
+  （ja.wikipedia.org Template:…）とCC BY-SA帰属を表示。
