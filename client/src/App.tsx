@@ -11823,8 +11823,11 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
     }
   } else if (name === "wanted") {
     const counts = new Map<string, string[]>();
+    // 名前空間付きリンク（特別:/ヘルプ:/Musepedia:等）は赤リンク集計の対象外
+    const NS_PREFIX = /^(特別|ヘルプ|Musepedia|Museペディア|カテゴリ|ファイル|画像|Template|テンプレート|利用者|Portal|ポータル|モジュール|Module|ノート|トーク|Special|Help|Category|File|User|Wikipedia|MediaWiki):/;
     for (const a of articles) {
       for (const link of a.outgoing_links) {
+        if (NS_PREFIX.test(link)) continue;
         if (!existingTitles.has(link)) counts.set(link, [...(counts.get(link) ?? []), a.title]);
       }
     }

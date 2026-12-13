@@ -411,6 +411,25 @@ fn extract_links(body: &str) -> Vec<String> {
                 out.push(target);
             }
         }
+        // {{see also|記事|記事}} 等の案内テンプレート引数もリンクとして数える
+        // （孤立記事・必要なページ集計で見落とさないため）
+        for inner in scan_between(&text, "{{", "}}") {
+            let mut parts = inner.split('|');
+            let name = parts.next().unwrap_or("").trim().to_lowercase();
+            if !matches!(name.as_str(),
+                "see also" | "main" | "about" | "otheruses" | "redirect" | "details"
+                | "混同" | "簡易区別" | "別人") {
+                continue;
+            }
+            for arg in parts {
+                let arg = arg.trim();
+                if arg.is_empty() || arg.contains('=') { continue; }
+                let target = arg.split('#').next().unwrap_or("").trim().replace('_', " ");
+                if !target.is_empty() && !out.iter().any(|x| x == &target) {
+                    out.push(target);
+                }
+            }
+        }
     }
     out
 }
