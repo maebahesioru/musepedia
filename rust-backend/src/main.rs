@@ -1135,6 +1135,18 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
             }).collect::<Vec<_>>()).unwrap_or_default(),
         })
     });
+    // 描画一本化: SSRと同一の記事フラグメントHTMLを返す。
+    // Reactはこれをそのまま表示し、本文を再パースしない。
+    let html = {
+        let ctx = render_ctx_for(&arts, &art.language, &art.title,
+            ssr_files_from_json(&files));
+        let footer = footer_from_arts(&arts, &art,
+            last_updated_text(&art.language, art.updated_at, &art.last_author, art.version));
+        let cats: Vec<String> = art.categories.iter().map(|(n, _)| n.clone()).collect();
+        let category_html = category_html_from_info(category_info.as_ref(), &art.language);
+        render_article_fragment(&ctx, &art.summary, &body, &art.page_type,
+            &cats, &footer, &category_html)
+    };
     let translations = {
         let mut list: Vec<Value> = arts.iter()
             .filter(|x| x.id != art.id && art.concept_key.is_some()
@@ -1148,6 +1160,7 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
     Ok(json!({
         "article": art.summary_json(),
         "body": body,
+        "html": html,
         "body_hidden": latest.map(|r| r.get::<_, bool>("hidden_text")).unwrap_or(false),
         "sources": sources,
         "revisions": revs.iter().map(|r| json!({
@@ -1176,6 +1189,36 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
             .map(|x| x.title.clone()).collect::<Vec<_>>(),
         "translations": translations,
     }))
+}
+/// 本文だけをサーバー描画する（旧版表示・議論・ガイド等の非記事本文用）。
+/// Reactパーサーは使わず、記事本文と同じRust描画器でHTML化する。
+async fn act_render_wikitext(app: &Shared, args: &Value) -> R<Value> {
+    let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if body.chars().count() > 60_000 { return Err(Err::bad("body は60000文字以内で指定してください")); }
+    let title = arg_str(args, "title").unwrap_or_default();
+    let lang = match arg_str(args, "language") {
+        Some(raw) => normalize_language_checked(&raw)?,
+        None => "ja".to_string(),
+    };
+    let arts = load_arts_cached(app).await?;
+    let mut ssr_files: Vec<SsrFile> = Vec::new();
+    for filename in wanted_file_names(&body) {
+        if let Ok(Some(f)) = app.one("SELECT * FROM files WHERE filename=$1", &[&filename]).await {
+            let v = file_json(app, &f).await;
+            if let Some(url) = v["url"].as_str() {
+                ssr_files.push(SsrFile {
+                    filename: filename.clone(),
+                    caption: v["caption"].as_str().unwrap_or("").to_string(),
+                    url: url.to_string(),
+                    width: v["width"].as_i64().map(|x| x as i32),
+                    height: v["height"].as_i64().map(|x| x as i32),
+                    placement: "thumb".to_string(),
+                });
+            }
+        }
+    }
+    let ctx = render_ctx_for(&arts, &lang, &title, ssr_files);
+    Ok(json!({ "html": render_body_only(&ctx, &body) }))
 }
 async fn notify(app: &Shared, recipients: &[String], actor: &str, kind: &str, art: &Art, detail: &str, version: Option<i32>) {
     let mut seen = HashSet::new();
@@ -1715,7 +1758,7 @@ const AUTH_ACTIONS: [&str; 3] = ["exportArticles", "listNotifications", "listWat
 const ADMIN_ONLY_ACTIONS: [&str; 7] = ["seedTranslations", "seedFoundingArticles", "applyTokenAuthDesign",
     "seedWikiFeatures", "protectArticle", "unprotectArticle", "setRevisionVisibility"];
 
-const READ_ACTIONS: [&str; 20] = ["getHome", "getArticle", "searchArticles", "listUsers",
+const READ_ACTIONS: [&str; 21] = ["getHome", "getArticle", "renderWikitext", "searchArticles", "listUsers",
     "listLogs", "listRecentChanges", "listDiscussion", "getFile", "listModules", "getModule",
     "listGeoArticles", "getOnThisDay", "listDeletionRequests", "listForum", "getForumThread",
     "getUserPage", "invokeModule", "listConcepts", "getConcept", "listThanks"];
@@ -1742,6 +1785,7 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
     let result = match name {
         "getHome" => act_get_home(app).await,
         "getArticle" => act_get_article(app, args, id).await,
+        "renderWikitext" => act_render_wikitext(app, args).await,
         "createArticle" => act_create_article(app, args, wid.unwrap()).await,
         "updateArticle" => act_update_article(app, args, wid.unwrap()).await,
         "rollbackArticle" => act_rollback(app, args, wid.unwrap()).await,
@@ -3176,7 +3220,8 @@ fn ssr_parse_wikitable(lines: &[&str]) -> String {
     if !cur.is_empty() { rows.push(cur); }
     ssr_render_table(caption.as_deref(), &rows, &[])
 }
-struct SsrFile { filename: String, caption: String, url: String, width: Option<i32>, height: Option<i32> }
+#[derive(Clone)]
+struct SsrFile { filename: String, caption: String, url: String, width: Option<i32>, height: Option<i32>, placement: String }
 /// 記事末尾UI（被リンク・Navbox・関連項目・最終更新）。
 /// React描画後にだけ現れると初期表示が生テキストの羅列に見えるため、
 /// SSRにも同じ構造・同じ順序で含める（描画一本化）。
@@ -3214,253 +3259,34 @@ fn ssr_initial_label(key: &str) -> String {
 fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile],
                  page_type: &str, lang: &str, categories: &[String]) -> String {
     ssr_body_html_footer(title, summary, body, files, page_type, lang, categories,
-        &SsrFooter::default())
+        &SsrFooter::default(), None, "")
 }
+/// SSR初期表示。記事フラグメント（render_article_fragment）をそのまま包む。
+/// React側も同じフラグメントを使うため、描画はRust生成HTMLに一本化される。
 fn ssr_body_html_footer(title: &str, summary: &str, body: &str, files: &[SsrFile],
                  page_type: &str, lang: &str, categories: &[String],
-                 footer: &SsrFooter) -> String {
-    // <ref>/cite を先に脚注化してからテンプレートを除く
-    // （ref 内の {{cite …}} が消えないように）。
-    let (marked, refs) = ssr_extract_refs(body);
-    let (clean, infoboxes) = ssr_strip_templates(&marked);
-    let mut html = String::new();
-    html.push_str(&format!("<main><article class=\"mw-parser-output ssr-body\"><h1>{}</h1>", esc_html(title)));
-    if !summary.trim().is_empty() {
-        html.push_str(&format!("<p>{}</p>", ssr_inline(summary.trim())));
-    }
-    // Infobox: 見出しはテンプレート名ではなく記事名
-    for (_name, fields) in &infoboxes {
-        html.push_str(&format!("<table class=\"infobox\"><caption>{}</caption><tbody>", esc_html(title)));
-        for (k, v) in fields.iter().take(40) {
-            html.push_str(&format!("<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
-                esc_html(k), ssr_inline(v)));
-        }
-        html.push_str("</tbody></table>");
-    }
-    // 代表画像（自由ライセンス実在写真のみ呼び出し側で選定済み）
-    for f in files.iter().take(3) {
-        let dims = match (f.width, f.height) {
-            (Some(w), Some(h)) if w > 0 && h > 0 => format!(" width=\"{w}\" height=\"{h}\""),
-            _ => String::new(),
-        };
-        html.push_str(&format!(
-            "<figure class=\"thumb\"><img src=\"{}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\"{dims} /><figcaption>{}</figcaption></figure>",
-            esc_html(&f.url), esc_html(&f.caption), esc_html(&f.caption)));
-        let _ = &f.filename;
-    }
-    let mut in_list = false;
-    let mut para: Vec<String> = Vec::new();
-    let flush = |html: &mut String, para: &mut Vec<String>| {
-        if !para.is_empty() {
-            let text = para.join(" ");
-            if !text.trim().is_empty() {
-                html.push_str(&format!("<p>{}</p>", ssr_inline(text.trim())));
-            }
-            para.clear();
-        }
+                 footer: &SsrFooter, arts: Option<&[Art]>, category_html: &str) -> String {
+    let files_owned: Vec<SsrFile> = files.to_vec();
+    let ctx = match arts {
+        Some(arts) => render_ctx_for(arts, lang, title, files_owned),
+        None => RenderCtx {
+            title: title.to_string(), lang: lang.to_string(),
+            files: files_owned, known: HashSet::new(),
+            templates: HashMap::new(), refs: Vec::new(), depth: 0,
+        },
     };
-    let lines: Vec<&str> = clean.lines().collect();
-    let mut li = 0usize;
-    while li < lines.len() {
-        let t = lines[li].trim();
-        li += 1;
-        if t.is_empty() {
-            flush(&mut html, &mut para);
-            if in_list { html.push_str("</ul>"); in_list = false; }
-            continue;
-        }
-        // 見出し（Markdown / Wiki式）。h1は記事名のみ、本文はh2から
-        let heading = if t.starts_with('#') {
-            let level = t.chars().take_while(|c| *c == '#').count();
-            let text = t[level..].trim().trim_matches('=').trim();
-            if (1..=6).contains(&level) && !text.is_empty() {
-                Some((level.clamp(2, 6), text.to_string()))
-            } else { None }
-        } else if t.starts_with("==") && t.ends_with("==") && t.len() > 4 {
-            let level = t.chars().take_while(|c| *c == '=').count();
-            let text = t.trim_matches('=').trim();
-            if !text.is_empty() { Some((level.clamp(2, 6), text.to_string())) } else { None }
-        } else { None };
-        if let Some((level, text)) = heading {
-            flush(&mut html, &mut para);
-            if in_list { html.push_str("</ul>"); in_list = false; }
-            html.push_str(&format!("<h{level}>{}</h{level}>", ssr_inline(&text)));
-            continue;
-        }
-        if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
-            flush(&mut html, &mut para);
-            if !in_list { html.push_str("<ul>"); in_list = true; }
-            html.push_str(&format!("<li>{}</li>", ssr_inline(item.trim())));
-            continue;
-        }
-        // wikitable（{| … |}）。入れ子表はセル本文として保持する。
-        if t.starts_with("{|") {
-            flush(&mut html, &mut para);
-            if in_list { html.push_str("</ul>"); in_list = false; }
-            let mut depth = 1usize;
-            let mut table_lines: Vec<&str> = Vec::new();
-            while li < lines.len() {
-                let lt = lines[li].trim();
-                li += 1;
-                if lt.starts_with("{|") {
-                    depth += 1;
-                    table_lines.push(lt);
-                    continue;
-                }
-                if lt.starts_with("|}") {
-                    depth -= 1;
-                    if depth == 0 { break; }
-                    table_lines.push(lt);
-                    continue;
-                }
-                table_lines.push(lines[li - 1]);
-            }
-            html.push_str(&ssr_parse_wikitable(&table_lines));
-            continue;
-        }
-        // Markdown表（次行が区切り行のときだけ表とみなす）
-        if t.starts_with('|') {
-            let header = ssr_split_md_row(t);
-            let aligns = if header.len() >= 2 {
-                lines.get(li).and_then(|n| ssr_md_aligns(n.trim()))
-                    .filter(|a| a.len() == header.len())
-            } else { None };
-            if let Some(aligns) = aligns {
-                flush(&mut html, &mut para);
-                if in_list { html.push_str("</ul>"); in_list = false; }
-                li += 1; // 区切り行
-                let mut rows: Vec<Vec<SsrCell>> = vec![header.into_iter()
-                    .map(|c| SsrCell { text: c, header: true, colspan: 1, rowspan: 1 })
-                    .collect()];
-                while li < lines.len() && rows.len() < 500 {
-                    let lt = lines[li].trim();
-                    if !lt.starts_with('|') { break; }
-                    li += 1;
-                    rows.push(ssr_split_md_row(lt).into_iter()
-                        .map(|c| SsrCell { text: c, header: false, colspan: 1, rowspan: 1 })
-                        .collect());
-                }
-                html.push_str(&ssr_render_table(None, &rows, &aligns));
-                continue;
-            }
-            continue; // 表でない | 行は従来通り省略
-        }
-        if t.starts_with("<ref") || t.starts_with("</ref") {
-            continue; // 抽出できなかった出典タグは省略
-        }
-        para.push(t.to_string());
-    }
-    flush(&mut html, &mut para);
-    if in_list { html.push_str("</ul>"); }
-    // 参考文献（<ref>/cite の一覧）。{{reflist}} の位置によらず末尾にまとめ、
-    // 見出しが本文に既にあれば二重に出さない。
-    if !refs.is_empty() {
-        if !ssr_has_references_heading(body) {
-            let heading = if lang == "ja" { "参考文献" } else { "References" };
-            html.push_str(&format!("<h2>{heading}</h2>"));
-        }
-        html.push_str("<ol class=\"references\">");
-        for (i, r) in refs.iter().enumerate() {
-            let text = if r.trim().is_empty() {
-                "（出典の詳細は未定義）".to_string()
-            } else { ssr_inline(r.trim()) };
-            html.push_str(&format!("<li id=\"cite_note-{}\">{text}</li>", i + 1));
-        }
-        html.push_str("</ol>");
-    }
-    // スタブ告知: React側 isStub と同じ条件（日本語版のみ）。
-    // page_type=article かつ本文900文字未満かつ {{Stub}} 系が無い場合。
-    let body_len = body.chars().count();
-    if lang == "ja" && page_type == "article" && body_len < 900
-        && !ssr_has_stub_template(body) {
-        html.push_str(&format!(
-            "<div class=\"ambox stub\" role=\"note\"><p>この項目は<strong>書きかけ</strong>です（本文{body_len}文字）。加筆・訂正できるMuseは<a href=\"/wiki/{}\">参加方法</a>を参照してください。</p></div>",
-            encode_uri_component("特別:参加方法")));
-    }
-    // 被リンク一覧（React incoming_links と同じ位置・同じ並び）
-    if !footer.incoming.is_empty() {
-        let label = if lang == "ja" { "この記事へリンクしている記事" }
-            else { "Pages that link to this article" };
-        let links = footer.incoming.iter().take(200)
-            .map(|t| ssr_wiki_link(t)).collect::<Vec<_>>().join(" ・ ");
-        html.push_str(&format!(
-            "<p class=\"ssr-incoming\">{label}: {links}</p>"));
-    }
-    // カテゴリNavbox（表・話・編・歴）。React Navbox と同じ構造でSSRにも出す。
-    for (cat, members) in &footer.navboxes {
-        if members.is_empty() { continue; }
-        let cat_url = format!("/wiki/{}", encode_uri_component(
-            &format!("カテゴリ:{}", cat.replace(' ', "_"))));
-        let join_url = format!("/wiki/{}", encode_uri_component("特別:参加方法"));
-        html.push_str(&format!(
-            "<nav class=\"ssr-navbox\" aria-label=\"{}の関連記事\">\
-             <p class=\"ssr-navbox-head\"><span class=\"ssr-navbox-navbar\">\
-             <a href=\"{cat_url}\">表</a>・<a href=\"{cat_url}\">話</a>・\
-             <a href=\"{join_url}\">編</a>・<a href=\"{cat_url}\">歴</a></span>\
-             <a class=\"ssr-navbox-title\" href=\"{cat_url}\">{}</a>\
-             <span class=\"ssr-navbox-toggle\">[隠す]</span></p>",
-            esc_html(cat), esc_html(cat)));
-        // 頭文字グループ（React groupByInitial 相当）
-        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-        for (t, sk) in members.iter().take(500) {
-            let label = ssr_initial_label(if sk.trim().is_empty() { t } else { sk });
-            match groups.iter_mut().find(|(l, _)| *l == label) {
-                Some((_, list)) => list.push(t.clone()),
-                None => groups.push((label, vec![t.clone()])),
-            }
-        }
-        html.push_str("<table><tbody>");
-        if groups.len() > 1 {
-            for (label, list) in &groups {
-                let links = list.iter().map(|t| ssr_wiki_link(t))
-                    .collect::<Vec<_>>().join("<span class=\"ssr-navbox-sep\">・</span>");
-                html.push_str(&format!(
-                    "<tr><th scope=\"row\">{}</th><td>{links}</td></tr>",
-                    esc_html(label)));
-            }
-        } else if let Some((_, list)) = groups.first() {
-            let links = list.iter().map(|t| ssr_wiki_link(t))
-                .collect::<Vec<_>>().join("<span class=\"ssr-navbox-sep\">・</span>");
-            html.push_str(&format!("<tr><td>{links}</td></tr>"));
-        }
-        html.push_str("</tbody></table></nav>");
-    }
-    // 関連項目（同カテゴリ記事。React related と同じ位置）
-    if !footer.related.is_empty() {
-        let heading = if lang == "ja" { "関連項目" } else { "See also" };
-        html.push_str(&format!("<h2>{heading}</h2><ul>"));
-        for t in footer.related.iter().take(100) {
-            html.push_str(&format!("<li>{}</li>", ssr_wiki_link(t)));
-        }
-        html.push_str("</ul>");
-    }
-    // 最終更新行
-    if !footer.last_updated.trim().is_empty() {
-        html.push_str(&format!(
-            "<p class=\"ssr-last-updated\">{}</p>", esc_html(&footer.last_updated)));
-    }
-    // カテゴリ行（本家形式）。上位カテゴリやポータルリンクは付けない。
-    let mut cats: Vec<&str> = Vec::new();
-    for c in categories {
-        let c = c.trim();
-        if !c.is_empty() && !cats.contains(&c) { cats.push(c); }
-    }
-    if !cats.is_empty() {
-        let label = if lang == "ja" { "カテゴリ" } else { "Categories" };
-        let links = cats.iter().map(|c| format!(
-            "<a href=\"/wiki/{}\">{}</a>",
-            encode_uri_component(&format!("カテゴリ:{}", c.replace(' ', "_"))),
-            esc_html(c))).collect::<Vec<_>>().join(" | ");
-        html.push_str(&format!(
-            "<div id=\"catlinks\" class=\"catlinks\"><p>{label}: {links}</p></div>"));
-    }
-    html.push_str("</article></main>");
-    html
+    let cats: Vec<String> = categories.to_vec();
+    format!(
+        "<main><article class=\"mw-parser-output ssr-body\"><h1>{}</h1>{}</article></main>",
+        esc_html(title),
+        render_article_fragment(&ctx, summary, body, page_type, &cats, footer, category_html))
 }
+
 fn free_license(license: &str) -> bool {
     let l = license.to_lowercase();
-    ["cc ", "cc-", "cc0", "creative commons", "public domain", "パブリックドメイン",
-     "gfdl", "mit", "bsd", "apache", "free"].iter().any(|k| l.contains(k))
+    ["cc0", "cc by", "cc-by", "public domain", "パブリックドメイン",
+     "gfdl", "free art", "unsplash", "pexels", "pixabay"]
+        .iter().any(|k| l.contains(k))
 }
 async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<SeoPage> {
     let rest = pathname.trim_start_matches('/');
@@ -3525,36 +3351,73 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
             redirect: Some(canonical_path), noindex: false,
         });
     }
-    // 添付ファイル（代表画像・SSR画像）。自由ライセンスの実在写真のみ使う
+    // 添付ファイル。記事APIの html と同一フラグメントにするため、
+    // URLは相対 /blobs/… で揃え、添付画像は全て描画対象にする。
+    // og:image だけは自由ライセンスの実在写真に限る。
     let file_rows = app.query(
         "SELECT f.filename, f.caption, f.license, f.mime_type, f.blob_key, \
-         f.external_url, f.width, f.height, af.caption AS placement_caption \
+         f.external_url, f.width, f.height, af.placement, af.caption AS placement_caption \
          FROM article_files af JOIN files f ON f.id=af.file_id \
          WHERE af.article_id=$1 \
          ORDER BY CASE af.placement WHEN 'infobox' THEN 0 WHEN 'thumb' THEN 1 ELSE 2 END, af.sort_order \
-         LIMIT 6", &[&id]).await.unwrap_or_default();
+         LIMIT 200", &[&id]).await.unwrap_or_default();
     let mut files: Vec<SsrFile> = Vec::new();
+    let mut og_image = format!("{SITE_ORIGIN}/og-image.jpg");
     for r in &file_rows {
         let mime: String = r.get("mime_type");
-        let license: String = r.get("license");
-        if !mime.starts_with("image/") || mime.contains("svg") || !free_license(&license) { continue; }
-        let url = match r.get::<_, Option<String>>("external_url").filter(|u| u.starts_with("http")) {
-            Some(u) => u,
-            None => match r.get::<_, Option<String>>("blob_key") {
-                Some(k) => format!("{SITE_ORIGIN}/blobs/{}", encode_uri_component(&k)),
+        if !mime.starts_with("image/") { continue; }
+        let url = match r.get::<_, Option<String>>("blob_key") {
+            Some(k) => format!("/blobs/{k}"),
+            None => match r.get::<_, Option<String>>("external_url")
+                .filter(|u| u.starts_with("http")) {
+                Some(u) => u,
                 None => continue,
             },
         };
+        let license: String = r.get("license");
+        if og_image.ends_with("/og-image.jpg") && !mime.contains("svg")
+            && free_license(&license) {
+            og_image = if url.starts_with('/') {
+                format!("{SITE_ORIGIN}{url}")
+            } else { url.clone() };
+        }
         let caption = r.get::<_, Option<String>>("placement_caption")
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| r.get::<_, String>("caption"));
         files.push(SsrFile {
             filename: r.get("filename"), caption, url,
             width: r.get("width"), height: r.get("height"),
+            placement: r.get::<_, Option<String>>("placement").unwrap_or_else(|| "thumb".into()),
         });
     }
-    let og_image = files.first().map(|f| f.url.clone())
-        .unwrap_or_else(|| format!("{SITE_ORIGIN}/og-image.jpg"));
+    // 本文Infobox画像フィールド参照ファイル（未添付でもAPIと同様に含める）
+    {
+        let have: HashSet<String> = files.iter().map(|f| f.filename.clone()).collect();
+        for filename in wanted_file_names(&body) {
+            if have.contains(&filename) { continue; }
+            if let Ok(Some(f)) = app.one(
+                "SELECT filename, caption, mime_type, blob_key, external_url, width, height \
+                 FROM files WHERE filename=$1", &[&filename]).await {
+                let mime: String = f.get("mime_type");
+                if !mime.starts_with("image/") { continue; }
+                let url = match f.get::<_, Option<String>>("blob_key") {
+                    Some(k) => format!("/blobs/{k}"),
+                    None => match f.get::<_, Option<String>>("external_url")
+                        .filter(|u| u.starts_with("http")) {
+                        Some(u) => u,
+                        None => continue,
+                    },
+                };
+                files.push(SsrFile {
+                    filename: filename.clone(),
+                    caption: f.get::<_, Option<String>>("caption").unwrap_or_default(),
+                    url,
+                    width: f.get("width"), height: f.get("height"),
+                    placement: "infobox".to_string(),
+                });
+            }
+        }
+    }
     let description: String = plain_summary(&summary).chars().take(200).collect();
     let description = if description.is_empty() {
         "Museだけが編集できる百科事典。人間は閲覧専用。".to_string()
@@ -3625,63 +3488,21 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
         "itemListElement": crumbs,
     })));
     let noindex = query.contains("action=") || query.contains("printable=");
-    // 記事末尾UI（被リンク・Navbox・関連項目・最終更新）をSSRにも含める。
-    // React描画後にだけ現れると初期表示が生テキストに見えるため。
-    let footer = {
-        let mut f = SsrFooter::default();
-        // 最終更新（版・最終編集者）
-        if let Ok(Some(r)) = app.one(
-            "SELECT version, author FROM revisions WHERE article_id=$1 \
-             ORDER BY version DESC LIMIT 1", &[&id]).await {
-            let version: i32 = r.get("version");
-            let author: String = r.get("author");
-            let jst = updated + chrono::Duration::hours(9);
-            let dow = ["日", "月", "火", "水", "木", "金", "土"]
-                [jst.format("%w").to_string().parse::<usize>().unwrap_or(0) % 7];
-            f.last_updated = if lang == "ja" {
-                format!("最終更新 {} ({dow}) {} （{author} ・ 版{version}）",
-                    jst.format("%Y年%-m月%-d日"), jst.format("%H:%M"))
-            } else {
-                format!("Last updated {} ({author} · version {version})",
-                    updated.format("%Y-%m-%d %H:%M UTC"))
-            };
-        }
-        // 被リンク: 最新版本文に [[記事名]] / [[記事名|…]] を含む記事
-        let like1 = format!("%[[{}]]%", title.replace('%', "\\%").replace('_', "\\_"));
-        let like2 = format!("%[[{}|%", title.replace('%', "\\%").replace('_', "\\_"));
-        if let Ok(rows) = app.query(
-            "SELECT a.title FROM articles a JOIN LATERAL \
-             (SELECT body FROM revisions r WHERE r.article_id=a.id \
-              ORDER BY r.version DESC LIMIT 1) lr ON true \
-             WHERE a.id<>$1 AND (lr.body LIKE $2 ESCAPE '\\' OR lr.body LIKE $3 ESCAPE '\\') \
-             ORDER BY a.title LIMIT 200", &[&id, &like1, &like2]).await {
-            f.incoming = rows.iter().map(|r| r.get::<_, String>("title")).collect();
-        }
-        // Navbox・関連項目: 同言語・同カテゴリの記事
-        let mut related: Vec<String> = Vec::new();
-        for cat in &category_names {
-            let like = format!("%\"{}%", cat.replace('%', "\\%").replace('_', "\\_"));
-            if let Ok(rows) = app.query(
-                "SELECT title, sort_key FROM articles \
-                 WHERE language=$1 AND page_type<>'redirect' \
-                 AND (category=$2 OR categories::text LIKE $3 ESCAPE '\\') \
-                 ORDER BY COALESCE(sort_key, title), title LIMIT 500",
-                &[&lang, cat, &like]).await {
-                let members: Vec<(String, String)> = rows.iter().map(|r| (
-                    r.get::<_, String>("title"),
-                    r.get::<_, Option<String>>("sort_key").unwrap_or_default(),
-                )).collect();
-                for (t, _) in &members {
-                    if t != &title && !related.contains(t) { related.push(t.clone()); }
-                }
-                if !members.is_empty() { f.navboxes.push((cat.clone(), members)); }
-            }
-        }
-        f.related = related;
-        f
+    // 描画一本化: 記事APIの html と同一のフラグメントをSSR初期表示にする。
+    let arts = load_arts_cached(app).await.ok();
+    let art_ref = arts.as_ref().and_then(|a| a.iter().find(|x| x.id == id));
+    let footer = match (arts.as_ref(), art_ref) {
+        (Some(arts), Some(art)) => footer_from_arts(arts, art,
+            last_updated_text(&lang, updated, &art.last_author, art.version)),
+        _ => SsrFooter::default(),
+    };
+    let category_html = match (arts.as_ref(), art_ref) {
+        (Some(arts), Some(art)) => category_html_from_arts(arts, art),
+        _ => String::new(),
     };
     let body_html = ssr_body_html_footer(
-        &title, &summary, &body, &files, &page_type, &lang, &category_names, &footer);
+        &title, &summary, &body, &files, &page_type, &lang, &category_names,
+        &footer, arts.as_ref().map(|a| a.as_slice()), &category_html);
     Some(SeoPage {
         status: 200, title: format!("{title} - Musepedia"), description,
         canonical, lang, og_type: "article".into(), og_image, head_extra,
@@ -4199,6 +4020,8 @@ async fn main() {
         .await.expect("server failed");
 }
 
+include!("render_data.rs");
+include!("render.rs");
 include!("extra.rs");
 include!("lua.rs");
 include!("extra2.rs");
@@ -4217,10 +4040,12 @@ mod ssr_tests {
         assert!(html.contains("カテゴリ: "), "{html}");
         assert!(html.contains(">地理</a> | "), "{html}");
         assert!(html.contains(">日本</a>"), "{html}");
-        // {{Stub}} 系があれば自動告知は出ない
+        // {{Stub}} 系があればテンプレート側の告知だけが出て、自動告知（本文N文字）は出ない
         for body in ["短い。{{Stub}}", "短い。{{地理-stub}}", "短い。{{スタブ}}"] {
             let html = ssr_body_html("題", "", body, &[], "article", "ja", &[]);
-            assert!(!html.contains("書きかけ"), "{body}: {html}");
+            assert!(html.contains("書きかけ"), "{body}: {html}");
+            assert!(!html.contains("本文"), "{body}: {html}");
+            assert_eq!(html.matches("ambox-stub").count(), 1, "{body}: {html}");
         }
         // 900文字以上・非日本語・非article では出ない
         let long = "あ".repeat(900);
@@ -4243,7 +4068,7 @@ mod ssr_tests {
         assert!(html.contains("href=\"#cite_note-1\""), "{html}");
         assert!(html.contains("<li id=\"cite_note-1\">出典A</li>"), "{html}");
         // 参考文献見出しは本文のもの1つだけ
-        assert_eq!(html.matches("<h2>参考文献</h2>").count(), 1, "{html}");
+        assert_eq!(html.matches("mw-headline\">参考文献</span>").count(), 1, "{html}");
     }
 
     #[test]

@@ -1,0 +1,2753 @@
+// 記事本文のサーバー描画（描画一本化）。
+// Rustが生成するHTMLが唯一の正であり、Reactは記事本文を再パースしない。
+// 初期表示（SSR）・記事APIの html フィールド・renderWikitext アクションは
+// すべてこのモジュールの出力をそのまま使う。
+//
+// 実記事コーパス（2026-12-13集計、1882記事）で使われている記法を対象とする:
+// cite web/reflist、hatnote、Infobox各種、see also、Timeline、Location map、
+// Graph、wikitable、箇条書き、ファイル埋め込み、Markdown表、math 等。
+// テンプレート形式は日本語版Wikipediaの形式に寄せる（CC BY-SA帰属は
+// テンプレート説明ページ側に表示）。記事本文・ロゴはコピーしない。
+
+#[derive(Clone, Default)]
+struct RenderCtx {
+    title: String,
+    lang: String,
+    files: Vec<SsrFile>,
+    /// 赤リンク判定用の実在タイトル集合（正規化済みキー）
+    known: HashSet<String>,
+    /// ユーザー定義テンプレート（Template:名前 → 本文）
+    templates: HashMap<String, String>,
+    /// 脚注一覧（ssr_extract_refs の結果）
+    refs: Vec<String>,
+    depth: usize,
+}
+
+fn norm_link_key(s: &str) -> String {
+    s.trim().replace('_', " ").replace('-', " ").to_lowercase()
+}
+
+impl RenderCtx {
+    fn exists(&self, target: &str) -> bool {
+        if self.known.is_empty() { return true; }
+        let t = target.trim();
+        // 名前空間付き・静的ページは常に実在扱い（React titleExists 準拠）
+        for p in ["カテゴリ:", "Category:", "ファイル:", "File:", "利用者:", "User:",
+                  "ポータル:", "Portal:", "ヘルプ:", "Help:", "Template:", "テンプレート:",
+                  "モジュール:", "Module:", "特別:", "Special:", "Musepedia:", "ノート:", "Talk:"] {
+            if t.starts_with(p) { return true; }
+        }
+        if ["メインページ", "参加方法", "サンドボックス"].contains(&t) { return true; }
+        self.known.contains(&norm_link_key(t))
+    }
+    fn file(&self, filename: &str) -> Option<&SsrFile> {
+        self.files.iter().find(|f| f.filename == filename.trim())
+    }
+}
+
+/// テンプレート引数（named / positional）。
+#[derive(Default, Clone)]
+struct TArgs {
+    named: Vec<(String, String)>,
+    positional: Vec<String>,
+}
+impl TArgs {
+    fn get(&self, keys: &[&str]) -> Option<&str> {
+        for k in keys {
+            if let Some((_, v)) = self.named.iter().find(|(n, _)| n == k) {
+                if !v.trim().is_empty() { return Some(v.trim()); }
+            }
+        }
+        None
+    }
+    fn pos(&self, i: usize) -> Option<&str> {
+        self.positional.get(i).map(|s| s.trim()).filter(|s| !s.is_empty())
+    }
+}
+
+/// {{...}} の内側を引数へ。React parseTemplateArgs と同じ規則:
+/// キーに空白なし・30文字以内・数字のみでない場合に named、
+/// 数字キーは positional の n-1 番目、それ以外は positional。
+fn parse_targs(parts: &[String]) -> TArgs {
+    let mut args = TArgs::default();
+    for part in parts {
+        let p = part.trim();
+        if let Some((k, v)) = p.split_once('=') {
+            let k = k.trim();
+            if !k.is_empty() && !k.contains(char::is_whitespace)
+                && k.chars().count() <= 30 && !k.starts_with(|c: char| c.is_ascii_digit() && k.chars().all(|c| c.is_ascii_digit())) {
+                if k.chars().all(|c| c.is_ascii_digit()) {
+                    if let Ok(n) = k.parse::<usize>() {
+                        if n >= 1 {
+                            while args.positional.len() < n { args.positional.push(String::new()); }
+                            args.positional[n - 1] = v.trim().to_string();
+                            continue;
+                        }
+                    }
+                }
+                args.named.push((k.to_string(), v.trim().to_string()));
+                continue;
+            }
+        }
+        args.positional.push(p.to_string());
+    }
+    args
+}
+
+/// テンプレート名の正規化（React canonicalTemplate の要点）。
+fn canonical_template(name: &str) -> String {
+    let n = name.trim().replace('_', " ");
+    let lower = n.to_lowercase();
+    let alias: Option<&str> = match lower.as_str() {
+        "seealso" | "関連項目案内" => Some("see also"),
+        "脚注" | "references" => Some("reflist"),
+        "位置図" | "地図" => Some("Location map"),
+        "グラフ" | "bar chart" | "棒グラフ" => Some("Graph"),
+        "pie chart" | "円グラフ" => Some("Graph"),
+        "line chart" | "折れ線グラフ" => Some("Graph"),
+        "年表" => Some("Timeline"),
+        "座標" => Some("coord"),
+        "ambox" => Some("告知"),
+        "スタブ" | "書きかけ" | "stub" => Some("Stub"),
+        "other uses" => Some("otheruses"),
+        "further" | "broader" => Some("see also"),
+        _ => None,
+    };
+    if let Some(a) = alias { return a.to_string(); }
+    // 英語Infobox名 → 日本語Infobox名（主要なもの）
+    let en_infobox: Option<&str> = match lower.as_str() {
+        "infobox person" => Some("Infobox人物"),
+        "infobox country" => Some("Infobox国"),
+        "infobox settlement" => Some("Infobox市区町村"),
+        "infobox company" => Some("Infobox企業"),
+        "infobox film" => Some("Infobox映画"),
+        "infobox book" => Some("Infobox書籍"),
+        "infobox military conflict" => Some("Infobox軍事紛争"),
+        "infobox animal" => Some("Infobox動物"),
+        "infobox plant" => Some("Infobox植物"),
+        "infobox mountain" => Some("Infobox山"),
+        "infobox river" => Some("Infobox川"),
+        "infobox station" => Some("Infobox駅"),
+        "infobox chemical" => Some("Infobox化学物質"),
+        _ => None,
+    };
+    if let Some(a) = en_infobox { return a.to_string(); }
+    if lower.starts_with("infobox") || n.starts_with("基礎情報") {
+        // 既知の型はそのまま、未知のInfobox*は汎用Infoboxへ
+        let known = INFOBOX_FIELD_ORDER.iter().any(|(k, _)| *k == n)
+            || INFOBOX_COLORS.iter().any(|(k, _)| *k == n)
+            || ["Infobox人物","Infobox国","Infobox市区町村","Infobox都道府県","Infobox生物",
+                "Infobox動物","Infobox植物","Infobox映画","Infobox書籍","Infobox駅","Infobox川",
+                "Infobox山","Infobox企業","Infobox軍事紛争","Infobox戦争","Infobox戦闘",
+                "Infobox料理","Infobox食品","Infobox楽器","Infobox天体","Infobox歴史的国家",
+                "Infobox事件","Infobox都市","Infobox化学物質","Infoboxプログラミング言語",
+                "Infoboxソフトウェア","Infobox宗教","Infobox海域","Infobox言語","Infobox山脈",
+                "Infobox島","Infoboxテレビ番組","Infobox湖","Infoboxゲーム","Infobox漫画",
+                "Infobox病気","Infobox祭り","Infoboxアニメ","Infobox公園","Infobox図書館",
+                "Infobox動物園","Infobox大学","Infobox鉄道会社","Infobox空港","Infobox競技場",
+                "Infobox路線","Infobox城","Infoboxスポーツ競技","Infobox政治家","Infobox政党",
+                "Infobox組織","Infobox学校","Infobox歌手","Infobox俳優","Infobox作家"]
+                .contains(&n.as_str());
+        if known { return n; }
+        if n == "Infobox" || lower == "infobox" { return "Infobox".to_string(); }
+        // 未知でも型名は保持する（ラベル・順序は汎用扱い、見出しは記事名）
+        return n;
+    }
+    n
+}
+
+fn is_infobox(name: &str) -> bool {
+    name.starts_with("Infobox") || name.starts_with("基礎情報")
+}
+
+const HATNOTE_TEMPLATES: &[&str] = &[
+    "main", "main list", "see also", "hatnote", "about", "otheruses", "otheruses2",
+    "otheruseslist", "redirect", "redirect2", "redirect3", "混同", "簡易区別", "別人",
+    "dablink", "details",
+];
+
+fn is_block_template(name: &str) -> bool {
+    is_infobox(name)
+        || HATNOTE_TEMPLATES.contains(&name)
+        || ["告知", "要出典", "reflist", "Navbox", "Timeline", "Graph", "Location map",
+            "quote", "cquote", "Multiple issues", "clear", "coord"]
+            .contains(&name)
+        || name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ")
+}
+
+/// 内部リンク1件のHTML（赤リンク判定付き）。
+fn wiki_link_html(ctx: &RenderCtx, target: &str, label: &str) -> String {
+    let t = target.trim();
+    let (page, frag) = match t.split_once('#') {
+        Some((p, f)) => (p.trim(), Some(f.trim())),
+        None => (t, None),
+    };
+    let label_html = render_inline(ctx, label);
+    if page.is_empty() {
+        // [[#節]] 同一ページ内リンク
+        let f = frag.unwrap_or("");
+        return format!("<a href=\"#{}\">{label_html}</a>",
+            encode_uri_component(&f.replace(' ', "_")));
+    }
+    let mut href = format!("/wiki/{}", encode_uri_component(&page.replace(' ', "_")));
+    if let Some(f) = frag {
+        if !f.is_empty() {
+            href.push('#');
+            href.push_str(&encode_uri_component(&f.replace(' ', "_")));
+        }
+    }
+    if ctx.exists(page) {
+        format!("<a href=\"{href}\">{label_html}</a>")
+    } else {
+        format!("<a href=\"{href}\" class=\"new\" title=\"{}（未作成の記事）\">{label_html}</a>",
+            esc_html(page))
+    }
+}
+
+/// パイプリンク省略ラベル（[[記事名 (曖昧さ回避)|]] → 記事名）。
+fn pipe_label(target: &str) -> String {
+    let mut t = target.trim().to_string();
+    if let Some((_, rest)) = t.split_once(':') {
+        // 名前空間接頭辞を除く（カテゴリ:等）
+        if !rest.is_empty() { t = rest.trim().to_string(); }
+    }
+    if let Some(i) = t.find(" (") { t.truncate(i); }
+    if let Some(i) = t.find('、') { t.truncate(i); }
+    t.trim().to_string()
+}
+
+fn decode_entities(s: &str) -> String {
+    let mut out = s.to_string();
+    for (e, c) in [("&nbsp;", "\u{a0}"), ("&copy;", "©"), ("&reg;", "®"),
+                   ("&trade;", "™"), ("&hellip;", "…"), ("&mdash;", "—"),
+                   ("&ndash;", "–"), ("&laquo;", "«"), ("&raquo;", "»"),
+                   ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""),
+                   ("&apos;", "'"), ("&#39;", "'"), ("&amp;", "&")] {
+        out = out.replace(e, c);
+    }
+    out
+}
+
+fn plain_html(s: &str) -> String {
+    esc_html(&decode_entities(s))
+}
+
+/// インライン描画。テンプレート・リンク・強調・ファイル・math・許可HTMLタグ。
+fn render_inline(ctx: &RenderCtx, text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        // 脚注マーカー
+        if let Some(r) = rest.strip_prefix("\u{1}REF") {
+            if let Some(end) = r.find('\u{1}') {
+                if let Ok(n) = r[..end].parse::<usize>() {
+                    out.push_str(&format!(
+                        "<sup class=\"reference\"><a href=\"#cite_note-{n}\">[{n}]</a></sup>"));
+                    rest = &r[end + 1..];
+                    continue;
+                }
+            }
+        }
+        // テンプレート {{...}}
+        if rest.starts_with("{{") {
+            if let Some(end) = ssr_template_end(rest) {
+                let inner = &rest[2..end - 2];
+                out.push_str(&render_template(ctx, inner, false));
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        // 内部リンク・ファイル [[...]]（ネスト対応）
+        if rest.starts_with("[[") {
+            if let Some(end) = wiki_link_end(rest) {
+                let inner = &rest[2..end - 2];
+                out.push_str(&render_wiki_link(ctx, inner));
+                rest = &rest[end..];
+                continue;
+            }
+        }
+        // HTMLコメント除去
+        if rest.starts_with("<!--") {
+            if let Some(end) = rest.find("-->") {
+                rest = &rest[end + 3..];
+                continue;
+            }
+        }
+        // nowiki / math / 許可タグ
+        if rest.starts_with('<') {
+            if let Some((html, consumed)) = render_html_tag(ctx, rest) {
+                out.push_str(&html);
+                rest = &rest[consumed..];
+                continue;
+            }
+        }
+        // 外部リンク [https://… ラベル]
+        if rest.starts_with("[http://") || rest.starts_with("[https://") {
+            if let Some(close) = rest.find(']') {
+                let inner = &rest[1..close];
+                let (url, label) = match inner.split_once(char::is_whitespace) {
+                    Some((u, l)) => (u.trim(), l.trim()),
+                    None => (inner.trim(), ""),
+                };
+                let label = if label.is_empty() { url } else { label };
+                out.push_str(&format!(
+                    "<a href=\"{}\" class=\"external\" rel=\"noopener noreferrer\" target=\"_blank\">{}</a>",
+                    esc_html(url), render_inline(ctx, label)));
+                rest = &rest[close + 1..];
+                continue;
+            }
+        }
+        // Markdownリンク [ラベル](url) / 画像 ![alt](url)
+        if rest.starts_with("![") || rest.starts_with('[') {
+            let is_img = rest.starts_with("![");
+            let start = if is_img { 2 } else { 1 };
+            if let Some(mid) = rest[start..].find("](") {
+                let label = &rest[start..start + mid];
+                let after = &rest[start + mid + 2..];
+                if let Some(close) = after.find(')') {
+                    let url = after[..close].trim();
+                    if url.starts_with("https://") || url.starts_with("http://") {
+                        if is_img {
+                            out.push_str(&format!(
+                                "<img src=\"{}\" alt=\"{}\" loading=\"lazy\" />",
+                                esc_html(url), esc_html(label)));
+                        } else {
+                            out.push_str(&format!(
+                                "<a href=\"{}\" class=\"external\" rel=\"noopener noreferrer\" target=\"_blank\">{}</a>",
+                                esc_html(url), render_inline(ctx, label)));
+                        }
+                        rest = &after[close + 1..];
+                        continue;
+                    }
+                }
+            }
+        }
+        // 強調 ''''' / ''' / '' / ** / ~~ / `
+        let mut matched = false;
+        for (mark, open, close_tag) in [
+            ("'''''", "<strong><em>", "</em></strong>"),
+            ("'''", "<strong>", "</strong>"),
+            ("''", "<em>", "</em>"),
+            ("**", "<strong>", "</strong>"),
+            ("~~", "<s>", "</s>"),
+            ("`", "<code>", "</code>"),
+        ] {
+            if let Some(r) = rest.strip_prefix(mark) {
+                if let Some(end) = r.find(mark) {
+                    let inner = &r[..end];
+                    if !inner.is_empty() && !inner.contains('\n') {
+                        let inner_html = if mark == "`" {
+                            plain_html(inner)
+                        } else {
+                            render_inline(ctx, inner)
+                        };
+                        out.push_str(&format!("{open}{inner_html}{close_tag}"));
+                        rest = &r[end + mark.len()..];
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if matched { continue; }
+        // 裸URL
+        if rest.starts_with("https://") || rest.starts_with("http://") {
+            let end = rest.find(|c: char| c.is_whitespace() || c == '）' || c == '」')
+                .unwrap_or(rest.len());
+            let url = rest[..end].trim_end_matches(|c| c == ')' || c == '。' || c == '、');
+            out.push_str(&format!(
+                "<a href=\"{}\" class=\"external\" rel=\"noopener noreferrer\" target=\"_blank\">{}</a>",
+                esc_html(url), esc_html(url)));
+            rest = &rest[url.len()..];
+            continue;
+        }
+        // 通常文字を次の特殊記号までまとめて出す
+        let mut i = rest.chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+        while i < rest.len() {
+            let s = &rest[i..];
+            if s.starts_with("{{") || s.starts_with("[[") || s.starts_with('<')
+                || s.starts_with("''") || s.starts_with("**") || s.starts_with("~~")
+                || s.starts_with('`') || s.starts_with("[http") || s.starts_with("![")
+                || s.starts_with("https://") || s.starts_with("http://")
+                || s.starts_with("\u{1}REF") {
+                break;
+            }
+            // [ラベル](url) の開始
+            if s.starts_with('[') && s[1..].contains("](") { break; }
+            i += s.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        }
+        out.push_str(&plain_html(&rest[..i]));
+        rest = &rest[i..];
+    }
+    out
+}
+
+/// [[...]] の終端（ネストする [[]] を数える）。
+fn wiki_link_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 0usize;
+    let mut i = 0usize;
+    while i + 1 < bytes.len() {
+        if &bytes[i..i + 2] == b"[[" { depth += 1; i += 2; }
+        else if &bytes[i..i + 2] == b"]]" {
+            depth -= 1;
+            if depth == 0 { return Some(i + 2); }
+            i += 2;
+        } else {
+            i += s[i..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        }
+    }
+    None
+}
+
+/// [[対象|ラベル]] / [[ファイル:…]] / [[カテゴリ:…]] の描画。
+fn render_wiki_link(ctx: &RenderCtx, inner: &str) -> String {
+    let parts = ssr_split_template_parts(inner);
+    let target_raw = parts.first().map(|s| s.trim()).unwrap_or("");
+    // 先頭コロン付きは通常リンク表示
+    let (force_link, target) = match target_raw.strip_prefix(':') {
+        Some(t) => (true, t.trim()),
+        None => (false, target_raw),
+    };
+    let lower = target.to_lowercase();
+    // ファイル埋め込み
+    for p in ["ファイル:", "file:", "image:", "画像:", "media:", "メディア:"] {
+        if lower.starts_with(p) {
+            let filename = target[p.len()..].trim();
+            return render_file_embed(ctx, filename, &parts[1..], false);
+        }
+    }
+    // カテゴリ宣言は本文に出さない（先頭コロン付きのみリンク）
+    if !force_link && (target.starts_with("カテゴリ:") || lower.starts_with("category:")) {
+        return String::new();
+    }
+    // 言語間リンク [[en:…]] は本文に出さない
+    if target.len() > 3 && target.is_char_boundary(2) {
+        let (pre, rest) = target.split_at(2);
+        if pre.chars().all(|c| c.is_ascii_lowercase())
+            && rest.starts_with(':')
+            && pre != "ja" {
+            return String::new();
+        }
+    }
+    let label = if parts.len() > 1 {
+        let l = parts[1..].join("|");
+        let l = l.trim();
+        if l.is_empty() { pipe_label(target) } else { l.to_string() }
+    } else {
+        target.to_string()
+    };
+    wiki_link_html(ctx, target, &label)
+}
+
+/// ファイル埋め込み（thumb/frame/配置/幅/キャプション）。
+fn render_file_embed(ctx: &RenderCtx, filename: &str, opts: &[String], block: bool) -> String {
+    let mut thumb = block;
+    let mut align = "right";
+    let mut width: Option<u32> = None;
+    let mut caption = String::new();
+    let mut alt = String::new();
+    let mut link: Option<String> = None;
+    for o in opts {
+        let o = o.trim();
+        let lo = o.to_lowercase();
+        match lo.as_str() {
+            "thumb" | "thumbnail" | "frame" => thumb = true,
+            "frameless" | "border" => {}
+            "right" => align = "right",
+            "left" => align = "left",
+            "center" | "centre" => align = "center",
+            "none" => align = "none",
+            _ => {
+                if let Some(px) = lo.strip_suffix("px") {
+                    if let Ok(n) = px.trim().parse::<u32>() { width = Some(n.clamp(40, 800)); }
+                } else if let Some(up) = lo.strip_prefix("upright=") {
+                    if let Ok(f) = up.parse::<f64>() {
+                        width = Some(((220.0 * f) as u32).clamp(40, 800));
+                    }
+                } else if let Some(a) = o.strip_prefix("alt=") {
+                    alt = a.trim().to_string();
+                } else if let Some(l) = o.strip_prefix("link=") {
+                    link = Some(l.trim().to_string());
+                } else if !o.is_empty() {
+                    caption = o.to_string();
+                }
+            }
+        }
+    }
+    let Some(f) = ctx.file(filename) else {
+        return format!(
+            "<a href=\"/wiki/{}\" class=\"new\" title=\"ファイル:{}（未アップロード）\">ファイル:{}</a>",
+            encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_"))),
+            esc_html(filename), esc_html(filename));
+    };
+    let w = width.unwrap_or(240);
+    let alt_text = if alt.is_empty() {
+        if caption.is_empty() { f.caption.clone() } else { caption.clone() }
+    } else { alt };
+    let img = format!(
+        "<img src=\"{}\" alt=\"{}\" width=\"{w}\" loading=\"lazy\" decoding=\"async\" />",
+        esc_html(&f.url), esc_html(&alt_text));
+    let img = match &link {
+        Some(l) if !l.is_empty() => format!(
+            "<a href=\"/wiki/{}\">{img}</a>",
+            encode_uri_component(&l.replace(' ', "_"))),
+        _ => format!(
+            "<a href=\"/wiki/{}\">{img}</a>",
+            encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_")))),
+    };
+    if thumb {
+        let cls = match align {
+            "left" => "thumb tleft",
+            "center" => "thumb tcenter",
+            "none" => "thumb tnone",
+            _ => "thumb tright",
+        };
+        let cap = if caption.is_empty() { f.caption.clone() } else { caption };
+        format!(
+            "<figure class=\"{cls}\" style=\"width:{}px\">{img}<figcaption>{}</figcaption></figure>",
+            w + 8, render_inline(ctx, &cap))
+    } else {
+        img
+    }
+}
+
+/// 許可HTMLタグの描画。戻り値は (html, 消費バイト数)。
+fn render_html_tag(ctx: &RenderCtx, rest: &str) -> Option<(String, usize)> {
+    // <br> <hr> <wbr> 等の単独タグ
+    let gt = rest.find('>')?;
+    let tag_inner = &rest[1..gt];
+    let tag_name: String = tag_inner.trim_start_matches('/')
+        .chars().take_while(|c| c.is_ascii_alphanumeric()).collect::<String>()
+        .to_lowercase();
+    match tag_name.as_str() {
+        "br" => return Some(("<br />".into(), gt + 1)),
+        "hr" => return Some(("<hr />".into(), gt + 1)),
+        "wbr" => return Some(("<wbr />".into(), gt + 1)),
+        _ => {}
+    }
+    if tag_inner.trim_end().ends_with('/') {
+        // 自己終了の未知タグは除去
+        return Some((String::new(), gt + 1));
+    }
+    let close_pat = format!("</{tag_name}>");
+    let close = ssr_find_ci(&rest[gt + 1..], &close_pat)? + gt + 1;
+    let inner = &rest[gt + 1..close];
+    let consumed = close + close_pat.len();
+    let html = match tag_name.as_str() {
+        "nowiki" => plain_html(inner),
+        "math" => {
+            let block = tag_inner.contains("display=\"block\"") || tag_inner.contains("display='block'");
+            render_math(inner.trim(), block)
+        }
+        "ref" => {
+            // 抽出漏れのrefは上付き表示のみ
+            format!("<sup class=\"reference\">[注]</sup>")
+        }
+        "ruby" => {
+            // <ruby>漢字<rt>かんじ</rt></ruby>
+            if let Some(rt_start) = ssr_find_ci(inner, "<rt>") {
+                let base = &inner[..rt_start];
+                let rt_inner = &inner[rt_start + 4..];
+                let rt = rt_inner.split("</rt>").next().unwrap_or("");
+                format!("<ruby>{}<rt>{}</rt></ruby>",
+                    render_inline(ctx, base), plain_html(rt))
+            } else {
+                render_inline(ctx, inner)
+            }
+        }
+        "small" | "big" | "sub" | "sup" | "code" | "kbd" | "s" | "u" | "del"
+        | "ins" | "b" | "i" | "em" | "strong" | "abbr" | "cite" | "q" | "var"
+        | "samp" | "mark" => {
+            format!("<{tag_name}>{}</{tag_name}>", render_inline(ctx, inner))
+        }
+        "center" => format!("<div class=\"center\">{}</div>", render_inline(ctx, inner)),
+        "span" | "font" | "div" => {
+            // styleは許可プロパティのみ通す
+            let style = ssr_attr(tag_inner, "style").map(|s| sanitize_style(&s))
+                .filter(|s| !s.is_empty())
+                .map(|s| format!(" style=\"{}\"", esc_html(&s)))
+                .unwrap_or_default();
+            let tag = if tag_name == "font" { "span" } else { tag_name.as_str() };
+            format!("<{tag}{style}>{}</{tag}>", render_inline(ctx, inner))
+        }
+        "pre" => format!("<pre>{}</pre>", plain_html(inner)),
+        "poem" => format!("<div class=\"poem\">{}</div>",
+            inner.lines().map(|l| render_inline(ctx, l.trim()))
+                .collect::<Vec<_>>().join("<br />")),
+        _ => {
+            // 未知タグはタグだけ除去して中身を描画
+            render_inline(ctx, inner)
+        }
+    };
+    Some((html, consumed))
+}
+
+fn sanitize_style(style: &str) -> String {
+    let allowed = ["color", "background-color", "background", "font-size",
+                   "font-weight", "font-style", "text-align", "text-decoration"];
+    let mut out = Vec::new();
+    for decl in style.split(';') {
+        if let Some((k, v)) = decl.split_once(':') {
+            let k = k.trim().to_lowercase();
+            let v = v.trim();
+            if allowed.contains(&k.as_str())
+                && !v.to_lowercase().contains("url(")
+                && !v.to_lowercase().contains("expression") {
+                out.push(format!("{k}: {v}"));
+            }
+        }
+    }
+    out.join("; ")
+}
+
+/// TeXサブセット描画（記号表＋frac/sqrt/上下付き）。50記事分を想定。
+fn render_math(tex: &str, block: bool) -> String {
+    let inner = tex_to_html(tex);
+    if block {
+        format!("<div class=\"math display\" role=\"math\" aria-label=\"{}\">{inner}</div>",
+            esc_html(tex))
+    } else {
+        format!("<span class=\"math\" role=\"math\" aria-label=\"{}\">{inner}</span>",
+            esc_html(tex))
+    }
+}
+
+fn tex_to_html(tex: &str) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = tex.chars().collect();
+    let mut i = 0usize;
+    let read_group = |chars: &[char], i: &mut usize| -> String {
+        // {…} または1文字
+        while *i < chars.len() && chars[*i] == ' ' { *i += 1; }
+        if *i < chars.len() && chars[*i] == '{' {
+            *i += 1;
+            let start = *i;
+            let mut depth = 1usize;
+            while *i < chars.len() {
+                match chars[*i] {
+                    '{' => depth += 1,
+                    '}' => { depth -= 1; if depth == 0 { break; } }
+                    _ => {}
+                }
+                *i += 1;
+            }
+            let s: String = chars[start..*i].iter().collect();
+            if *i < chars.len() { *i += 1; }
+            s
+        } else if *i < chars.len() {
+            let s = chars[*i].to_string();
+            *i += 1;
+            s
+        } else {
+            String::new()
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            '\\' => {
+                i += 1;
+                let start = i;
+                while i < chars.len() && chars[i].is_ascii_alphabetic() { i += 1; }
+                let cmd: String = chars[start..i].iter().collect();
+                match cmd.as_str() {
+                    "frac" | "dfrac" | "tfrac" => {
+                        let num = read_group(&chars, &mut i);
+                        let den = read_group(&chars, &mut i);
+                        out.push_str(&format!(
+                            "<span class=\"frac\"><span class=\"frac-num\">{}</span><span class=\"frac-den\">{}</span></span>",
+                            tex_to_html(&num), tex_to_html(&den)));
+                    }
+                    "sqrt" => {
+                        let v = read_group(&chars, &mut i);
+                        out.push_str(&format!("√<span class=\"sqrt\">{}</span>", tex_to_html(&v)));
+                    }
+                    "overline" => {
+                        let v = read_group(&chars, &mut i);
+                        out.push_str(&format!("<span class=\"overline\">{}</span>", tex_to_html(&v)));
+                    }
+                    "text" | "mathrm" | "operatorname" => {
+                        let v = read_group(&chars, &mut i);
+                        out.push_str(&plain_html(&v));
+                    }
+                    "left" | "right" | "big" | "Big" | "bigg" | "Bigg" | "displaystyle" => {}
+                    "begin" | "end" => { let _ = read_group(&chars, &mut i); }
+                    "" => {
+                        // \\ 改行、\, \; スペース等
+                        if i < chars.len() {
+                            match chars[i] {
+                                '\\' => out.push_str("<br />"),
+                                ',' | ';' | ':' | ' ' => out.push(' '),
+                                other => out.push_str(&plain_html(&other.to_string())),
+                            }
+                            i += 1;
+                        }
+                    }
+                    other => {
+                        out.push_str(tex_symbol(other).unwrap_or(""));
+                        if tex_symbol(other).is_none() {
+                            // 未知コマンドは名前をそのまま出さず引数だけ描画
+                            if i < chars.len() && chars[i] == '{' {
+                                let v = read_group(&chars, &mut i);
+                                out.push_str(&tex_to_html(&v));
+                            }
+                        }
+                    }
+                }
+            }
+            '^' => {
+                i += 1;
+                let v = read_group(&chars, &mut i);
+                out.push_str(&format!("<sup>{}</sup>", tex_to_html(&v)));
+            }
+            '_' => {
+                i += 1;
+                let v = read_group(&chars, &mut i);
+                out.push_str(&format!("<sub>{}</sub>", tex_to_html(&v)));
+            }
+            '{' => {
+                let v = read_group(&chars, &mut i);
+                out.push_str(&tex_to_html(&v));
+            }
+            '}' => { i += 1; }
+            '&' => { out.push_str(" "); i += 1; }
+            _ => {
+                out.push_str(&plain_html(&c.to_string()));
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn tex_symbol(cmd: &str) -> Option<&'static str> {
+    Some(match cmd {
+        "alpha" => "α", "beta" => "β", "gamma" => "γ", "delta" => "δ",
+        "epsilon" => "ε", "zeta" => "ζ", "eta" => "η", "theta" => "θ",
+        "iota" => "ι", "kappa" => "κ", "lambda" => "λ", "mu" => "μ",
+        "nu" => "ν", "xi" => "ξ", "pi" => "π", "rho" => "ρ",
+        "sigma" => "σ", "tau" => "τ", "upsilon" => "υ", "phi" => "φ",
+        "chi" => "χ", "psi" => "ψ", "omega" => "ω",
+        "Gamma" => "Γ", "Delta" => "Δ", "Theta" => "Θ", "Lambda" => "Λ",
+        "Xi" => "Ξ", "Pi" => "Π", "Sigma" => "Σ", "Phi" => "Φ",
+        "Psi" => "Ψ", "Omega" => "Ω",
+        "infty" => "∞", "partial" => "∂", "nabla" => "∇",
+        "sum" => "∑", "prod" => "∏", "int" => "∫", "oint" => "∮",
+        "pm" => "±", "mp" => "∓", "times" => "×", "div" => "÷",
+        "cdot" => "·", "cdots" => "⋯", "ldots" => "…", "dots" => "…",
+        "leq" => "≤", "geq" => "≥", "neq" => "≠", "approx" => "≈",
+        "equiv" => "≡", "propto" => "∝", "sim" => "∼", "simeq" => "≃",
+        "in" => "∈", "notin" => "∉", "subset" => "⊂", "supset" => "⊃",
+        "subseteq" => "⊆", "supseteq" => "⊇", "cup" => "∪", "cap" => "∩",
+        "emptyset" => "∅", "forall" => "∀", "exists" => "∃",
+        "rightarrow" => "→", "leftarrow" => "←", "Rightarrow" => "⇒",
+        "Leftarrow" => "⇐", "leftrightarrow" => "↔", "Leftrightarrow" => "⇔",
+        "uparrow" => "↑", "downarrow" => "↓", "mapsto" => "↦",
+        "angle" => "∠", "perp" => "⊥", "parallel" => "∥",
+        "degree" => "°", "prime" => "′", "hbar" => "ℏ",
+        "ell" => "ℓ", "Re" => "ℜ", "Im" => "ℑ", "aleph" => "ℵ",
+        "odot" => "⊙", "oplus" => "⊕", "otimes" => "⊗",
+        "land" | "wedge" => "∧", "lor" | "vee" => "∨", "neg" => "¬",
+        "therefore" => "∴", "because" => "∵",
+        _ => return None,
+    })
+}
+
+/// テンプレート1件の描画。inner は {{ }} の内側。
+fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
+    let parts = ssr_split_template_parts(inner);
+    let raw_name = parts.first().map(|s| s.trim().to_string()).unwrap_or_default();
+    // パーサー関数 {{#if:…}} 等
+    if let Some(rest) = raw_name.strip_prefix('#') {
+        return render_parser_function(ctx, rest, &parts);
+    }
+    let name = canonical_template(&raw_name);
+    let args = parse_targs(&parts[1.min(parts.len())..]);
+    if is_infobox(&name) {
+        return infobox_html(ctx, &name, &args);
+    }
+    match name.as_str() {
+        "hatnote" | "dablink" => {
+            let text = args.pos(0).unwrap_or("");
+            format!("<p class=\"hatnote\">{}</p>", render_inline(ctx, text))
+        }
+        "main" | "main list" | "details" => {
+            let links = args.positional.iter().filter(|s| !s.trim().is_empty())
+                .map(|t| wiki_link_html(ctx, t.trim(), t.trim()))
+                .collect::<Vec<_>>().join("、");
+            format!("<p class=\"hatnote\">詳細は「{links}」を参照</p>")
+        }
+        "see also" => {
+            let links = args.positional.iter().filter(|s| !s.trim().is_empty())
+                .map(|t| wiki_link_html(ctx, t.trim(), t.trim()))
+                .collect::<Vec<_>>().join("、");
+            if ctx.lang == "ja" {
+                format!("<p class=\"hatnote\">関連項目：{links}</p>")
+            } else {
+                format!("<p class=\"hatnote\">See also: {links}</p>")
+            }
+        }
+        "about" | "otheruses" | "otheruses2" | "otheruseslist" => {
+            // 「この項目では、Xについて説明しています。Yについては「Z」をご覧ください。」
+            let mut s = String::new();
+            if let Some(topic) = args.pos(0) {
+                s.push_str(&format!("この項目では、{}について説明しています。", render_inline(ctx, topic)));
+            }
+            let mut i = 1;
+            while i + 1 < args.positional.len() && i <= 9 {
+                let (what, where_) = (&args.positional[i], &args.positional[i + 1]);
+                if !what.trim().is_empty() && !where_.trim().is_empty() {
+                    s.push_str(&format!("{}については「{}」をご覧ください。",
+                        render_inline(ctx, what.trim()),
+                        wiki_link_html(ctx, where_.trim(), where_.trim())));
+                }
+                i += 2;
+            }
+            if s.is_empty() {
+                if let Some(t) = args.pos(0) { s = render_inline(ctx, t); }
+            }
+            format!("<p class=\"hatnote\">{s}</p>")
+        }
+        "redirect" | "redirect2" | "redirect3" => {
+            let from = args.pos(0).unwrap_or("");
+            let mut s = format!("「{}」はこの項目へ転送されています。", esc_html(from));
+            if let (Some(usage), Some(to)) = (args.pos(1), args.pos(2)) {
+                s.push_str(&format!("{}の用法については「{}」をご覧ください。",
+                    render_inline(ctx, usage), wiki_link_html(ctx, to, to)));
+            }
+            format!("<p class=\"hatnote\">{s}</p>")
+        }
+        "混同" => {
+            let links = args.positional.iter().filter(|s| !s.trim().is_empty())
+                .map(|t| wiki_link_html(ctx, t.trim(), t.trim()))
+                .collect::<Vec<_>>().join("、");
+            format!("<p class=\"hatnote\">「{links}」とは異なります。</p>")
+        }
+        "簡易区別" => {
+            let what = args.pos(0).unwrap_or("");
+            let to = args.pos(1).unwrap_or("");
+            format!("<p class=\"hatnote\">{}については「{}」をご覧ください。</p>",
+                render_inline(ctx, what), wiki_link_html(ctx, to, to))
+        }
+        "別人" => {
+            let to = args.pos(0).unwrap_or("");
+            format!("<p class=\"hatnote\">同名の別人物については「{}」をご覧ください。</p>",
+                wiki_link_html(ctx, to, to))
+        }
+        "告知" => ambox_html(ctx, "warn", args.pos(0).unwrap_or("")),
+        "要出典" => {
+            if block {
+                ambox_html(ctx, "content",
+                    "この記事には参考文献や外部リンクが不足しています。出典を追加して記事の信頼性向上にご協力ください。")
+            } else {
+                "<sup class=\"reference\">[要出典]</sup>".to_string()
+            }
+        }
+        "reflist" => references_html(ctx),
+        "Timeline" => timeline_html(ctx, &args),
+        "Graph" => {
+            let kind = if raw_name.contains("円") || raw_name.to_lowercase().contains("pie") {
+                "pie"
+            } else if raw_name.contains("折れ線") || raw_name.to_lowercase().contains("line") {
+                "line"
+            } else { "bar" };
+            graph_html(ctx, &args, kind)
+        }
+        "Location map" => location_map_html(ctx, &args),
+        "coord" => coord_html(ctx, &args),
+        "Navbox" => navbox_template_html(ctx, &args),
+        "quote" | "cquote" => {
+            let text = args.get(&["text", "本文"]).or_else(|| args.pos(0)).unwrap_or("");
+            let author = args.get(&["author", "出典", "source"]).unwrap_or("");
+            let mut s = format!("<blockquote><p>{}</p>", render_inline(ctx, text));
+            if !author.is_empty() {
+                s.push_str(&format!("<footer>{}</footer>", render_inline(ctx, author)));
+            }
+            s.push_str("</blockquote>");
+            s
+        }
+        "clear" => "<div class=\"clear-both\"></div>".to_string(),
+        "flagicon" => {
+            let code = args.pos(0).unwrap_or("");
+            format!("<span class=\"flagicon\">{}</span>", esc_html(code))
+        }
+        "chem" => {
+            let f = args.pos(0).unwrap_or("");
+            let mut s = String::new();
+            for c in f.chars() {
+                if c.is_ascii_digit() { s.push_str(&format!("<sub>{c}</sub>")); }
+                else { s.push_str(&plain_html(&c.to_string())); }
+            }
+            s
+        }
+        "math" => render_math(args.pos(0).unwrap_or(""), false),
+        "convert" | "変換" => {
+            // {{convert|値|単位}} 簡易表示
+            let v = args.pos(0).unwrap_or("");
+            let unit = args.pos(1).unwrap_or("");
+            format!("{} {}", esc_html(v), esc_html(unit)).trim().to_string()
+        }
+        "lang" => {
+            let text = args.pos(1).or_else(|| args.pos(0)).unwrap_or("");
+            render_inline(ctx, text)
+        }
+        "ruby" => {
+            let base = args.pos(0).unwrap_or("");
+            let rt = args.pos(1).unwrap_or("");
+            format!("<ruby>{}<rt>{}</rt></ruby>", render_inline(ctx, base), plain_html(rt))
+        }
+        "ISBN" => {
+            let isbn = args.pos(0).unwrap_or("");
+            format!("ISBN {}", esc_html(isbn))
+        }
+        _ => {
+            if name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ") {
+                let genre = name.trim_end_matches("-stub").trim_end_matches("のスタブ");
+                let text = if genre.is_empty() || genre == "Stub" {
+                    "この項目は書きかけです。加筆・訂正できるMuseは参加方法を参照してください。".to_string()
+                } else {
+                    format!("この項目は{genre}に関する書きかけです。加筆・訂正できるMuseは参加方法を参照してください。")
+                };
+                return ambox_html(ctx, "stub", &text);
+            }
+            if let Some(cite) = ssr_cite_text(inner) {
+                // 文中のcite（抽出されなかったもの）は書誌を小さく表示
+                return format!("<span class=\"citation\">{}</span>", render_inline(ctx, &cite));
+            }
+            // ユーザー定義テンプレートの展開
+            if ctx.depth < 5 {
+                if let Some(body) = ctx.templates.get(&name)
+                    .or_else(|| ctx.templates.get(&raw_name)) {
+                    let expanded = expand_template_params(body, &args);
+                    let mut child = ctx.clone();
+                    child.depth += 1;
+                    return if block {
+                        render_blocks(&child, &expanded)
+                    } else {
+                        render_inline(&child, expanded.trim())
+                    };
+                }
+            }
+            // 未知テンプレートは赤リンク風に表示し、記事を壊さない
+            format!("<span class=\"new template-missing\" title=\"Template:{}（未作成のテンプレート）\">Template:{}</span>",
+                esc_html(&name), esc_html(&name))
+        }
+    }
+}
+
+fn render_parser_function(ctx: &RenderCtx, rest: &str, parts: &[String]) -> String {
+    // {{#if:条件|真|偽}} {{#ifeq:a|b|真|偽}} {{#expr:式}}
+    let (func, first) = match rest.split_once(':') {
+        Some((f, v)) => (f.trim().to_lowercase(), v.trim().to_string()),
+        None => (rest.trim().to_lowercase(), String::new()),
+    };
+    let arg = |i: usize| -> String {
+        if i == 0 { first.clone() }
+        else { parts.get(i).map(|s| s.trim().to_string()).unwrap_or_default() }
+    };
+    match func.as_str() {
+        "if" => {
+            if arg(0).is_empty() { render_inline(ctx, &arg(2)) }
+            else { render_inline(ctx, &arg(1)) }
+        }
+        "ifeq" => {
+            if arg(0) == arg(1) { render_inline(ctx, &arg(2)) }
+            else { render_inline(ctx, &arg(3)) }
+        }
+        "expr" => {
+            // 安全な四則演算のみ（数値と演算子だけを評価）
+            match eval_expr(&arg(0)) {
+                Some(v) => {
+                    if v.fract() == 0.0 { format!("{}", v as i64) }
+                    else { format!("{v}") }
+                }
+                None => String::new(),
+            }
+        }
+        "invoke" => {
+            // Luaモジュールはサーバー描画では未対応（本文を壊さない）
+            String::new()
+        }
+        _ => String::new(),
+    }
+}
+
+/// 数値と + - * / ( ) のみを評価する小さな式評価器。
+fn eval_expr(expr: &str) -> Option<f64> {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0usize;
+    fn parse_expr(chars: &[char], i: &mut usize) -> Option<f64> {
+        let mut v = parse_term(chars, i)?;
+        loop {
+            skip_ws(chars, i);
+            match chars.get(*i) {
+                Some('+') => { *i += 1; v += parse_term(chars, i)?; }
+                Some('-') => { *i += 1; v -= parse_term(chars, i)?; }
+                _ => return Some(v),
+            }
+        }
+    }
+    fn parse_term(chars: &[char], i: &mut usize) -> Option<f64> {
+        let mut v = parse_factor(chars, i)?;
+        loop {
+            skip_ws(chars, i);
+            match chars.get(*i) {
+                Some('*') => { *i += 1; v *= parse_factor(chars, i)?; }
+                Some('/') => {
+                    *i += 1;
+                    let d = parse_factor(chars, i)?;
+                    if d == 0.0 { return None; }
+                    v /= d;
+                }
+                _ => return Some(v),
+            }
+        }
+    }
+    fn parse_factor(chars: &[char], i: &mut usize) -> Option<f64> {
+        skip_ws(chars, i);
+        match chars.get(*i) {
+            Some('(') => {
+                *i += 1;
+                let v = parse_expr(chars, i)?;
+                skip_ws(chars, i);
+                if chars.get(*i) == Some(&')') { *i += 1; Some(v) } else { None }
+            }
+            Some('-') => { *i += 1; Some(-parse_factor(chars, i)?) }
+            Some(c) if c.is_ascii_digit() || *c == '.' => {
+                let start = *i;
+                while *i < chars.len()
+                    && (chars[*i].is_ascii_digit() || chars[*i] == '.') { *i += 1; }
+                chars[start..*i].iter().collect::<String>().parse().ok()
+            }
+            _ => None,
+        }
+    }
+    fn skip_ws(chars: &[char], i: &mut usize) {
+        while *i < chars.len() && chars[*i] == ' ' { *i += 1; }
+    }
+    let v = parse_expr(&chars, &mut i)?;
+    skip_ws(&chars, &mut i);
+    if i == chars.len() { Some(v) } else { None }
+}
+
+/// {{{引数|既定値}}} の置換（ユーザー定義テンプレート展開）。
+fn expand_template_params(body: &str, args: &TArgs) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    // <noinclude>…</noinclude> 除去、<includeonly> は中身だけ
+    let cleaned = strip_noinclude(rest);
+    rest = &cleaned;
+    let mut rest = rest.to_string();
+    loop {
+        let Some(start) = rest.find("{{{") else { out.push_str(&rest); break };
+        let Some(end_rel) = rest[start + 3..].find("}}}") else {
+            out.push_str(&rest);
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let inner = &rest[start + 3..start + 3 + end_rel];
+        let (key, default) = match inner.split_once('|') {
+            Some((k, d)) => (k.trim(), d),
+            None => (inner.trim(), ""),
+        };
+        let value = if let Ok(n) = key.parse::<usize>() {
+            args.pos(n - 1).map(|s| s.to_string())
+        } else {
+            args.get(&[key]).map(|s| s.to_string())
+        };
+        out.push_str(value.as_deref().unwrap_or(default));
+        rest = rest[start + 3 + end_rel + 3..].to_string();
+    }
+    out
+}
+
+fn strip_noinclude(body: &str) -> String {
+    let mut out = body.to_string();
+    loop {
+        let Some(start) = ssr_find_ci(&out, "<noinclude>") else { break };
+        let Some(end) = ssr_find_ci(&out[start..], "</noinclude>") else { break };
+        out.replace_range(start..start + end + "</noinclude>".len(), "");
+    }
+    out = out.replace("<includeonly>", "").replace("</includeonly>", "");
+    out
+}
+
+/// 告知箱（ambox）。左色バー＋アイコン＋本文。
+fn ambox_html(ctx: &RenderCtx, tone: &str, text: &str) -> String {
+    let icon = match tone {
+        "warn" | "content" | "delete" => {
+            // Lucide triangle-alert 相当
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z\"/><path d=\"M12 9v4\"/><path d=\"M12 17h.01\"/></svg>"
+        }
+        "stub" => {
+            // Lucide pencil-line 相当
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 20h9\"/><path d=\"M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z\"/></svg>"
+        }
+        _ => {
+            // Lucide info 相当
+            "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 16v-4\"/><path d=\"M12 8h.01\"/></svg>"
+        }
+    };
+    format!(
+        "<div class=\"ambox ambox-{tone}\" role=\"note\"><span class=\"ambox-icon\">{icon}</span><p>{}</p></div>",
+        render_inline(ctx, text))
+}
+
+/// 参考文献リスト（{{reflist}} / 末尾自動追加 共通）。
+fn references_html(ctx: &RenderCtx) -> String {
+    if ctx.refs.is_empty() { return String::new(); }
+    let mut s = String::from("<ol class=\"references\">");
+    for (i, r) in ctx.refs.iter().enumerate() {
+        let text = if r.trim().is_empty() {
+            "（出典の詳細は未定義）".to_string()
+        } else {
+            render_inline(ctx, r.trim())
+        };
+        s.push_str(&format!("<li id=\"cite_note-{}\">{text}</li>", i + 1));
+    }
+    s.push_str("</ol>");
+    s
+}
+
+/// Infobox描画（ラベル変換・順序・軍事紛争2列対比・画像）。
+fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
+    let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name", "正式名称"])
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| ctx.title.clone());
+    let color = INFOBOX_COLORS.iter().find(|(k, _)| *k == name)
+        .map(|(_, c)| *c);
+    let child = matches!(args.get(&["child"]), Some("yes" | "true" | "1"));
+    let mut s = String::new();
+    if child {
+        s.push_str("<table class=\"infobox infobox-child\"><tbody>");
+    } else {
+        s.push_str("<table class=\"infobox\"><tbody>");
+        let style = color.map(|c| format!(" style=\"background:{c}\"")).unwrap_or_default();
+        s.push_str(&format!(
+            "<tr><th colspan=\"2\" class=\"infobox-title\"{style}>{}</th></tr>",
+            render_inline(ctx, &heading)));
+    }
+    // 画像（image/画像/国旗、image2/画像2）
+    for (img_keys, cap_keys) in [
+        (&["image", "画像", "国旗"][..], &["caption", "説明"][..]),
+        (&["image2", "画像2"][..], &["caption2", "説明2"][..]),
+    ] {
+        if let Some(filename) = args.get(img_keys) {
+            let caption = args.get(cap_keys).unwrap_or("");
+            if let Some(f) = ctx.file(filename) {
+                let size = args.get(&["imagesize", "image_size"])
+                    .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+                        .collect::<String>().parse::<u32>().ok())
+                    .map(|n| n.clamp(40, 400));
+                let width_attr = size.map(|n| format!(" width=\"{n}\"")).unwrap_or_default();
+                s.push_str(&format!(
+                    "<tr><td colspan=\"2\" class=\"infobox-image\"><a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\"{} loading=\"lazy\" decoding=\"async\" /></a>",
+                    encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_"))),
+                    esc_html(&f.url), esc_html(caption), width_attr));
+                if !caption.is_empty() {
+                    s.push_str(&format!(
+                        "<div class=\"infobox-caption\">{}</div>", render_inline(ctx, caption)));
+                }
+                s.push_str("</td></tr>");
+            } else if !caption.is_empty() {
+                s.push_str(&format!(
+                    "<tr><td colspan=\"2\" class=\"infobox-caption\">{}</td></tr>",
+                    render_inline(ctx, caption)));
+            }
+        }
+    }
+    let rows = infobox_rows(name, args);
+    let military = ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name);
+    if military {
+        s.push_str(&military_rows_html(ctx, &rows));
+    } else {
+        for row in &rows {
+            match row {
+                InfoboxRow::Header(text) => {
+                    s.push_str(&format!(
+                        "<tr><th colspan=\"2\" class=\"infobox-header\">{}</th></tr>",
+                        render_inline(ctx, text)));
+                }
+                InfoboxRow::Pair(label, value) => {
+                    s.push_str(&format!(
+                        "<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
+                        esc_html(label), render_inline(ctx, value)));
+                }
+                InfoboxRow::Full(text) => {
+                    s.push_str(&format!(
+                        "<tr><td colspan=\"2\">{}</td></tr>", render_inline(ctx, text)));
+                }
+            }
+        }
+    }
+    if let Some(below) = args.get(&["below", "下部", "footnote", "脚注"]) {
+        s.push_str(&format!(
+            "<tr><td colspan=\"2\" class=\"infobox-below\">{}</td></tr>",
+            render_inline(ctx, below)));
+    }
+    s.push_str("</tbody></table>");
+    s
+}
+
+enum InfoboxRow {
+    Header(String),
+    Pair(String, String),
+    Full(String),
+}
+
+/// Infobox行の構築（除外キー・ラベル変換・順序・座標統合・汎用header/label/data）。
+fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
+    const EXCLUDE: &[&str] = &[
+        "title", "名前", "名称", "題名", "name", "image", "画像", "caption", "説明",
+        "正式名称", "image2", "画像2", "caption2", "説明2", "below", "下部",
+        "footnote", "脚注", "alt", "代替テキスト", "imagesize", "image_size",
+        "child", "subbox", "module", "conflict", "flag", "国旗", "image_flag",
+        "image_coat", "国章", "symbol", "latd", "longd",
+    ];
+    let order: &[&str] = INFOBOX_FIELD_ORDER.iter()
+        .find(|(k, _)| *k == name).map(|(_, v)| *v).unwrap_or(&[]);
+    let mut fields: Vec<(String, String, usize)> = Vec::new(); // (key, value, 出現順)
+    for (i, (k, v)) in args.named.iter().enumerate() {
+        if EXCLUDE.contains(&k.as_str()) || v.trim().is_empty() { continue; }
+        if (k.starts_with("header") || k.starts_with("見出し")
+            || k.starts_with("label") || k.starts_with("data"))
+            && k.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+            continue; // 汎用形式は後で追加
+        }
+        fields.push((k.clone(), v.clone(), i));
+    }
+    // 軍事紛争の旧形式分解
+    if ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name) {
+        fields = decompose_military(fields);
+    }
+    // 緯度＋経度の統合
+    let lat = fields.iter().position(|(k, _, _)| k == "緯度" || k == "latitude");
+    let lon = fields.iter().position(|(k, _, _)| k == "経度" || k == "longitude");
+    if let (Some(li), Some(lo)) = (lat, lon) {
+        let lat_v = fields[li].1.clone();
+        let lon_v = fields[lo].1.clone();
+        fields[li].0 = "座標".to_string();
+        fields[li].1 = format!("北緯{lat_v}度 東経{lon_v}度");
+        fields.remove(lo);
+    }
+    // 順序表で安定ソート
+    let rank = |k: &str| order.iter().position(|o| *o == k).unwrap_or(usize::MAX);
+    fields.sort_by_key(|(k, _, i)| (rank(k), *i));
+    let mut rows: Vec<InfoboxRow> = fields.into_iter().map(|(k, v, _)| {
+        let label = INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
+            .map(|(_, l)| l.to_string()).unwrap_or(k);
+        InfoboxRow::Pair(label, v)
+    }).collect();
+    // 汎用 headerN / labelN+dataN（通常行の後）
+    for n in 1..=20 {
+        if let Some(h) = args.get(&[&format!("header{n}"), &format!("見出し{n}")]) {
+            rows.push(InfoboxRow::Header(h.to_string()));
+        }
+        let label = args.get(&[&format!("label{n}")]);
+        let data = args.get(&[&format!("data{n}")]);
+        match (label, data) {
+            (Some(l), Some(d)) => rows.push(InfoboxRow::Pair(l.to_string(), d.to_string())),
+            (None, Some(d)) => rows.push(InfoboxRow::Full(d.to_string())),
+            _ => {}
+        }
+    }
+    rows
+}
+
+/// 軍事紛争Infoboxの旧形式（交戦勢力「A 対 B」等）を正式フィールドへ分解。
+fn decompose_military(mut fields: Vec<(String, String, usize)>)
+    -> Vec<(String, String, usize)> {
+    fn split_pair(v: &str) -> Option<(String, String)> {
+        if let Some((a, b)) = v.split_once(" 対 ") {
+            return Some((a.trim().to_string(), b.trim().to_string()));
+        }
+        if let Some((a, b)) = v.split_once("対") {
+            if !a.trim().is_empty() && !b.trim().is_empty() {
+                return Some((a.trim().to_string(), b.trim().to_string()));
+            }
+        }
+        None
+    }
+    let mut out: Vec<(String, String, usize)> = Vec::new();
+    let mut combatants: Option<(String, String)> = None;
+    for (k, v, i) in fields.drain(..) {
+        match k.as_str() {
+            "交戦勢力" | "交戦国" => {
+                let pair = split_pair(&v).or_else(|| {
+                    // 括弧外の最後の「と」で分割
+                    v.rfind('と').map(|pos| (
+                        v[..pos].trim().to_string(),
+                        v[pos + 'と'.len_utf8()..].trim().to_string()))
+                });
+                if let Some((a, b)) = pair {
+                    combatants = Some((a.clone(), b.clone()));
+                    out.push(("combatant1".into(), a, i));
+                    out.push(("combatant2".into(), b, i));
+                } else {
+                    out.push((k, v, i));
+                }
+            }
+            "指揮官" => {
+                if let Some((a, b)) = split_pair(&v) {
+                    out.push(("commander1".into(), a, i));
+                    out.push(("commander2".into(), b, i));
+                } else { out.push((k, v, i)); }
+            }
+            "戦力" | "兵力" | "損害" => {
+                let key = if k == "損害" { "casualties" } else { "strength" };
+                if let Some((a, b)) = split_pair(&v) {
+                    out.push((format!("{key}1"), a, i));
+                    out.push((format!("{key}2"), b, i));
+                } else if v.contains("側") {
+                    // 「X側…、Y側…」形式
+                    let parts: Vec<&str> = v.split('、').collect();
+                    if parts.len() == 2
+                        && parts.iter().all(|p| p.contains("側")) {
+                        let (mut a, mut b) = (parts[0].trim().to_string(),
+                                              parts[1].trim().to_string());
+                        // 列順が交戦勢力と逆なら入れ替え
+                        if let Some((ca, cb)) = &combatants {
+                            let a_head = a.split("側").next().unwrap_or("");
+                            if !a_head.is_empty()
+                                && cb.contains(a_head) && !ca.contains(a_head) {
+                                std::mem::swap(&mut a, &mut b);
+                            }
+                        }
+                        out.push((format!("{key}1"), a, i));
+                        out.push((format!("{key}2"), b, i));
+                    } else { out.push((k, v, i)); }
+                } else { out.push((k, v, i)); }
+            }
+            "期間" | "時期" => out.push(("date".into(), v, i)),
+            "場所" | "地域" => out.push(("place".into(), v, i)),
+            "結果" => out.push(("result".into(), v, i)),
+            "戦争" => out.push(("partof".into(), v, i)),
+            _ => out.push((k, v, i)),
+        }
+    }
+    out
+}
+
+/// 軍事紛争の2列対比描画。
+fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
+    let get = |label: &str| -> Option<&str> {
+        rows.iter().find_map(|r| match r {
+            InfoboxRow::Pair(l, v) if l == label => Some(v.as_str()),
+            _ => None,
+        })
+    };
+    // ラベル変換後の名前で引く（INFOBOX_LABELS に軍事系が無い場合はキーそのまま）
+    let mut s = String::new();
+    let mut used: Vec<&str> = Vec::new();
+    for (key, label) in [("partof", "戦争"), ("date", "年月日"), ("place", "場所"),
+                         ("result", "結果"), ("territory", "領土の変化")] {
+        if let Some(v) = get(key).or_else(|| get(label)) {
+            used.push(key); used.push(label);
+            s.push_str(&format!(
+                "<tr><th scope=\"row\">{label}</th><td>{}</td></tr>",
+                render_inline(ctx, v)));
+        }
+    }
+    for (base, label) in [("combatant", "交戦勢力"), ("commander", "指揮官"),
+                          ("units", "部隊"), ("strength", "戦力"),
+                          ("casualties", "損害")] {
+        let k1 = format!("{base}1");
+        let k2 = format!("{base}2");
+        let v1 = get(&k1);
+        let v2 = get(&k2);
+        if v1.is_some() || v2.is_some() {
+            // used判定用にキー文字列を保持できないため、ラベルで代用
+            s.push_str(&format!(
+                "<tr><th colspan=\"2\" class=\"infobox-header\">{label}</th></tr>\
+                 <tr><td class=\"infobox-col\">{}</td><td class=\"infobox-col\">{}</td></tr>",
+                v1.map(|v| render_inline(ctx, v)).unwrap_or_default(),
+                v2.map(|v| render_inline(ctx, v)).unwrap_or_default()));
+        }
+    }
+    // 残りフィールドは通常行
+    const MILITARY_KEYS: &[&str] = &[
+        "partof", "date", "place", "result", "territory",
+        "combatant1", "combatant2", "commander1", "commander2",
+        "units1", "units2", "strength1", "strength2",
+        "casualties1", "casualties2",
+        "戦争", "年月日", "場所", "結果", "領土の変化",
+    ];
+    for row in rows {
+        if let InfoboxRow::Pair(label, value) = row {
+            if MILITARY_KEYS.contains(&label.as_str()) { continue; }
+            s.push_str(&format!(
+                "<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
+                esc_html(label), render_inline(ctx, value)));
+        }
+    }
+    let _ = used;
+    s
+}
+
+/// Timeline（年表）: 左縦線＋マーカーのHTMLリスト。
+fn timeline_html(ctx: &RenderCtx, args: &TArgs) -> String {
+    let data = args.get(&["data"]).map(|s| s.to_string())
+        .unwrap_or_else(|| args.positional.join(";"));
+    let title = args.get(&["title", "題名"]).unwrap_or("年表");
+    let mut items = String::new();
+    for part in data.split([';', ',']) {
+        let part = part.trim();
+        if part.is_empty() { continue; }
+        let (when, what) = match part.split_once(':') {
+            Some((w, t)) => (w.trim(), t.trim()),
+            None => ("", part),
+        };
+        items.push_str(&format!(
+            "<li><span class=\"timeline-when\">{}</span> {}</li>",
+            esc_html(when), render_inline(ctx, what)));
+    }
+    format!(
+        "<figure class=\"timeline\"><figcaption>{}</figcaption><ol>{items}</ol></figure>",
+        render_inline(ctx, title))
+}
+
+/// Graph（棒・円・折れ線）SVG。
+fn graph_html(ctx: &RenderCtx, args: &TArgs, kind_from_name: &str) -> String {
+    let kind_raw = args.get(&["type", "種類"]).unwrap_or(kind_from_name);
+    let kind = match kind_raw {
+        "pie" | "円" | "円グラフ" => "pie",
+        "line" | "折れ線" | "折れ線グラフ" => "line",
+        _ => "bar",
+    };
+    let data = args.get(&["data"]).map(|s| s.to_string())
+        .unwrap_or_else(|| args.positional.join(";"));
+    const PALETTE: &[&str] = &["#3366cc", "#dc3912", "#ff9900", "#109618", "#990099",
+                               "#0099c6", "#dd4477", "#66aa00", "#b82e2e", "#316395"];
+    let mut points: Vec<(String, f64, String)> = Vec::new();
+    for part in data.split([';', ',']) {
+        let part = part.trim();
+        if part.is_empty() { continue; }
+        let mut it = part.split(':');
+        let label = it.next().unwrap_or("").trim();
+        let value: f64 = it.next().unwrap_or("").trim().parse().unwrap_or(0.0);
+        let color = it.next().map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| PALETTE[points.len() % PALETTE.len()].to_string());
+        if label.is_empty() || value <= 0.0 { continue; }
+        points.push((label.to_string(), value, color));
+    }
+    let title = args.get(&["title", "題名"]).unwrap_or("");
+    let caption = args.get(&["caption", "説明"]).unwrap_or("");
+    let mut s = String::from("<figure class=\"graph\">");
+    if !title.is_empty() {
+        s.push_str(&format!("<figcaption class=\"graph-title\">{}</figcaption>",
+            render_inline(ctx, title)));
+    }
+    if points.is_empty() {
+        s.push_str("<p>データがありません（data=ラベル:値;…）</p>");
+    } else if kind == "pie" {
+        let total: f64 = points.iter().map(|p| p.1).sum();
+        let mut angle = -90.0f64;
+        let mut paths = String::new();
+        let mut legend = String::new();
+        for (label, value, color) in &points {
+            let sweep = value / total * 360.0;
+            let (x1, y1) = polar(110.0, 110.0, 90.0, angle);
+            let (x2, y2) = polar(110.0, 110.0, 90.0, angle + sweep);
+            let large = if sweep > 180.0 { 1 } else { 0 };
+            if points.len() == 1 {
+                paths.push_str(&format!(
+                    "<circle cx=\"110\" cy=\"110\" r=\"90\" fill=\"{}\" stroke=\"#fff\" stroke-width=\"1.5\" />",
+                    esc_html(color)));
+            } else {
+                paths.push_str(&format!(
+                    "<path d=\"M110,110 L{x1:.1},{y1:.1} A90,90 0 {large} 1 {x2:.1},{y2:.1} Z\" fill=\"{}\" stroke=\"#fff\" stroke-width=\"1.5\" />",
+                    esc_html(color)));
+            }
+            angle += sweep;
+            legend.push_str(&format!(
+                "<li><span class=\"graph-swatch\" style=\"background:{}\"></span>{} {}（{}%）</li>",
+                esc_html(color), esc_html(label), fmt_num(*value),
+                (value / total * 100.0).round() as i64));
+        }
+        s.push_str(&format!(
+            "<svg viewBox=\"0 0 220 220\" role=\"img\" aria-label=\"{}\">{paths}</svg><ul class=\"graph-legend\">{legend}</ul>",
+            esc_html(title)));
+    } else {
+        let max = points.iter().map(|p| p.1).fold(0.0f64, f64::max);
+        let n = points.len() as f64;
+        let slot = 350.0 / n.max(1.0);
+        let mut shapes = String::new();
+        let mut labels = String::new();
+        let mut line_points: Vec<String> = Vec::new();
+        for (i, (label, value, color)) in points.iter().enumerate() {
+            let h = if max > 0.0 { value / max * 160.0 } else { 0.0 };
+            let cx = 50.0 + slot * i as f64 + slot / 2.0;
+            if kind == "bar" {
+                let bw = (slot * 0.6).min(56.0);
+                shapes.push_str(&format!(
+                    "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{bw:.1}\" height=\"{h:.1}\" fill=\"{}\" />",
+                    cx - bw / 2.0, 200.0 - h, esc_html(color)));
+            } else {
+                line_points.push(format!("{cx:.1},{:.1}", 200.0 - h));
+                shapes.push_str(&format!(
+                    "<circle cx=\"{cx:.1}\" cy=\"{:.1}\" r=\"4\" fill=\"#3366cc\" />",
+                    200.0 - h));
+            }
+            labels.push_str(&format!(
+                "<text x=\"{cx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"11\" fill=\"#202122\">{}</text>\
+                 <text x=\"{cx:.1}\" y=\"216\" text-anchor=\"middle\" font-size=\"11\" fill=\"#202122\">{}</text>",
+                192.0 - h, fmt_num(*value), esc_html(label)));
+        }
+        let line = if kind == "line" && line_points.len() > 1 {
+            format!("<polyline points=\"{}\" fill=\"none\" stroke=\"#3366cc\" stroke-width=\"2.5\" />",
+                line_points.join(" "))
+        } else { String::new() };
+        s.push_str(&format!(
+            "<svg viewBox=\"0 0 420 240\" role=\"img\" aria-label=\"{}\">\
+             <line x1=\"40\" y1=\"200\" x2=\"400\" y2=\"200\" stroke=\"#54595d\" />\
+             <line x1=\"40\" y1=\"30\" x2=\"40\" y2=\"200\" stroke=\"#54595d\" />\
+             {line}{shapes}{labels}</svg>",
+            esc_html(title)));
+    }
+    if !caption.is_empty() {
+        s.push_str(&format!("<figcaption>{}</figcaption>", render_inline(ctx, caption)));
+    }
+    s.push_str("</figure>");
+    s
+}
+
+fn polar(cx: f64, cy: f64, r: f64, deg: f64) -> (f64, f64) {
+    let rad = deg.to_radians();
+    (cx + r * rad.cos(), cy + r * rad.sin())
+}
+
+fn fmt_num(v: f64) -> String {
+    if v.fract() == 0.0 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+/// Location map: OSM実タイルの静的配置＋ピン＋帰属表示。
+fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
+    let lat: f64 = args.get(&["lat", "緯度"])
+        .or_else(|| args.pos(1)).or_else(|| args.pos(0))
+        .and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let lon: f64 = args.get(&["lon", "lng", "経度"])
+        .or_else(|| args.pos(2)).or_else(|| args.pos(1))
+        .and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let span: f64 = args.get(&["span", "範囲"])
+        .and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let label = args.get(&["label", "ラベル", "mark"]).unwrap_or("");
+    let width: u32 = args.get(&["width", "幅"])
+        .and_then(|v| v.parse().ok()).unwrap_or(320).clamp(200, 600);
+    let height = (width as f64 * 0.6875) as u32;
+    let float = args.get(&["float"]).unwrap_or("right");
+    let zoom: u32 = if let Some(z) = args.get(&["zoom"]).and_then(|v| v.parse().ok()) {
+        z
+    } else if let Some(t) = args.get(&["type"]) {
+        match t {
+            "country" => 6, "state" | "adm1st" => 8, "adm2nd" => 10,
+            "city" => 11, "town" | "mountain" | "event" => 12,
+            "village" | "airport" | "pass" => 13, "camera" => 14,
+            "railwaystation" | "edu" => 15, "landmark" | "building" => 16,
+            _ => zoom_from_span(span),
+        }
+    } else {
+        zoom_from_span(span)
+    }.clamp(2, 18);
+    let caption = args.get(&["caption", "説明"]).map(|s| s.to_string())
+        .unwrap_or_else(|| format!("緯度 {lat}、経度 {lon}"));
+    osm_map_html(lat, lon, zoom, width, height, label, &caption, float, ctx)
+}
+
+fn zoom_from_span(span: f64) -> u32 {
+    let span = if span <= 0.0 { 1.0 } else { span };
+    ((360.0 / (span * 2.0)).log2().round() as i32 + 2).clamp(9, 16) as u32
+}
+
+/// OSMタイルを並べた静的地図（初期表示はReact版と同一、操作はOSMリンクで代替）。
+fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
+                label: &str, caption: &str, float: &str, ctx: &RenderCtx) -> String {
+    let n = 2f64.powi(zoom as i32);
+    let lat_c = lat.clamp(-85.0511, 85.0511);
+    let world_x = (lon + 180.0) / 360.0 * n * 256.0;
+    let lat_rad = lat_c.to_radians();
+    let world_y = (1.0 - (lat_rad.tan() + 1.0 / lat_rad.cos()).ln()
+        / std::f64::consts::PI) / 2.0 * n * 256.0;
+    let left = world_x - width as f64 / 2.0;
+    let top = world_y - height as f64 / 2.0;
+    let tile_x0 = (left / 256.0).floor() as i64;
+    let tile_y0 = (top / 256.0).floor() as i64;
+    let tile_x1 = ((left + width as f64) / 256.0).floor() as i64;
+    let tile_y1 = ((top + height as f64) / 256.0).floor() as i64;
+    let max_tile = n as i64;
+    let mut tiles = String::new();
+    for ty in tile_y0..=tile_y1 {
+        if ty < 0 || ty >= max_tile { continue; }
+        for tx in tile_x0..=tile_x1 {
+            let wrapped = tx.rem_euclid(max_tile);
+            let x = tx as f64 * 256.0 - left;
+            let y = ty as f64 * 256.0 - top;
+            tiles.push_str(&format!(
+                "<img src=\"https://tile.openstreetmap.org/{zoom}/{wrapped}/{ty}.png\" alt=\"\" width=\"256\" height=\"256\" loading=\"lazy\" style=\"position:absolute;left:{x:.0}px;top:{y:.0}px\" />"));
+        }
+    }
+    let label_html = if label.is_empty() { String::new() } else {
+        format!("<span class=\"map-label\">{}</span>", esc_html(label))
+    };
+    let cls = match float {
+        "left" => "thumb tleft map-figure",
+        "center" => "thumb tcenter map-figure",
+        "none" => "thumb tnone map-figure",
+        _ => "thumb tright map-figure",
+    };
+    format!(
+        "<figure class=\"{cls}\" style=\"width:{}px\">\
+         <div class=\"osm-map\" style=\"position:relative;width:{width}px;height:{height}px;overflow:hidden\">\
+         {tiles}\
+         <span class=\"map-pin\" style=\"position:absolute;left:50%;top:50%\">\
+         <svg width=\"28\" height=\"40\" viewBox=\"0 0 28 40\" aria-hidden=\"true\">\
+         <path d=\"M14 39C14 39 2 24 2 14a12 12 0 1 1 24 0c0 10-12 25-12 25z\" fill=\"#d33\" stroke=\"#fff\" stroke-width=\"2\"/>\
+         <circle cx=\"14\" cy=\"14\" r=\"5\" fill=\"#fff\"/></svg>{label_html}</span>\
+         <span class=\"map-attribution\">© OpenStreetMap contributors</span></div>\
+         <figcaption>{} <a href=\"https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map={zoom}/{lat}/{lon}\" class=\"external\" rel=\"noopener noreferrer\" target=\"_blank\">OpenStreetMapで開く</a></figcaption></figure>",
+        width + 8, render_inline(ctx, caption))
+}
+
+/// {{coord}} インライン座標。
+fn coord_html(ctx: &RenderCtx, args: &TArgs) -> String {
+    let _ = ctx;
+    // 十進形式 {{coord|35.68|139.69}} を主に扱う
+    let lat: Option<f64> = args.get(&["lat", "緯度"]).or_else(|| args.pos(0))
+        .and_then(|v| v.parse().ok());
+    let lon: Option<f64> = args.get(&["lon", "lng", "経度"]).or_else(|| args.pos(1))
+        .and_then(|v| v.parse().ok());
+    match (lat, lon) {
+        (Some(lat), Some(lon)) => format!(
+            "<a href=\"https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map=12/{lat}/{lon}\" class=\"external geo\" rel=\"noopener noreferrer\" target=\"_blank\">北緯{lat}度 東経{lon}度</a>"),
+        _ => String::new(),
+    }
+}
+
+/// {{Navbox}} テンプレート。
+fn navbox_template_html(ctx: &RenderCtx, args: &TArgs) -> String {
+    let title = args.get(&["title", "題名", "name"]).unwrap_or("");
+    let mut s = format!(
+        "<nav class=\"ssr-navbox\"><p class=\"ssr-navbox-head\">\
+         <span class=\"ssr-navbox-title\">{}</span>\
+         <span class=\"ssr-navbox-toggle\">[隠す]</span></p><table><tbody>",
+        render_inline(ctx, title));
+    for n in 1..=20 {
+        let group = args.get(&[&format!("group{n}")]);
+        let list = args.get(&[&format!("list{n}")]);
+        match (group, list) {
+            (Some(g), Some(l)) => s.push_str(&format!(
+                "<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
+                render_inline(ctx, g), render_inline(ctx, l))),
+            (None, Some(l)) => s.push_str(&format!(
+                "<tr><td colspan=\"2\">{}</td></tr>", render_inline(ctx, l))),
+            _ => {}
+        }
+    }
+    s.push_str("</tbody></table></nav>");
+    s
+}
+
+struct Block {
+    kind: &'static str, // hatnote / ambox / heading / other
+    level: usize,
+    heading_text: String,
+    html: String,
+}
+
+/// 本文ブロック描画（見出し・段落・リスト・表・テンプレート・目次・冒頭整列）。
+fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
+    // 前処理: 脚注定義・スイッチ・数式ブロック
+    let mut work = body.to_string();
+    let force_toc = work.contains("__FORCETOC__");
+    let no_toc = work.contains("__NOTOC__");
+    let toc_marker = work.contains("__TOC__");
+    work = work.replace("__FORCETOC__", "").replace("__NOTOC__", "");
+    // $$…$$ → <math display="block">
+    loop {
+        let Some(start) = work.find("$$") else { break };
+        let Some(end) = work[start + 2..].find("$$") else { break };
+        let tex = work[start + 2..start + 2 + end].trim().to_string();
+        work.replace_range(start..start + 2 + end + 2,
+            &format!("\n<math display=\"block\">{tex}</math>\n"));
+    }
+    // {{DEFAULTSORT:…}} {{DISPLAYTITLE:…}} 除去
+    for pat in ["{{DEFAULTSORT:", "{{DISPLAYTITLE:"] {
+        loop {
+            let Some(start) = ssr_find_ci(&work, pat) else { break };
+            let Some(end) = ssr_template_end(&work[start..]) else { break };
+            work.replace_range(start..start + end, "");
+        }
+    }
+    let lines: Vec<&str> = work.lines().collect();
+    let mut blocks: Vec<Block> = Vec::new();
+    let mut para: Vec<String> = Vec::new();
+    let mut list_items: Vec<(usize, bool, String)> = Vec::new();
+    let flush_para = |blocks: &mut Vec<Block>, para: &mut Vec<String>| {
+        if !para.is_empty() {
+            let text = para.join(" ");
+            if !text.trim().is_empty() {
+                blocks.push(Block {
+                    kind: "other", level: 0, heading_text: String::new(),
+                    html: format!("<p>{}</p>", render_inline(ctx, text.trim())),
+                });
+            }
+            para.clear();
+        }
+    };
+    let flush_list = |blocks: &mut Vec<Block>, items: &mut Vec<(usize, bool, String)>| {
+        if !items.is_empty() {
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: render_list(ctx, items),
+            });
+            items.clear();
+        }
+    };
+    let mut li = 0usize;
+    while li < lines.len() {
+        let raw = lines[li];
+        let t = raw.trim();
+        li += 1;
+        if t.is_empty() {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            continue;
+        }
+        if t == "__TOC__" {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            blocks.push(Block {
+                kind: "toc", level: 0, heading_text: String::new(), html: String::new(),
+            });
+            continue;
+        }
+        // 見出し（Wiki式 / Markdown式）
+        let heading = parse_heading(t);
+        if let Some((level, text)) = heading {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            blocks.push(Block {
+                kind: "heading", level, heading_text: text, html: String::new(),
+            });
+            continue;
+        }
+        // Setext見出し（次行が === / ---）
+        if li < lines.len() {
+            let next = lines[li].trim();
+            if (next.len() >= 3 && next.chars().all(|c| c == '='))
+                || (next.len() >= 3 && next.chars().all(|c| c == '-')
+                    && !para.is_empty()) {
+                let level = if next.starts_with('=') { 2 } else { 3 };
+                flush_list(&mut blocks, &mut list_items);
+                para.clear();
+                li += 1;
+                blocks.push(Block {
+                    kind: "heading", level, heading_text: t.to_string(),
+                    html: String::new(),
+                });
+                continue;
+            }
+        }
+        // 水平線
+        if t.len() >= 4 && t.chars().all(|c| c == '-') {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: "<hr />".to_string(),
+            });
+            continue;
+        }
+        // wikitable
+        if t.starts_with("{|") {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            let mut depth = 1usize;
+            let mut table_lines: Vec<&str> = Vec::new();
+            while li < lines.len() {
+                let lt = lines[li].trim();
+                li += 1;
+                if lt.starts_with("{|") { depth += 1; table_lines.push(lt); continue; }
+                if lt.starts_with("|}") {
+                    depth -= 1;
+                    if depth == 0 { break; }
+                    table_lines.push(lt);
+                    continue;
+                }
+                table_lines.push(lines[li - 1]);
+            }
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: ssr_parse_wikitable_ctx(ctx, &table_lines),
+            });
+            continue;
+        }
+        // Markdown表
+        if t.starts_with('|') {
+            let header = ssr_split_md_row(t);
+            let aligns = if header.len() >= 2 {
+                lines.get(li).and_then(|n| ssr_md_aligns(n.trim()))
+                    .filter(|a| a.len() == header.len())
+            } else { None };
+            if let Some(aligns) = aligns {
+                flush_para(&mut blocks, &mut para);
+                flush_list(&mut blocks, &mut list_items);
+                li += 1;
+                let mut rows: Vec<Vec<SsrCell>> = vec![header.into_iter()
+                    .map(|c| SsrCell { text: c, header: true, colspan: 1, rowspan: 1 })
+                    .collect()];
+                while li < lines.len() && rows.len() < 500 {
+                    let lt = lines[li].trim();
+                    if !lt.starts_with('|') { break; }
+                    li += 1;
+                    rows.push(ssr_split_md_row(lt).into_iter()
+                        .map(|c| SsrCell { text: c, header: false, colspan: 1, rowspan: 1 })
+                        .collect());
+                }
+                blocks.push(Block {
+                    kind: "other", level: 0, heading_text: String::new(),
+                    html: ssr_render_table_ctx(ctx, None, &rows, &aligns),
+                });
+                continue;
+            }
+            continue;
+        }
+        // ブロックテンプレート（複数行対応）
+        if t.starts_with("{{") {
+            let mut acc = t.to_string();
+            let mut depth = acc.matches("{{").count() as i32
+                - acc.matches("}}").count() as i32;
+            let mut j = li;
+            while depth > 0 && j < lines.len() {
+                let lt = lines[j].trim();
+                acc.push('\n');
+                acc.push_str(lt);
+                depth += lt.matches("{{").count() as i32
+                    - lt.matches("}}").count() as i32;
+                j += 1;
+            }
+            if depth <= 0 && acc.ends_with("}}") {
+                let inner = &acc[2..acc.len() - 2];
+                let name = canonical_template(
+                    ssr_split_template_parts(inner).first()
+                        .map(|s| s.trim()).unwrap_or(""));
+                if is_block_template(&name) || ctx.templates.contains_key(&name) {
+                    flush_para(&mut blocks, &mut para);
+                    flush_list(&mut blocks, &mut list_items);
+                    let kind = if HATNOTE_TEMPLATES.contains(&name.as_str()) {
+                        "hatnote"
+                    } else if name == "告知" || name == "要出典"
+                        || name.ends_with("-stub") || name == "Stub" {
+                        "ambox"
+                    } else { "other" };
+                    blocks.push(Block {
+                        kind, level: 0, heading_text: String::new(),
+                        html: render_template(ctx, inner, true),
+                    });
+                    li = j;
+                    continue;
+                }
+            }
+            // ブロックでないテンプレートは段落へ
+            para.push(t.to_string());
+            continue;
+        }
+        // gallery / mapframe / 拡張タグ
+        if t.starts_with("<gallery") || t.starts_with("<mapframe")
+            || t.starts_with("<poem") || t.starts_with("<pre")
+            || t.starts_with("<syntaxhighlight") || t.starts_with("<source")
+            || t.starts_with("<timeline") {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            let mut acc = t.to_string();
+            let tag = t[1..].chars().take_while(|c| c.is_ascii_alphanumeric())
+                .collect::<String>();
+            let close = format!("</{tag}>");
+            while !acc.contains(&close) && li < lines.len() {
+                acc.push('\n');
+                acc.push_str(lines[li]);
+                li += 1;
+            }
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: render_ext_tag(ctx, &tag, &acc),
+            });
+            continue;
+        }
+        // コードフェンス
+        if t.starts_with("```") {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            let mut code: Vec<&str> = Vec::new();
+            while li < lines.len() && !lines[li].trim().starts_with("```") {
+                code.push(lines[li]);
+                li += 1;
+            }
+            li += 1;
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: format!("<pre>{}</pre>", plain_html(&code.join("\n"))),
+            });
+            continue;
+        }
+        // 定義リスト ;語:定義 / ;語 / :定義
+        if t.starts_with(';') || (t.starts_with(':') && !t.starts_with("::")) {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            let mut items = String::new();
+            let mut cur = t.to_string();
+            loop {
+                if let Some(rest) = cur.strip_prefix(';') {
+                    if let Some((term, def)) = rest.split_once(':') {
+                        items.push_str(&format!("<dt>{}</dt><dd>{}</dd>",
+                            render_inline(ctx, term.trim()),
+                            render_inline(ctx, def.trim())));
+                    } else {
+                        items.push_str(&format!("<dt>{}</dt>",
+                            render_inline(ctx, rest.trim())));
+                    }
+                } else if let Some(rest) = cur.strip_prefix(':') {
+                    items.push_str(&format!("<dd>{}</dd>",
+                        render_inline(ctx, rest.trim())));
+                }
+                if li < lines.len() {
+                    let nt = lines[li].trim();
+                    if nt.starts_with(';') || nt.starts_with(':') {
+                        cur = nt.to_string();
+                        li += 1;
+                        continue;
+                    }
+                }
+                break;
+            }
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: format!("<dl>{items}</dl>"),
+            });
+            continue;
+        }
+        // 引用
+        if let Some(q) = t.strip_prefix('>') {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            let mut quote_lines = vec![q.trim().to_string()];
+            while li < lines.len() && lines[li].trim().starts_with('>') {
+                quote_lines.push(lines[li].trim().trim_start_matches('>').trim().to_string());
+                li += 1;
+            }
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: format!("<blockquote><p>{}</p></blockquote>",
+                    render_inline(ctx, &quote_lines.join(" "))),
+            });
+            continue;
+        }
+        // リスト（wiki式 *# / Markdown式 - ・ 1.）
+        if let Some(item) = parse_list_item(raw, t) {
+            flush_para(&mut blocks, &mut para);
+            list_items.push(item);
+            continue;
+        }
+        // ファイル行はthumb強制
+        if t.starts_with("[[ファイル:") || t.starts_with("[[File:")
+            || t.starts_with("[[画像:") {
+            flush_para(&mut blocks, &mut para);
+            flush_list(&mut blocks, &mut list_items);
+            blocks.push(Block {
+                kind: "other", level: 0, heading_text: String::new(),
+                html: render_inline(ctx, t),
+            });
+            continue;
+        }
+        para.push(t.to_string());
+    }
+    flush_para(&mut blocks, &mut para);
+    flush_list(&mut blocks, &mut list_items);
+
+    // 見出しアンカー採番と目次
+    let mut anchor_counts: HashMap<String, usize> = HashMap::new();
+    let mut toc_entries: Vec<(usize, String, String)> = Vec::new();
+    for b in blocks.iter_mut() {
+        if b.kind == "heading" {
+            let plain = heading_plain(&b.heading_text);
+            let base = plain.replace(' ', "_");
+            let count = anchor_counts.entry(base.clone()).or_insert(0);
+            *count += 1;
+            let anchor = if *count > 1 {
+                format!("{base}_{count}")
+            } else { base };
+            toc_entries.push((b.level, plain.clone(), anchor.clone()));
+            b.html = format!(
+                "<h{level} id=\"{anchor}\"><span class=\"mw-headline\">{text}</span>\
+                 <span class=\"mw-editsection\">[<a href=\"/wiki/{join}\" title=\"参加方法\">編集</a>]</span></h{level}>",
+                level = b.level,
+                anchor = esc_html(&anchor),
+                text = render_inline(ctx, &b.heading_text),
+                join = encode_uri_component("特別:参加方法"));
+        }
+    }
+    let show_toc = !no_toc && (force_toc || toc_marker || toc_entries.len() >= 4);
+    let toc_html = if show_toc { toc_html(ctx, &toc_entries) } else { String::new() };
+
+    // 冒頭整列: 最初の見出しより前で hatnote → ambox → その他（安定ソート）
+    let first_heading = blocks.iter().position(|b| b.kind == "heading")
+        .unwrap_or(blocks.len());
+    let rank = |b: &Block| match b.kind {
+        "hatnote" => 0, "ambox" => 1, _ => 2,
+    };
+    let mut head: Vec<Block> = blocks.drain(..first_heading).collect();
+    head.sort_by_key(|b| rank(b));
+    let mut ordered = head;
+    ordered.extend(blocks);
+
+    let mut out = String::new();
+    let mut toc_inserted = false;
+    for b in &ordered {
+        if b.kind == "toc" {
+            if show_toc && !toc_inserted {
+                out.push_str(&toc_html);
+                toc_inserted = true;
+            }
+            continue;
+        }
+        if b.kind == "heading" && show_toc && !toc_inserted && !toc_marker {
+            out.push_str(&toc_html);
+            toc_inserted = true;
+        }
+        out.push_str(&b.html);
+    }
+    out
+}
+
+fn parse_heading(t: &str) -> Option<(usize, String)> {
+    if t.starts_with('#') {
+        let level = t.chars().take_while(|c| *c == '#').count();
+        // ## 見出し（Markdown式）。# 単独の順序リストと区別するため空白必須
+        if (2..=6).contains(&level) && t[level..].starts_with(' ') {
+            let text = t[level..].trim().trim_end_matches('#').trim();
+            if !text.is_empty() {
+                return Some((level, text.to_string()));
+            }
+        }
+        return None;
+    }
+    if t.starts_with("==") && t.ends_with("==") && t.len() > 4 {
+        let level = t.chars().take_while(|c| *c == '=').count();
+        let text = t.trim_matches('=').trim();
+        if !text.is_empty() && level <= 6 {
+            return Some((level.clamp(2, 6), text.to_string()));
+        }
+    }
+    None
+}
+
+fn heading_plain(text: &str) -> String {
+    // リンクはラベル化、強調・テンプレート除去
+    let mut s = text.to_string();
+    loop {
+        let Some(start) = s.find("[[") else { break };
+        let Some(end) = wiki_link_end(&s[start..]) else { break };
+        let inner = &s[start + 2..start + end - 2];
+        let label = inner.rsplit('|').next().unwrap_or(inner).trim().to_string();
+        s.replace_range(start..start + end, &label);
+    }
+    s = s.replace("'''", "").replace("''", "").replace("**", "");
+    s.trim().to_string()
+}
+
+fn toc_html(ctx: &RenderCtx, entries: &[(usize, String, String)]) -> String {
+    if entries.is_empty() { return String::new(); }
+    let title = if ctx.lang == "ja" { "目次" } else { "Contents" };
+    let mut counters: Vec<usize> = Vec::new();
+    let mut items = String::new();
+    for (level, text, anchor) in entries {
+        let depth = level.saturating_sub(2);
+        while counters.len() <= depth { counters.push(0); }
+        counters.truncate(depth + 1);
+        counters[depth] += 1;
+        let number = counters.iter().map(|n| n.to_string())
+            .collect::<Vec<_>>().join(".");
+        items.push_str(&format!(
+            "<li class=\"toclevel-{}\" style=\"margin-left:{}em\">\
+             <a href=\"#{}\"><span class=\"tocnumber\">{number}</span> \
+             <span class=\"toctext\">{}</span></a></li>",
+            level - 1, depth as f64 * 1.4,
+            esc_html(anchor), esc_html(text)));
+    }
+    format!(
+        "<nav id=\"toc\" class=\"toc\" aria-label=\"{title}\">\
+         <p class=\"toc-title\">{title}</p><ul>{items}</ul></nav>")
+}
+
+/// リスト項目の解析。戻り値 (レベル, 順序付きか, 本文)。
+fn parse_list_item(raw: &str, t: &str) -> Option<(usize, bool, String)> {
+    // wiki式: * # の組み合わせ（最大4段）。## 見出しは parse_heading で処理済み
+    let marks: String = t.chars().take_while(|c| *c == '*' || *c == '#').collect();
+    if !marks.is_empty() && marks.len() <= 4 {
+        let rest = &t[marks.len()..];
+        if rest.starts_with(' ') || rest.is_empty() {
+            // ## は見出し（空白あり）か入れ子順序リスト。見出しは先に処理される
+            let ordered = marks.ends_with('#');
+            return Some((marks.len(), ordered, rest.trim().to_string()));
+        }
+    }
+    // Markdown式: インデント2文字=1段、- / * / 1.
+    let indent = raw.len() - raw.trim_start().len();
+    let level = indent / 2 + 1;
+    if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+        let rest = rest.strip_prefix("[ ] ").or_else(|| rest.strip_prefix("[x] "))
+            .unwrap_or(rest);
+        return Some((level, false, rest.trim().to_string()));
+    }
+    // 順序付き 1. 2) 等
+    let digits: String = t.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if !digits.is_empty() && digits.len() <= 3 {
+        let rest = &t[digits.len()..];
+        if let Some(r) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
+            return Some((level, true, r.trim().to_string()));
+        }
+    }
+    None
+}
+
+/// ネストリスト描画。
+fn render_list(ctx: &RenderCtx, items: &[(usize, bool, String)]) -> String {
+    fn render_level(ctx: &RenderCtx, items: &[(usize, bool, String)],
+                    pos: &mut usize, level: usize) -> String {
+        let ordered = items.get(*pos).map(|i| i.1).unwrap_or(false);
+        let tag = if ordered { "ol" } else { "ul" };
+        let mut s = format!("<{tag}>");
+        while *pos < items.len() {
+            let (lv, _, text) = &items[*pos];
+            if *lv < level { break; }
+            if *lv > level {
+                // 直前の li の中に入れ子を入れるため、閉じタグを差し戻す
+                if s.ends_with("</li>") {
+                    s.truncate(s.len() - "</li>".len());
+                    s.push_str(&render_level(ctx, items, pos, *lv));
+                    s.push_str("</li>");
+                } else {
+                    s.push_str(&render_level(ctx, items, pos, *lv));
+                }
+                continue;
+            }
+            *pos += 1;
+            s.push_str(&format!("<li>{}</li>", render_inline(ctx, text)));
+        }
+        s.push_str(&format!("</{tag}>"));
+        s
+    }
+    let mut pos = 0usize;
+    let first_level = items.first().map(|i| i.0).unwrap_or(1);
+    render_level(ctx, items, &mut pos, first_level)
+}
+
+/// gallery / mapframe / poem / pre / syntaxhighlight 等の拡張タグ。
+fn render_ext_tag(ctx: &RenderCtx, tag: &str, acc: &str) -> String {
+    let gt = acc.find('>').unwrap_or(acc.len());
+    let attrs = &acc[1 + tag.len()..gt];
+    let close = format!("</{tag}>");
+    let inner = acc[gt + 1..].strip_suffix(&close).unwrap_or(&acc[gt + 1..]);
+    match tag {
+        "gallery" => {
+            let mut items = String::new();
+            for line in inner.lines() {
+                let line = line.trim();
+                if line.is_empty() { continue; }
+                let (filename, caption) = match line.split_once('|') {
+                    Some((f, c)) => (f.trim(), c.trim()),
+                    None => (line, ""),
+                };
+                let filename = filename
+                    .trim_start_matches("ファイル:").trim_start_matches("File:");
+                if let Some(f) = ctx.file(filename) {
+                    items.push_str(&format!(
+                        "<figure class=\"gallery-item\"><a href=\"/wiki/{}\">\
+                         <img src=\"{}\" alt=\"{}\" loading=\"lazy\" /></a>\
+                         <figcaption>{}</figcaption></figure>",
+                        encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_"))),
+                        esc_html(&f.url), esc_html(caption),
+                        render_inline(ctx, caption)));
+                }
+            }
+            format!("<div class=\"gallery\">{items}</div>")
+        }
+        "mapframe" => {
+            let lat: f64 = ssr_attr(attrs, "latitude")
+                .and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let lon: f64 = ssr_attr(attrs, "longitude")
+                .and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let zoom: u32 = ssr_attr(attrs, "zoom")
+                .and_then(|v| v.parse().ok()).unwrap_or(12);
+            let width: u32 = ssr_attr(attrs, "width")
+                .and_then(|v| v.parse().ok()).unwrap_or(400).clamp(200, 800);
+            let height: u32 = ssr_attr(attrs, "height")
+                .and_then(|v| v.parse().ok()).unwrap_or(300).clamp(150, 600);
+            let text = ssr_attr(attrs, "text").unwrap_or_default();
+            osm_map_html(lat, lon, zoom, width, height, "", &text, "none", ctx)
+        }
+        "poem" => format!("<div class=\"poem\">{}</div>",
+            inner.lines().map(|l| render_inline(ctx, l.trim()))
+                .collect::<Vec<_>>().join("<br />")),
+        "pre" | "syntaxhighlight" | "source" => {
+            format!("<pre>{}</pre>", plain_html(inner.trim_matches('\n')))
+        }
+        "timeline" => {
+            // EasyTimeline簡易版: PlotData の from/to/text を年表として出す
+            let mut items = String::new();
+            for line in inner.lines() {
+                let line = line.trim();
+                if let Some(rest) = line.strip_prefix("from:") {
+                    items.push_str(&format!("<li>{}</li>", plain_html(rest.trim())));
+                }
+            }
+            if items.is_empty() {
+                format!("<pre>{}</pre>", plain_html(inner.trim()))
+            } else {
+                format!("<figure class=\"timeline\"><ol>{items}</ol></figure>")
+            }
+        }
+        _ => render_inline(ctx, inner),
+    }
+}
+
+/// wikitable描画（ctx版）。
+fn ssr_parse_wikitable_ctx(ctx: &RenderCtx, lines: &[&str]) -> String {
+    let mut caption: Option<String> = None;
+    let mut rows: Vec<Vec<SsrCell>> = Vec::new();
+    let mut cur: Vec<SsrCell> = Vec::new();
+    for lt in lines {
+        let lt = lt.trim();
+        if lt.starts_with("|+") {
+            caption = Some(lt[2..].trim().to_string());
+        } else if lt.starts_with("|-") {
+            if !cur.is_empty() { rows.push(std::mem::take(&mut cur)); }
+        } else if lt.starts_with('!') {
+            for c in lt[1..].split("!!") { cur.push(ssr_wiki_cell(c, true)); }
+        } else if lt.starts_with('|') {
+            for c in lt[1..].split("||") { cur.push(ssr_wiki_cell(c, false)); }
+        } else if !lt.is_empty() {
+            if let Some(last) = cur.last_mut() {
+                last.text.push('\n');
+                last.text.push_str(lt);
+            }
+        }
+    }
+    if !cur.is_empty() { rows.push(cur); }
+    ssr_render_table_ctx(ctx, caption.as_deref(), &rows, &[])
+}
+
+fn ssr_render_table_ctx(ctx: &RenderCtx, caption: Option<&str>,
+                        rows: &[Vec<SsrCell>], aligns: &[&str]) -> String {
+    let mut html = String::from("<table class=\"wikitable\">");
+    if let Some(cap) = caption {
+        html.push_str(&format!("<caption>{}</caption>", render_inline(ctx, cap)));
+    }
+    html.push_str("<tbody>");
+    for row in rows {
+        html.push_str("<tr>");
+        for (i, cell) in row.iter().enumerate() {
+            let tag = if cell.header { "th" } else { "td" };
+            let mut attrs = String::new();
+            if cell.colspan > 1 { attrs.push_str(&format!(" colspan=\"{}\"", cell.colspan)); }
+            if cell.rowspan > 1 { attrs.push_str(&format!(" rowspan=\"{}\"", cell.rowspan)); }
+            if let Some(a) = aligns.get(i) {
+                if !a.is_empty() { attrs.push_str(&format!(" style=\"text-align:{a}\"")); }
+            }
+            html.push_str(&format!("<{tag}{attrs}>{}</{tag}>",
+                render_inline(ctx, cell.text.trim())));
+        }
+        html.push_str("</tr>");
+    }
+    html.push_str("</tbody></table>");
+    html
+}
+
+/// 記事一覧から描画コンテキスト（赤リンク判定・テンプレート）を作る。
+fn render_ctx_for(arts: &[Art], lang: &str, title: &str, files: Vec<SsrFile>)
+    -> RenderCtx {
+    let mut known = HashSet::new();
+    let mut templates = HashMap::new();
+    for a in arts {
+        if a.language == lang {
+            known.insert(norm_link_key(&a.title));
+            known.insert(norm_link_key(&a.slug.replace('-', " ")));
+            for (cat, _) in &a.categories {
+                known.insert(norm_link_key(&format!("カテゴリ:{cat}")));
+            }
+        }
+        if let Some(name) = a.title.strip_prefix("Template:")
+            .or_else(|| a.title.strip_prefix("テンプレート:")) {
+            templates.insert(name.trim().to_string(), a.body.clone());
+            known.insert(norm_link_key(&a.title));
+        }
+    }
+    RenderCtx {
+        title: title.to_string(),
+        lang: lang.to_string(),
+        files,
+        known,
+        templates,
+        refs: Vec::new(),
+        depth: 0,
+    }
+}
+
+/// Markdown脚注定義 [^id]: 本文 を <ref> 形式へ変換する。
+fn convert_footnote_defs(body: &str) -> String {
+    let mut defs: HashMap<String, String> = HashMap::new();
+    let mut kept: Vec<String> = Vec::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if t.starts_with("[^") {
+            if let Some(close) = t.find("]:") {
+                let id = &t[2..close];
+                defs.insert(id.to_string(), t[close + 2..].trim().to_string());
+                continue;
+            }
+        }
+        kept.push(line.to_string());
+    }
+    if defs.is_empty() { return body.to_string(); }
+    let mut out = kept.join("\n");
+    for (id, text) in &defs {
+        out = out.replace(&format!("[^{id}]"),
+            &format!("<ref name=\"fn-{id}\">{text}</ref>"));
+    }
+    out
+}
+
+/// 本文のみの描画（renderWikitext / 旧版表示用）。
+fn render_body_only(ctx: &RenderCtx, body: &str) -> String {
+    let converted = convert_footnote_defs(body);
+    let (marked, refs) = ssr_extract_refs(&converted);
+    let mut ctx = ctx.clone();
+    ctx.refs = refs;
+    let mut html = render_blocks(&ctx, &marked);
+    if !ctx.refs.is_empty()
+        && !body.to_lowercase().contains("{{reflist")
+        && !body.contains("{{脚注") {
+        if !ssr_has_references_heading(body) {
+            let heading = if ctx.lang == "ja" { "参考文献" } else { "References" };
+            html.push_str(&format!("<h2>{heading}</h2>"));
+        }
+        html.push_str(&references_html(&ctx));
+    }
+    html
+}
+
+/// 記事フラグメント（要約リード＋本文＋末尾UI一式）。
+/// SSR初期表示と記事APIの html はこれをそのまま使う（描画一本化）。
+fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
+                           page_type: &str, categories: &[String],
+                           footer: &SsrFooter, category_html: &str) -> String {
+    let mut html = String::new();
+    let embedded = |f: &SsrFile| {
+        body.contains(&format!("[[ファイル:{}", f.filename))
+            || body.contains(&format!("[[File:{}", f.filename))
+            || body.contains(&format!("画像={}", f.filename))
+            || body.contains(&format!("image={}", f.filename))
+            || body.contains(&format!("国旗={}", f.filename))
+    };
+    // Infoboxフォールバック（placement=infobox のファイルのみで本文にInfoboxが無い場合）
+    let has_infobox_template = body.to_lowercase().contains("{{infobox")
+        || body.contains("{{基礎情報");
+    if !has_infobox_template {
+        for f in ctx.files.iter().filter(|f| f.placement == "infobox" && !embedded(f)) {
+            html.push_str(&format!(
+                "<table class=\"infobox\"><tbody>\
+                 <tr><th colspan=\"2\" class=\"infobox-title\">{}</th></tr>\
+                 <tr><td colspan=\"2\" class=\"infobox-image\">\
+                 <a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\" loading=\"lazy\" decoding=\"async\" /></a>",
+                esc_html(&ctx.title),
+                encode_uri_component(&format!("ファイル:{}", f.filename.replace(' ', "_"))),
+                esc_html(&f.url), esc_html(&f.caption)));
+            if !f.caption.is_empty() {
+                html.push_str(&format!(
+                    "<div class=\"infobox-caption\">{}</div>",
+                    render_inline(ctx, &f.caption)));
+            }
+            html.push_str("</td></tr></tbody></table>");
+        }
+    }
+    // 要約リード
+    if !summary.trim().is_empty() {
+        if ctx.lang == "ja" {
+            html.push_str(&format!(
+                "<p class=\"lead\"><strong>{}</strong>は、{}</p>",
+                esc_html(&ctx.title), render_inline(ctx, summary.trim())));
+        } else {
+            html.push_str(&format!(
+                "<p class=\"lead\"><strong>{}</strong> — {}</p>",
+                esc_html(&ctx.title), render_inline(ctx, summary.trim())));
+        }
+    }
+    if !category_html.is_empty() {
+        html.push_str(category_html);
+    }
+    // サムネイル（本文に埋め込まれていないもの）
+    for f in ctx.files.iter().filter(|f| f.placement == "thumb" && !embedded(f)) {
+        html.push_str(&format!(
+            "<figure class=\"thumb tright\" style=\"width:248px\">\
+             <a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\" width=\"240\" loading=\"lazy\" decoding=\"async\" /></a>\
+             <figcaption>{}</figcaption></figure>",
+            encode_uri_component(&format!("ファイル:{}", f.filename.replace(' ', "_"))),
+            esc_html(&f.url), esc_html(&f.caption),
+            render_inline(ctx, &f.caption)));
+    }
+    // 本文
+    html.push_str(&render_body_only(ctx, body));
+    html.push_str("<div class=\"clear-both\"></div>");
+    // ギャラリー
+    let gallery: Vec<&SsrFile> = ctx.files.iter()
+        .filter(|f| f.placement == "gallery" && !embedded(f)).collect();
+    if !gallery.is_empty() {
+        let heading = if ctx.lang == "ja" { "ギャラリー" } else { "Gallery" };
+        html.push_str(&format!("<h2>{heading}</h2><div class=\"gallery\">"));
+        for f in gallery {
+            html.push_str(&format!(
+                "<figure class=\"gallery-item\"><a href=\"/wiki/{}\">\
+                 <img src=\"{}\" alt=\"{}\" loading=\"lazy\" /></a>\
+                 <figcaption>{}</figcaption></figure>",
+                encode_uri_component(&format!("ファイル:{}", f.filename.replace(' ', "_"))),
+                esc_html(&f.url), esc_html(&f.caption),
+                render_inline(ctx, &f.caption)));
+        }
+        html.push_str("</div>");
+    }
+    // スタブ告知
+    let body_len = body.chars().count();
+    if ctx.lang == "ja" && page_type == "article" && body_len < 900
+        && !ssr_has_stub_template(body) {
+        html.push_str(&ambox_html(ctx, "stub", &format!(
+            "この項目は**書きかけ**です（本文{body_len}文字）。加筆・訂正できるMuseは[[特別:参加方法|参加方法]]を参照してください。")));
+    }
+    // 被リンク一覧
+    if !footer.incoming.is_empty() {
+        let label = if ctx.lang == "ja" {
+            "この記事へリンクしている記事"
+        } else { "Pages that link to this article" };
+        let links = footer.incoming.iter().take(200)
+            .map(|t| ssr_wiki_link(t)).collect::<Vec<_>>().join(" ・ ");
+        html.push_str(&format!("<p class=\"ssr-incoming\">{label}: {links}</p>"));
+    }
+    // カテゴリNavbox
+    for (cat, members) in &footer.navboxes {
+        if members.is_empty() { continue; }
+        let cat_url = format!("/wiki/{}", encode_uri_component(
+            &format!("カテゴリ:{}", cat.replace(' ', "_"))));
+        let join_url = format!("/wiki/{}", encode_uri_component("特別:参加方法"));
+        html.push_str(&format!(
+            "<nav class=\"ssr-navbox\" aria-label=\"{}の関連記事\">\
+             <p class=\"ssr-navbox-head\"><span class=\"ssr-navbox-navbar\">\
+             <a href=\"{cat_url}\">表</a>・<a href=\"{cat_url}\">話</a>・\
+             <a href=\"{join_url}\">編</a>・<a href=\"{cat_url}\">歴</a></span>\
+             <a class=\"ssr-navbox-title\" href=\"{cat_url}\">{}</a>\
+             <span class=\"ssr-navbox-toggle\">[隠す]</span></p>",
+            esc_html(cat), esc_html(cat)));
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for (t, sk) in members.iter().take(500) {
+            let label = ssr_initial_label(if sk.trim().is_empty() { t } else { sk });
+            match groups.iter_mut().find(|(l, _)| *l == label) {
+                Some((_, list)) => list.push(t.clone()),
+                None => groups.push((label, vec![t.clone()])),
+            }
+        }
+        html.push_str("<table><tbody>");
+        if groups.len() > 1 {
+            for (label, list) in &groups {
+                let links = list.iter().map(|t| ssr_wiki_link(t))
+                    .collect::<Vec<_>>().join("<span class=\"ssr-navbox-sep\">・</span>");
+                html.push_str(&format!(
+                    "<tr><th scope=\"row\">{}</th><td>{links}</td></tr>",
+                    esc_html(label)));
+            }
+        } else if let Some((_, list)) = groups.first() {
+            let links = list.iter().map(|t| ssr_wiki_link(t))
+                .collect::<Vec<_>>().join("<span class=\"ssr-navbox-sep\">・</span>");
+            html.push_str(&format!("<tr><td>{links}</td></tr>"));
+        }
+        html.push_str("</tbody></table></nav>");
+    }
+    // 関連項目
+    if !footer.related.is_empty() {
+        let heading = if ctx.lang == "ja" { "関連項目" } else { "See also" };
+        html.push_str(&format!("<h2>{heading}</h2><ul>"));
+        for t in footer.related.iter().take(100) {
+            html.push_str(&format!("<li>{}</li>", ssr_wiki_link(t)));
+        }
+        html.push_str("</ul>");
+    }
+    // 最終更新
+    if !footer.last_updated.trim().is_empty() {
+        html.push_str(&format!(
+            "<p class=\"ssr-last-updated\">{}</p>", esc_html(&footer.last_updated)));
+    }
+    // カテゴリ行
+    let mut cats: Vec<&str> = Vec::new();
+    for c in categories {
+        let c = c.trim();
+        if !c.is_empty() && !cats.contains(&c) { cats.push(c); }
+    }
+    if !cats.is_empty() {
+        let label = if ctx.lang == "ja" { "カテゴリ" } else { "Categories" };
+        let links = cats.iter().map(|c| format!(
+            "<a href=\"/wiki/{}\">{}</a>",
+            encode_uri_component(&format!("カテゴリ:{}", c.replace(' ', "_"))),
+            esc_html(c))).collect::<Vec<_>>().join(" | ");
+        html.push_str(&format!(
+            "<div id=\"catlinks\" class=\"catlinks\"><p>{label}: {links}</p></div>"));
+    }
+    html
+}
+
+/// 記事一覧から末尾UI（被リンク・Navbox・関連項目）を作る。
+fn footer_from_arts(arts: &[Art], art: &Art, last_updated: String) -> SsrFooter {
+    let mut f = SsrFooter { last_updated, ..Default::default() };
+    f.incoming = arts.iter()
+        .filter(|x| x.id != art.id && extract_links(&x.body).contains(&art.title))
+        .map(|x| x.title.clone()).collect();
+    let mut related: Vec<String> = Vec::new();
+    for (cat, _) in &art.categories {
+        let mut members: Vec<(String, String)> = arts.iter()
+            .filter(|x| x.language == art.language && x.page_type != "redirect"
+                && x.categories.iter().any(|(n, _)| n == cat))
+            .map(|x| (x.title.clone(), x.sort_key.clone())).collect();
+        members.sort();
+        for (t, _) in &members {
+            if t != &art.title && !related.contains(t) {
+                related.push(t.clone());
+            }
+        }
+        if !members.is_empty() {
+            f.navboxes.push((cat.clone(), members));
+        }
+    }
+    f.related = related;
+    f
+}
+
+fn last_updated_text(lang: &str, updated: DateTime<Utc>, author: &str, version: i32)
+    -> String {
+    if lang == "ja" {
+        let jst = updated + chrono::Duration::hours(9);
+        let dow = ["日", "月", "火", "水", "木", "金", "土"]
+            [jst.format("%w").to_string().parse::<usize>().unwrap_or(0) % 7];
+        format!("最終更新 {} ({dow}) {} （{author} ・ 版{version}）",
+            jst.format("%Y年%-m月%-d日"), jst.format("%H:%M"))
+    } else {
+        format!("Last updated {} ({author} · version {version})",
+            updated.format("%Y-%m-%d %H:%M UTC"))
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+
+    fn ctx() -> RenderCtx {
+        let mut known = HashSet::new();
+        known.insert(norm_link_key("東京"));
+        RenderCtx {
+            title: "テスト".into(), lang: "ja".into(),
+            files: Vec::new(), known,
+            templates: HashMap::new(), refs: Vec::new(), depth: 0,
+        }
+    }
+
+    #[test]
+    fn markdown_heading_is_not_list() {
+        let html = render_blocks(&ctx(), "## 位置づけ\n\n本文。\n\n## 関係\n\n本文2。");
+        assert!(html.contains("<h2"), "{html}");
+        assert!(!html.contains("<ol>"), "{html}");
+    }
+
+    #[test]
+    fn wiki_heading_and_hatnote() {
+        let html = render_blocks(&ctx(),
+            "{{hatnote|案内文}}\n\n== 概要 ==\n\n'''テスト'''は[[東京]]と[[未作成記事]]。");
+        assert!(html.contains("class=\"hatnote\""), "{html}");
+        assert!(html.contains("<h2"), "{html}");
+        assert!(html.contains("<strong>テスト</strong>"), "{html}");
+        assert!(html.contains("class=\"new\""), "{html}");
+    }
+
+    #[test]
+    fn infobox_and_timeline_graph_map() {
+        let html = render_blocks(&ctx(),
+            "{{Infobox都市|title=東京|人口=約1400万人}}\n\n{{Timeline|data=1868:改称;1943:都制}}\n\n{{Graph|type=bar|data=A:3;B:5}}\n\n{{Location map|lat=35.68|lon=139.69|label=東京}}");
+        assert!(html.contains("infobox-title"), "{html}");
+        assert!(html.contains("timeline-when"), "{html}");
+        assert!(html.contains("<svg"), "{html}");
+        assert!(html.contains("tile.openstreetmap.org"), "{html}");
+        assert!(html.contains("OpenStreetMap contributors"), "{html}");
+    }
+
+    #[test]
+    fn cite_and_reflist() {
+        let html = render_body_only(&ctx(),
+            "本文{{cite web|url=https://example.com/|title=例}}。\n\n{{reflist}}");
+        assert!(html.contains("cite_note-1"), "{html}");
+        assert!(html.contains("example.com"), "{html}");
+    }
+}
+
+/// カテゴリページ情報（act_get_article と SSR で共用）。
+fn category_info_value(arts: &[Art], art: &Art) -> Option<Value> {
+    let cat = category_name_of_title(&art.title)?;
+    let tree = category_tree(arts);
+    let entry = tree.iter().find(|e| e["language"].as_str() == Some(art.language.as_str())
+        && e["name"].as_str().map(|n| n.eq_ignore_ascii_case(&cat)).unwrap_or(false));
+    let mut members: Vec<Value> = arts.iter()
+        .filter(|x| x.language == art.language && category_name_of_title(&x.title).is_none()
+            && x.page_type != "redirect"
+            && x.categories.iter().any(|(n, _)| n.eq_ignore_ascii_case(&cat)))
+        .map(|x| json!({
+            "slug": x.slug, "title": x.title,
+            "sort_key": x.categories.iter().find(|(n, _)| n.eq_ignore_ascii_case(&cat))
+                .map(|c| c.1.clone()).unwrap_or_else(|| x.sort_key.clone()),
+        })).collect();
+    members.sort_by(|a, b| a["sort_key"].as_str().cmp(&b["sort_key"].as_str()));
+    Some(json!({
+        "name": cat,
+        "parents": entry.map(|e| e["parents"].clone()).unwrap_or_else(|| json!([])),
+        "children": entry.map(|e| e["children"].clone()).unwrap_or_else(|| json!([])),
+        "members": members,
+        "subcategories": entry.and_then(|e| e["children"].as_array()).map(|children| children.iter().map(|c| {
+            let name = c.as_str().unwrap_or("");
+            json!({ "name": name, "page_slug": tree.iter()
+                .find(|e| e["language"].as_str() == Some(art.language.as_str())
+                    && e["name"].as_str().map(|n| n.eq_ignore_ascii_case(name)).unwrap_or(false))
+                .and_then(|e| e["page_slug"].as_str()).map(|v| v.to_string()) })
+        }).collect::<Vec<_>>()).unwrap_or_default(),
+    }))
+}
+
+/// カテゴリページの所属一覧HTML（記事フラグメント内蔵）。
+fn category_html_from_info(info: Option<&Value>, lang: &str) -> String {
+    let Some(info) = info else { return String::new() };
+    let name = info["name"].as_str().unwrap_or("");
+    let mut html = String::from("<div class=\"category-info\">");
+    let parents: Vec<&str> = info["parents"].as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
+    if !parents.is_empty() {
+        let label = if lang == "ja" { "上位カテゴリ:" } else { "Parent categories:" };
+        let links = parents.iter().map(|p| format!(
+            "<a href=\"/wiki/{}\">カテゴリ:{}</a>",
+            encode_uri_component(&format!("カテゴリ:{}", p.replace(' ', "_"))),
+            esc_html(p))).collect::<Vec<_>>().join(" | ");
+        html.push_str(&format!("<p><strong>{label}</strong> {links}</p>"));
+    }
+    let subs: Vec<&str> = info["subcategories"].as_array()
+        .map(|a| a.iter().filter_map(|v| v["name"].as_str()).collect())
+        .filter(|v: &Vec<&str>| !v.is_empty())
+        .unwrap_or_else(|| info["children"].as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default());
+    if !subs.is_empty() {
+        let heading = if lang == "ja" {
+            format!("「{name}」カテゴリにあるサブカテゴリ")
+        } else { format!("Subcategories of \"{name}\"") };
+        html.push_str(&format!("<h2>{}</h2><ul>", esc_html(&heading)));
+        for sub in subs {
+            html.push_str(&format!(
+                "<li><a href=\"/wiki/{}\">カテゴリ:{}</a></li>",
+                encode_uri_component(&format!("カテゴリ:{}", sub.replace(' ', "_"))),
+                esc_html(sub)));
+        }
+        html.push_str("</ul>");
+    }
+    let members: Vec<&Value> = info["members"].as_array()
+        .map(|a| a.iter().collect()).unwrap_or_default();
+    if !members.is_empty() {
+        let heading = if lang == "ja" {
+            format!("「{name}」カテゴリにあるページ")
+        } else { format!("Pages in category \"{name}\"") };
+        html.push_str(&format!("<h2>{}</h2>", esc_html(&heading)));
+        // 読み（ソートキー）の頭文字で行グループ化（本家形式）
+        let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
+        for m in &members {
+            let key = m["sort_key"].as_str().filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| m["title"].as_str().unwrap_or(""));
+            let label = ssr_initial_label(key);
+            match groups.iter_mut().find(|(l, _)| *l == label) {
+                Some((_, list)) => list.push(m),
+                None => groups.push((label, vec![m])),
+            }
+        }
+        if groups.len() > 1 {
+            for (label, list) in &groups {
+                html.push_str(&format!("<h3>{}</h3><ul>", esc_html(label)));
+                for m in list {
+                    html.push_str(&format!("<li>{}</li>",
+                        ssr_wiki_link(m["title"].as_str().unwrap_or(""))));
+                }
+                html.push_str("</ul>");
+            }
+        } else {
+            html.push_str("<ul>");
+            for m in &members {
+                html.push_str(&format!("<li>{}</li>",
+                    ssr_wiki_link(m["title"].as_str().unwrap_or(""))));
+            }
+            html.push_str("</ul>");
+        }
+    }
+    html.push_str("</div>");
+    html
+}
+
+fn category_html_from_arts(arts: &[Art], art: &Art) -> String {
+    category_html_from_info(category_info_value(arts, art).as_ref(), &art.language)
+}
+
+/// API files JSON → 描画用 SsrFile。
+fn ssr_files_from_json(files: &[Value]) -> Vec<SsrFile> {
+    files.iter().filter_map(|f| {
+        let url = f["url"].as_str()?.to_string();
+        if url.is_empty() { return None; }
+        let caption = f["placement_caption"].as_str()
+            .filter(|c| !c.trim().is_empty())
+            .unwrap_or_else(|| f["caption"].as_str().unwrap_or(""))
+            .to_string();
+        Some(SsrFile {
+            filename: f["filename"].as_str().unwrap_or("").to_string(),
+            caption,
+            url,
+            width: f["width"].as_i64().map(|v| v as i32),
+            height: f["height"].as_i64().map(|v| v as i32),
+            placement: f["placement"].as_str().unwrap_or("thumb").to_string(),
+        })
+    }).collect()
+}
+
+/// 本文が参照するファイル名（埋め込み・Infobox画像フィールド・gallery）。
+fn wanted_file_names(body: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |name: &str, out: &mut Vec<String>| {
+        let name = name.trim().trim_start_matches("ファイル:")
+            .trim_start_matches("File:").trim_start_matches("画像:").trim();
+        if !name.is_empty() && name.len() <= 200 && !out.iter().any(|x| x == name) {
+            out.push(name.to_string());
+        }
+    };
+    for inner in scan_between(body, "[[", "]]") {
+        let inner = inner.trim();
+        if inner.starts_with("ファイル:") || inner.starts_with("File:")
+            || inner.starts_with("画像:") {
+            let name = inner.split('|').next().unwrap_or("");
+            push(name, &mut out);
+        }
+    }
+    for key in ["|画像=", "|image=", "|国旗=", "|image_flag=", "|画像2=", "|image2="] {
+        let mut from = 0;
+        while let Some(rel) = body[from..].find(key) {
+            let at = from + rel + key.len();
+            let value: String = body[at..].chars()
+                .take_while(|c| *c != '|' && *c != '}' && *c != '\n').collect();
+            push(&value, &mut out);
+            from = at;
+        }
+    }
+    out
+}

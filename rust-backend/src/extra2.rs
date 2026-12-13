@@ -786,14 +786,14 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
             format!("action={other} は未対応です")),
     }
 }
-async fn mw_parse(app: &Shared, ctx: &MwCtx, arts: &[&Art], _arts_all: &[Art],
+async fn mw_parse(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
     action: &str) -> Response
 {
     let _ = app;
-    let (title, body, pageid, revid, art_categories) =
+    let (title, body, pageid, revid, art_categories, lang) =
         if let Some(text) = ctx.param("text") {
             (ctx.param("title").unwrap_or("API").replace('_', " "),
-             text.to_string(), 0i64, 0i32, Vec::new())
+             text.to_string(), 0i64, 0i32, Vec::new(), "ja".to_string())
         } else {
             let title = ctx.param("page").or_else(|| ctx.param("title")).unwrap_or("");
             let Some(art) = mw_find(arts, title) else {
@@ -801,7 +801,8 @@ async fn mw_parse(app: &Shared, ctx: &MwCtx, arts: &[&Art], _arts_all: &[Art],
                     format!("ページ「{title}」が見つかりません"));
             };
             (art.title.clone(), art.body.clone(), art.id, art.version,
-             art.categories.iter().map(|(n, _)| n.clone()).collect())
+             art.categories.iter().map(|(n, _)| n.clone()).collect(),
+             art.language.clone())
         };
     if action == "expandtemplates" {
         return Json(json!({ "expandtemplates": {
@@ -817,9 +818,27 @@ async fn mw_parse(app: &Shared, ctx: &MwCtx, arts: &[&Art], _arts_all: &[Art],
     parse.insert("revid".into(), json!(revid));
     parse.insert("displaytitle".into(), json!(title));
     if prop.contains("text") || prop.is_empty() {
-        let plain: String = mw_plain(&body).chars().take(2000).collect();
+        // 描画一本化: MediaWiki API parse も同じRust描画器のHTMLを返す。
+        let mut ssr_files: Vec<SsrFile> = Vec::new();
+        for filename in wanted_file_names(&body) {
+            if let Ok(Some(f)) = app.one("SELECT * FROM files WHERE filename=$1", &[&filename]).await {
+                let v = file_json(app, &f).await;
+                if let Some(url) = v["url"].as_str() {
+                    ssr_files.push(SsrFile {
+                        filename: filename.clone(),
+                        caption: v["caption"].as_str().unwrap_or("").to_string(),
+                        url: url.to_string(),
+                        width: v["width"].as_i64().map(|x| x as i32),
+                        height: v["height"].as_i64().map(|x| x as i32),
+                        placement: "thumb".to_string(),
+                    });
+                }
+            }
+        }
+        let rctx = render_ctx_for(arts_all, &lang, &title, ssr_files);
         parse.insert("text".into(), json!({
-            "*": format!("<div class=\"mw-parser-output\"><p>{}</p></div>", xml_escape(&plain)),
+            "*": format!("<div class=\"mw-parser-output ssr-body\">{}</div>",
+                render_body_only(&rctx, &body)),
         }));
     }
     if prop.contains("wikitext") {
