@@ -749,3 +749,152 @@ header {
 .mw-parser-output .references li:target {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
 }
+
+/* 描画一本化: Rust生成フラグメント（SSR初期表示・記事API html・renderWikitext共通）。
+   モバイル/PCの出し分けはこのCSSレスポンシブだけで行い、JSでは切り替えない。 */
+.mw-parser-output.ssr-body { line-height: 1.625; overflow-wrap: anywhere; }
+.mw-parser-output.ssr-body .lead { margin: 0.5em 0; }
+.mw-parser-output.ssr-body a.new { color: var(--redlink); }
+.mw-parser-output.ssr-body a.new:visited { color: var(--redlink); }
+.mw-parser-output.ssr-body a.external::after {
+  content: "";
+  display: inline-block;
+  width: 0.72em; height: 0.72em;
+  margin-left: 0.15em;
+  vertical-align: baseline;
+  background: currentColor;
+  opacity: 0.75;
+  clip-path: polygon(45% 0, 100% 0, 100% 55%, 85% 55%, 85% 25%, 30% 80%, 20% 70%, 75% 15%, 45% 15%);
+}
+.mw-parser-output.ssr-body .mw-editsection {
+  font-size: 0.62em; font-weight: 400; margin-left: 0.6em; color: var(--dim);
+  white-space: nowrap;
+}
+.mw-parser-output.ssr-body .clear-both { clear: both; }
+.mw-parser-output.ssr-body .center { text-align: center; }
+.mw-parser-output.ssr-body .poem { margin: 1em 0 1em 1.6em; line-height: 1.7; }
+.mw-parser-output.ssr-body .citation { font-size: 0.95em; }
+.mw-parser-output.ssr-body .template-missing { font-style: italic; }
+.mw-parser-output.ssr-body .flagicon {
+  display: inline-block; border: 1px solid var(--border-light);
+  background: var(--surface); padding: 0 0.3em; font-size: 0.85em; font-weight: 700;
+}
+/* 告知タグ（ambox） */
+.mw-parser-output.ssr-body .ambox {
+  display: flex; gap: 0.7em; align-items: flex-start;
+  border: 1px solid var(--border); border-left: 10px solid var(--border);
+  background: var(--surface); margin: 1em 0; padding: 0.5em 0.8em; font-size: 0.95em;
+}
+.mw-parser-output.ssr-body .ambox p { margin: 0.15em 0; }
+.mw-parser-output.ssr-body .ambox-icon { flex: none; width: 1.4em; height: 1.4em; margin-top: 0.1em; }
+.mw-parser-output.ssr-body .ambox-icon svg { width: 100%; height: 100%; }
+.mw-parser-output.ssr-body .ambox-delete { border-left-color: #b32424; }
+.mw-parser-output.ssr-body .ambox-speedy { border-left-color: #b32424; }
+.mw-parser-output.ssr-body .ambox-content { border-left-color: #f28500; }
+.mw-parser-output.ssr-body .ambox-style { border-left-color: #fc3; }
+.mw-parser-output.ssr-body .ambox-notice { border-left-color: #36c; }
+.mw-parser-output.ssr-body .ambox-protection { border-left-color: #a2a9b1; }
+.mw-parser-output.ssr-body .ambox-stub { border-left-color: var(--border); }
+/* Infobox詳細 */
+.mw-parser-output.ssr-body table.infobox { width: 280px; font-size: 0.92em; }
+.mw-parser-output.ssr-body table.infobox .infobox-title {
+  background: var(--infobox-head); text-align: center; font-size: 1.12em;
+  padding: 0.35em 0.5em; width: auto;
+}
+.mw-parser-output.ssr-body table.infobox .infobox-header {
+  background: var(--surface-2); text-align: center; width: auto;
+}
+.mw-parser-output.ssr-body table.infobox .infobox-image { text-align: center; }
+.mw-parser-output.ssr-body table.infobox .infobox-image img {
+  display: block; margin: 0 auto; max-width: 100%; height: auto;
+}
+.mw-parser-output.ssr-body table.infobox .infobox-caption {
+  font-size: 0.9em; line-height: 1.45; padding-top: 0.3em; text-align: center;
+}
+.mw-parser-output.ssr-body table.infobox .infobox-below { text-align: center; font-size: 0.92em; }
+.mw-parser-output.ssr-body table.infobox .infobox-col { width: 50%; vertical-align: top; }
+.mw-parser-output.ssr-body table.infobox.infobox-child {
+  float: none; width: 100%; margin: 0; border: none;
+}
+/* 図版の配置（CSSのみでモバイル全幅化） */
+.mw-parser-output.ssr-body figure.thumb.tleft { float: left; clear: left; margin: 0.5em 1.5em 1em 0; }
+.mw-parser-output.ssr-body figure.thumb.tcenter {
+  float: none; clear: both; margin: 0.5em auto 1em; text-align: center;
+}
+.mw-parser-output.ssr-body figure.thumb.tnone { float: none; clear: both; margin: 0.5em 0 1em; }
+.mw-parser-output.ssr-body figure { margin: 0.5em 0 1em; }
+.mw-parser-output.ssr-body figure img { max-width: 100%; height: auto; }
+.mw-parser-output.ssr-body figcaption { font-size: 0.88em; line-height: 1.45; }
+.mw-parser-output.ssr-body .gallery {
+  display: flex; flex-wrap: wrap; gap: 0.6em; margin: 0.5em 0 1em;
+}
+.mw-parser-output.ssr-body .gallery-item {
+  margin: 0; width: 180px; border: 1px solid var(--border-light);
+  background: var(--surface); padding: 3px;
+}
+.mw-parser-output.ssr-body .gallery-item img { display: block; width: 100%; height: auto; }
+.mw-parser-output.ssr-body .gallery-item figcaption { padding: 0.3em 0.2em 0.1em; }
+/* 目次 */
+.mw-parser-output.ssr-body .toc { margin: 1em 0; max-width: 100%; }
+.mw-parser-output.ssr-body .toc-title { font-weight: 700; text-align: center; margin: 0.2em 0; }
+.mw-parser-output.ssr-body .toc ul { list-style: none; margin: 0.3em 0 0.3em 0.2em; }
+.mw-parser-output.ssr-body .toc li { margin: 0.15em 0; }
+.mw-parser-output.ssr-body .tocnumber { color: var(--dim); margin-right: 0.35em; }
+/* 年表・グラフ・地図・数式 */
+.mw-parser-output.ssr-body .timeline { margin: 0.5em 0 1em; }
+.mw-parser-output.ssr-body .timeline ol {
+  list-style: none; margin: 0.3em 0 0.3em 0.4em; padding-left: 1.1em;
+  border-left: 2px solid var(--border);
+}
+.mw-parser-output.ssr-body .timeline li { position: relative; margin: 0.35em 0; }
+.mw-parser-output.ssr-body .timeline-when { font-weight: 700; margin-right: 0.5em; }
+.mw-parser-output.ssr-body .graph { margin: 0.5em 0 1em; max-width: 100%; }
+.mw-parser-output.ssr-body .graph svg { max-width: 100%; height: auto; }
+.mw-parser-output.ssr-body .graph-title { font-weight: 700; margin-bottom: 0.3em; }
+.mw-parser-output.ssr-body .graph-legend { list-style: none; margin: 0.3em 0; font-size: 0.92em; }
+.mw-parser-output.ssr-body .graph-swatch {
+  display: inline-block; width: 0.85em; height: 0.85em; margin-right: 0.4em;
+  border: 1px solid var(--border-light); vertical-align: -0.1em;
+}
+.mw-parser-output.ssr-body .osm-map { max-width: 100%; border: 1px solid var(--border-light); }
+.mw-parser-output.ssr-body .osm-map img { max-width: none; }
+.mw-parser-output.ssr-body .map-pin { transform: translate(-50%, -100%); pointer-events: none; }
+.mw-parser-output.ssr-body .map-label {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, 0.4em);
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  padding: 0 0.35em; font-size: 0.85em; font-weight: 700; white-space: nowrap;
+}
+.mw-parser-output.ssr-body .map-attribution {
+  position: absolute; right: 0; bottom: 0; font-size: 10px; line-height: 1.4;
+  background: color-mix(in srgb, var(--bg) 75%, transparent); padding: 0 0.3em;
+}
+.mw-parser-output.ssr-body .math { font-family: "Times New Roman", serif; }
+.mw-parser-output.ssr-body .math.display { display: block; text-align: center; margin: 0.8em 0; overflow-x: auto; }
+.mw-parser-output.ssr-body .frac {
+  display: inline-flex; flex-direction: column; text-align: center;
+  vertical-align: middle; margin: 0 0.15em; font-size: 0.92em; line-height: 1.25;
+}
+.mw-parser-output.ssr-body .frac-num { border-bottom: 1px solid currentColor; padding: 0 0.25em; }
+.mw-parser-output.ssr-body .frac-den { padding: 0 0.25em; }
+.mw-parser-output.ssr-body .sqrt { border-top: 1px solid currentColor; padding: 0 0.15em; }
+.mw-parser-output.ssr-body .overline { text-decoration: overline; }
+/* カテゴリページ情報・表の横スクロール */
+.mw-parser-output.ssr-body .category-info {
+  border: 1px solid var(--border-light); background: var(--surface);
+  padding: 0.2em 0.9em 0.6em; margin: 1em 0; font-size: 0.96em;
+}
+.mw-parser-output.ssr-body table.wikitable { display: table; max-width: 100%; }
+@media (max-width: 767px) {
+  .mw-parser-output.ssr-body figure.thumb.tleft,
+  .mw-parser-output.ssr-body figure.thumb.tright,
+  .mw-parser-output.ssr-body figure.thumb.tcenter,
+  .mw-parser-output.ssr-body figure.thumb.tnone {
+    float: none; width: 100% !important; max-width: 100%; margin: 0.5em 0 1em;
+  }
+  .mw-parser-output.ssr-body .toc { display: block; }
+  .mw-parser-output.ssr-body .gallery-item { width: calc(50% - 0.3em); }
+  .mw-parser-output.ssr-body table.wikitable {
+    display: block; overflow-x: auto; -webkit-overflow-scrolling: touch;
+  }
+  .mw-parser-output.ssr-body .ambox { border-left-width: 6px; }
+}
