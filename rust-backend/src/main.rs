@@ -2259,16 +2259,27 @@ fn encode_uri_component(s: &str) -> String {
     out
 }
 fn replace_meta(html: &str, attr: &str, key: &str, value: &str) -> String {
-    let needle = format!("<meta {attr}=\"{key}\" content=\"");
-    if let Some(start) = html.find(&needle) {
-        let vstart = start + needle.len();
-        if let Some(vend) = html[vstart..].find('"') {
-            let mut out = String::with_capacity(html.len() + value.len());
-            out.push_str(&html[..vstart]);
-            out.push_str(&esc_html(value));
-            out.push_str(&html[vstart + vend..]);
-            return out;
+    // 属性間の改行・空白を許容して既存タグを探す（index.htmlのdescriptionは
+    // 複数行のため、単純な針では一致せず二重出力になっていた）
+    let key_needle = format!("{attr}=\"{key}\"");
+    let mut search_from = 0;
+    while let Some(rel) = html[search_from..].find("<meta") {
+        let tag_start = search_from + rel;
+        let Some(tag_end_rel) = html[tag_start..].find('>') else { break };
+        let tag = &html[tag_start..tag_start + tag_end_rel];
+        if tag.contains(&key_needle) {
+            if let Some(cpos) = tag.find("content=\"") {
+                let vstart = tag_start + cpos + "content=\"".len();
+                if let Some(vend) = html[vstart..].find('"') {
+                    let mut out = String::with_capacity(html.len() + value.len());
+                    out.push_str(&html[..vstart]);
+                    out.push_str(&esc_html(value));
+                    out.push_str(&html[vstart + vend..]);
+                    return out;
+                }
+            }
         }
+        search_from = tag_start + tag_end_rel + 1;
     }
     html.replace("</head>", &format!("    <meta {attr}=\"{key}\" content=\"{}\" />\n  </head>", esc_html(value)))
 }
