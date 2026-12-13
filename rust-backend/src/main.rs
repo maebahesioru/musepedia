@@ -2849,7 +2849,9 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
     let canonical = wiki_url(&title);
     // URL正規化: slug形・空白形・リダイレクト記事は正規URLへ301
     // （?redirect=no と編集系クエリのときは送らない）
+    // pathname はデコード済みなので比較もデコード形で行う（リダイレクトループ防止）
     let canonical_path = format!("/wiki/{}", encode_uri_component(&title.replace(' ', "_")));
+    let canonical_path_decoded = format!("/wiki/{}", title.replace(' ', "_"));
     let plain_query = query.is_empty() || query.split('&').all(|p| p.starts_with("utm_"));
     if page_type == "redirect" {
         if let Some(target) = redirect_to.as_ref().filter(|t| !t.trim().is_empty()) {
@@ -2865,7 +2867,7 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
                 });
             }
         }
-    } else if plain_query && pathname != canonical_path {
+    } else if plain_query && pathname != canonical_path_decoded {
         return Some(SeoPage {
             status: 301, title: format!("{title} - Musepedia"),
             description: summary.clone(), canonical: canonical.clone(),
