@@ -723,6 +723,17 @@ header {
 }
 .mw-parser-output.ssr-body .catlinks p { margin: 0; }
 @media (max-width: 767px) {
+  /* Navbox見出し: 狭い画面では表・話・編・歴と[隠す]を絶対配置せず
+     タイトルと重ならないよう通常フローに置く（PC/モバイル混在防止） */
+  .mw-parser-output.ssr-body .ssr-navbox-head { text-align: left; }
+  .mw-parser-output.ssr-body .ssr-navbox-navbar,
+  .mw-parser-output.ssr-body .ssr-navbox-toggle {
+    position: static;
+    transform: none;
+    display: inline-block;
+    margin-right: 0.5em;
+  }
+  .mw-parser-output.ssr-body .ssr-navbox th { width: 22%; }
   .mw-parser-output.ssr-body .catlinks {
     border: none;
     border-top: 1px solid var(--border-subtle, var(--border));

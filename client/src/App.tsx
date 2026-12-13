@@ -2203,8 +2203,8 @@ function Navbox({ title, articles, nav }: { title: string; articles: Summary[]; 
   const useGroups = groups.length > 1;
   return (
     <nav aria-label={tr(UI_LANG, "{0}の関連記事", title)} className="clear-both mt-6 border border-[var(--border)] text-[0.92em]">
-      <p className="relative bg-[var(--infobox-head)] px-2 py-1 text-center font-bold">
-        <span className="absolute start-2 top-1/2 -translate-y-1/2 text-[0.8em] font-normal text-[var(--dim)]">
+      <p className="relative bg-[var(--infobox-head)] px-2 py-1 text-left font-bold md:text-center">
+        <span className="me-2 text-[0.8em] font-normal text-[var(--dim)] md:absolute md:start-2 md:top-1/2 md:me-0 md:-translate-y-1/2">
           <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link">{tr(UI_LANG, "表")}</ALink>
           {"・"}
           <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link">{tr(UI_LANG, "話")}</ALink>
@@ -2219,7 +2219,7 @@ function Navbox({ title, articles, nav }: { title: string; articles: Summary[]; 
         <button
           type="button"
           aria-expanded={!collapsed}
-          className="wiki-link absolute end-2 top-1/2 -translate-y-1/2 text-[0.85em] font-normal"
+          className="wiki-link ms-2 text-[0.85em] font-normal md:absolute md:end-2 md:top-1/2 md:ms-0 md:-translate-y-1/2"
           onClick={() => setCollapsed(!collapsed)}
         >
           [{collapsed ? tr(UI_LANG, "表示") : tr(UI_LANG, "隠す")}]
