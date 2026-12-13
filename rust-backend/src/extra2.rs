@@ -701,10 +701,11 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
         ip: client_ip(headers, Some(addr)),
         origin,
     };
-    let arts_all = match load_arts_cached(app).await {
+    let snap = match load_snapshot(app).await {
         Ok(v) => v,
         Err(e) => return mw_map_error(e),
     };
+    let arts_all = &snap.arts;
     let arts: Vec<&Art> = arts_all.iter()
         .filter(|a| ctx.lang == "all" || a.language.to_lowercase() == ctx.lang).collect();
     match action.as_str() {
@@ -726,7 +727,7 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
                 hits.iter().map(|a| ctx.full_url(&a.slug)).collect::<Vec<_>>(),
             ])).into_response()
         }
-        "parse" | "expandtemplates" => mw_parse(app, &ctx, &arts, &arts_all, &action).await,
+        "parse" | "expandtemplates" => mw_parse(app, &ctx, &arts, &snap, &action).await,
         "compare" => {
             let from = ctx.param("fromtitle").unwrap_or("");
             let to = ctx.param("totitle").unwrap_or("");
@@ -764,7 +765,7 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
                 "ns": mw_ns(t), "title": t.replace('_', " "), "purged": "",
             })).collect::<Vec<_>>() })).into_response()
         }
-        "query" => mw_query(app, &ctx, &arts, &arts_all, headers).await,
+        "query" => mw_query(app, &ctx, &arts, &snap, headers).await,
         "edit" | "move" | "delete" | "rollback" | "protect" | "block" | "unblock" | "watch" | "unwatch" | "thank" | "upload" => {
             if *method != Method::POST {
                 return mw_error_response(405, "mustbeposted",
@@ -786,7 +787,7 @@ async fn mw_api_full(app: &Shared, headers: &HeaderMap, method: &Method, uri: &U
             format!("action={other} は未対応です")),
     }
 }
-async fn mw_parse(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
+async fn mw_parse(app: &Shared, ctx: &MwCtx, arts: &[&Art], snap: &Snapshot,
     action: &str) -> Response
 {
     let _ = app;
@@ -835,7 +836,7 @@ async fn mw_parse(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                 }
             }
         }
-        let rctx = render_ctx_for(arts_all, &lang, &title, ssr_files);
+        let rctx = render_ctx_for(&snap.derived, &lang, &title, ssr_files);
         parse.insert("text".into(), json!({
             "*": format!("<div class=\"mw-parser-output ssr-body\">{}</div>",
                 render_body_only(&rctx, &body)),
@@ -1248,7 +1249,7 @@ async fn mw_write(app: &Shared, ctx: &MwCtx, arts: &[&Art], action: &str) -> Res
         _ => mw_error_response(200, "unknown_action", format!("action={action} は未対応です")),
     }
 }
-async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
+async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], snap: &Snapshot,
     headers: &HeaderMap) -> Response
 {
     let mut query = Map::new();
@@ -1415,7 +1416,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                     let limit = ctx.limit("rclimit", 50, 50);
                     let types: Option<HashSet<String>> = ctx.param("rctype")
                         .map(|t| t.split('|').map(|v| v.to_string()).collect());
-                    match load_events(app, arts_all, usize::MAX).await {
+                    match load_events(app, &snap.arts, usize::MAX).await {
                         Ok(events) => {
                             let filtered: Vec<&Value> = events.iter().filter(|e| {
                                 (ctx.lang == "all"
@@ -1437,7 +1438,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                                         } else if kind == "discussion" { "categorize" } else { "log" },
                                         "ns": mw_ns(e["title"].as_str().unwrap_or("")),
                                         "title": e["title"],
-                                        "pageid": arts_all.iter()
+                                        "pageid": snap.arts.iter()
                                             .find(|a| a.slug == e["slug"].as_str().unwrap_or(""))
                                             .map(|a| a.id).unwrap_or(0),
                                         "revid": e["version"], "user": e["actor"],
@@ -1502,9 +1503,9 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                 "backlinks" => {
                     let target = ctx.param("bltitle").unwrap_or("").replace('_', " ");
                     let limit = ctx.limit("bllimit", 50, 50);
+                    let target_key = norm_title_key(&target);
                     query.insert("backlinks".into(), json!(arts.iter()
-                        .filter(|a| extract_links(&a.body).iter()
-                            .any(|l| norm_title_key(l) == norm_title_key(&target)))
+                        .filter(|a| snap.derived.meta[&a.id].link_keys.contains(&target_key))
                         .take(limit).map(|a| json!({
                             "pageid": a.id, "ns": mw_ns(&a.title), "title": a.title,
                         })).collect::<Vec<_>>()));
@@ -1514,9 +1515,9 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                     let name = strip_ns_prefix(&target, &["Template:", "テンプレート:"])
                         .unwrap_or(&target).to_string();
                     let limit = ctx.limit("eilimit", 50, 50);
+                    let name_lower = name.to_lowercase();
                     query.insert("embeddedin".into(), json!(arts.iter()
-                        .filter(|a| extract_templates(&a.body).iter()
-                            .any(|t| t.eq_ignore_ascii_case(&name)))
+                        .filter(|a| snap.derived.meta[&a.id].templates_lower.contains(&name_lower))
                         .take(limit).map(|a| json!({
                             "pageid": a.id, "ns": mw_ns(&a.title), "title": a.title,
                         })).collect::<Vec<_>>()));
@@ -1540,7 +1541,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                 }
                 "allcategories" => {
                     let limit = ctx.limit("aclimit", 50, 50);
-                    let tree = category_tree(arts_all);
+                    let tree = snap.derived.category_tree.clone();
                     query.insert("allcategories".into(), json!(tree.iter()
                         .filter(|e| ctx.lang == "all"
                             || e["language"].as_str() == Some(ctx.lang.as_str()))
@@ -1551,7 +1552,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                 }
                 "allimages" => {
                     let limit = ctx.limit("ailimit", 50, 50);
-                    match load_files(app, arts_all).await {
+                    match load_files_cached(app, snap).await {
                         Ok(files) => {
                             query.insert("allimages".into(), json!(files.iter()
                                 .take(limit).map(|f| json!({
@@ -1775,7 +1776,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                 for title in &titles {
                     if let Some(a) = mw_find(arts, title) {
                         let names: Vec<String> = match generator {
-                            "links" => extract_links(&a.body),
+                            "links" => snap.derived.meta[&a.id].links.clone(),
                             "categories" => a.categories.iter()
                                 .map(|(n, _)| format!("カテゴリ:{n}")).collect(),
                             "templates" => extract_templates(&a.body).iter()
@@ -1812,7 +1813,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                     normalized.push(json!({ "from": title, "to": art.title }));
                 }
                 if let Some(target_slug) = &art.redirect_to {
-                    if let Some(target) = arts_all.iter().find(|a| &a.slug == target_slug) {
+                    if let Some(target) = snap.arts.iter().find(|a| &a.slug == target_slug) {
                         redirects.push(json!({ "from": art.title, "to": target.title }));
                     }
                 }
@@ -1907,13 +1908,13 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], arts_all: &[Art],
                             })).collect::<Vec<_>>());
                     }
                     if props.contains("links") {
-                        page["links"] = json!(extract_links(&a.body).iter()
+                        page["links"] = json!(snap.derived.meta[&a.id].links.iter()
                             .map(|l| json!({ "ns": mw_ns(l), "title": l }))
                             .collect::<Vec<_>>());
                     }
                     if props.contains("langlinks") {
                         let limit = ctx.limit("lllimit", 50, 500);
-                        page["langlinks"] = json!(arts_all.iter()
+                        page["langlinks"] = json!(snap.arts.iter()
                             .filter(|x| x.id != a.id && a.concept_key.is_some()
                                 && x.concept_key == a.concept_key)
                             .take(limit).map(|x| {

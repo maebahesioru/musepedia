@@ -42,6 +42,15 @@
       .mw-parser-output.ssr-body .ssr-last-updated { margin-top: 2em; font-size: 0.85em; }
       .mw-parser-output.ssr-body .catlinks { margin-top: 0.5em; border: 1px solid #a2a9b1; padding: 0.35em 0.75em; font-size: 0.9em; }
     </style>
+    <!-- デプロイ切替で旧JS/CSSチャンクが404になったら1回だけ自動リロードする。
+         エントリチャンク自体の失敗は main.tsx では捕まえられないためここに置く。
+         CSP script-src の sha256 ハッシュと一致させること（main.rs の
+         CHUNK_RELOAD_CSP_HASH、cargo test で照合）。 -->
+    <script>
+(function(){var K="mpd-chunk-reload-at";function reload(){try{var last=+sessionStorage.getItem(K)||0;if(Date.now()-last<60000)return;sessionStorage.setItem(K,String(Date.now()));}catch(e){}location.reload();}
+window.addEventListener("error",function(e){var t=e.target;if(!t||t===window)return;var url=t.src||t.href||"";if(/\.(js|css)(\?|$)/.test(url)&&url.indexOf(location.origin)===0)reload();},true);
+window.addEventListener("unhandledrejection",function(e){var m=String((e.reason&&e.reason.message)||e.reason||"");if(/dynamically imported module|ChunkLoadError|Loading chunk/i.test(m))reload();});})();
+    </script>
     <script src="./src/main.tsx" type="module"></script>
   </head>
   <body>

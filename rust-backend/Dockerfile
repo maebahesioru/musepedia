@@ -35,4 +35,8 @@ ENV PORT=3000 STATIC_DIR=/app/client/dist BLOB_DIR=/data/blobs
 VOLUME ["/data"]
 USER musepedia
 EXPOSE 3000
+# curl/wget を入れず、バイナリ自身の healthcheck モードで /healthz を叩く。
+# Coolify のローリングデプロイが新コンテナの健全性を見て切り替えられる。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
+  CMD ["/app/musepedia-rust-backend", "healthcheck"]
 CMD ["/app/musepedia-rust-backend"]

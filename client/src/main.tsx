@@ -27,6 +27,36 @@ try {
   ssrWindow.__musepediaSsrSlug = undefined;
 }
 
+// デプロイ切替で遅延チャンク（動的import）が404になったら1回だけ
+// 自動リロードする。エントリ自体の失敗は index.html 側のインライン
+// スクリプトが捕まえる（同じ sessionStorage キーで二重リロード防止）。
+const CHUNK_RELOAD_KEY = "mpd-chunk-reload-at";
+function reloadOnceForChunk(): void {
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+    if (Date.now() - last < 60000) return;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch {
+    // sessionStorage 不可でもリロード自体は試みる
+  }
+  window.location.reload();
+}
+window.addEventListener("unhandledrejection", (event) => {
+  const reason = event.reason as { message?: string } | undefined;
+  const message = String(reason?.message ?? event.reason ?? "");
+  if (/dynamically imported module|ChunkLoadError|Loading chunk/i.test(message)) {
+    reloadOnceForChunk();
+  }
+});
+// 正常に起動できたら、次回デプロイ時にまたリロードできるよう印を消す
+window.setTimeout(() => {
+  try {
+    sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+  } catch {
+    // 無視
+  }
+}, 10000);
+
 // スマホのbfcache（戻る/タブ復帰）で古いバンドルのまま復元されると、
 // 修正前の描画（見出し崩れ等）が戻ってしまう。復元時は最新HTMLを取り直す。
 window.addEventListener("pageshow", (event) => {

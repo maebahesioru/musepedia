@@ -14,10 +14,12 @@ struct RenderCtx {
     title: String,
     lang: String,
     files: Vec<SsrFile>,
-    /// 赤リンク判定用の実在タイトル集合（正規化済みキー）
-    known: HashSet<String>,
-    /// ユーザー定義テンプレート（Template:名前 → 本文）
-    templates: HashMap<String, String>,
+    /// 赤リンク判定用の実在タイトル集合（正規化済みキー）。
+    /// 世代単位で共有する Arc（従来はリクエストごとに全記事から再構築＋
+    /// 全テンプレート本文をクローンしていた）。
+    known: Arc<HashSet<String>>,
+    /// ユーザー定義テンプレート（Template:名前 → 本文、世代共有）
+    templates: Arc<HashMap<String, String>>,
     /// 脚注一覧（ssr_extract_refs の結果）
     refs: Vec<String>,
     depth: usize,
@@ -2264,31 +2266,15 @@ fn ssr_render_table_ctx(ctx: &RenderCtx, caption: Option<&str>,
     html
 }
 
-/// 記事一覧から描画コンテキスト（赤リンク判定・テンプレート）を作る。
-fn render_ctx_for(arts: &[Art], lang: &str, title: &str, files: Vec<SsrFile>)
+/// 派生インデックスから描画コンテキストを作る（Arc共有のみで安い）。
+fn render_ctx_for(derived: &Derived, lang: &str, title: &str, files: Vec<SsrFile>)
     -> RenderCtx {
-    let mut known = HashSet::new();
-    let mut templates = HashMap::new();
-    for a in arts {
-        if a.language == lang {
-            known.insert(norm_link_key(&a.title));
-            known.insert(norm_link_key(&a.slug.replace('-', " ")));
-            for (cat, _) in &a.categories {
-                known.insert(norm_link_key(&format!("カテゴリ:{cat}")));
-            }
-        }
-        if let Some(name) = a.title.strip_prefix("Template:")
-            .or_else(|| a.title.strip_prefix("テンプレート:")) {
-            templates.insert(name.trim().to_string(), a.body.clone());
-            known.insert(norm_link_key(&a.title));
-        }
-    }
     RenderCtx {
         title: title.to_string(),
         lang: lang.to_string(),
         files,
-        known,
-        templates,
+        known: derived.known_for(lang),
+        templates: derived.templates.clone(),
         refs: Vec::new(),
         depth: 0,
     }
@@ -2502,21 +2488,26 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
     html
 }
 
-/// 記事一覧から末尾UI（被リンク・Navbox・関連項目）を作る。
-fn footer_from_arts(arts: &[Art], art: &Art, last_updated: String) -> SsrFooter {
+/// 派生インデックスから末尾UI（被リンク・Navbox・関連項目）を作る。
+/// 従来は毎リクエスト全記事 extract_links＋カテゴリ全件走査だった。
+fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> SsrFooter {
     let mut f = SsrFooter { last_updated, ..Default::default() };
-    f.incoming = arts.iter()
-        .filter(|x| x.id != art.id && extract_links(&x.body).contains(&art.title))
-        .map(|x| x.title.clone()).collect();
+    f.incoming = derived.incoming_titles.get(&art.title)
+        .map(|v| v.iter().filter(|(id, _)| *id != art.id)
+            .map(|(_, t)| t.clone()).collect())
+        .unwrap_or_default();
     let mut related: Vec<String> = Vec::new();
+    let mut related_seen: HashSet<String> = HashSet::new();
     for (cat, _) in &art.categories {
-        let mut members: Vec<(String, String)> = arts.iter()
-            .filter(|x| x.language == art.language && x.page_type != "redirect"
-                && x.categories.iter().any(|(n, _)| n == cat))
-            .map(|x| (x.title.clone(), x.sort_key.clone())).collect();
+        let mut members: Vec<(String, String)> = derived.cat_members
+            .get(&(art.language.clone(), cat.to_lowercase()))
+            .map(|list| list.iter()
+                .filter(|m| m.exact_cat == *cat && m.page_type != "redirect")
+                .map(|m| (m.title.clone(), m.art_sort_key.clone())).collect())
+            .unwrap_or_default();
         members.sort();
         for (t, _) in &members {
-            if t != &art.title && !related.contains(t) {
+            if t != &art.title && related_seen.insert(t.clone()) {
                 related.push(t.clone());
             }
         }
@@ -2551,8 +2542,8 @@ mod render_tests {
         known.insert(norm_link_key("東京"));
         RenderCtx {
             title: "テスト".into(), lang: "ja".into(),
-            files: Vec::new(), known,
-            templates: HashMap::new(), refs: Vec::new(), depth: 0,
+            files: Vec::new(), known: Arc::new(known),
+            templates: Arc::new(HashMap::new()), refs: Vec::new(), depth: 0,
         }
     }
 
@@ -2593,21 +2584,21 @@ mod render_tests {
     }
 }
 
-/// カテゴリページ情報（act_get_article と SSR で共用）。
-fn category_info_value(arts: &[Art], art: &Art) -> Option<Value> {
+/// カテゴリページ情報（act_get_article と SSR で共用、派生インデックス利用）。
+fn category_info_value(derived: &Derived, art: &Art) -> Option<Value> {
     let cat = category_name_of_title(&art.title)?;
-    let tree = category_tree(arts);
+    let tree = &derived.category_tree;
     let entry = tree.iter().find(|e| e["language"].as_str() == Some(art.language.as_str())
         && e["name"].as_str().map(|n| n.eq_ignore_ascii_case(&cat)).unwrap_or(false));
-    let mut members: Vec<Value> = arts.iter()
-        .filter(|x| x.language == art.language && category_name_of_title(&x.title).is_none()
-            && x.page_type != "redirect"
-            && x.categories.iter().any(|(n, _)| n.eq_ignore_ascii_case(&cat)))
-        .map(|x| json!({
-            "slug": x.slug, "title": x.title,
-            "sort_key": x.categories.iter().find(|(n, _)| n.eq_ignore_ascii_case(&cat))
-                .map(|c| c.1.clone()).unwrap_or_else(|| x.sort_key.clone()),
-        })).collect();
+    let mut seen: HashSet<i64> = HashSet::new();
+    let mut members: Vec<Value> = derived.cat_members
+        .get(&(art.language.clone(), cat.to_lowercase()))
+        .map(|list| list.iter()
+            .filter(|m| !m.is_cat_page && m.page_type != "redirect" && seen.insert(m.id))
+            .map(|m| json!({
+                "slug": m.slug, "title": m.title, "sort_key": m.cat_sort_key,
+            })).collect())
+        .unwrap_or_default();
     members.sort_by(|a, b| a["sort_key"].as_str().cmp(&b["sort_key"].as_str()));
     Some(json!({
         "name": cat,
@@ -2697,8 +2688,8 @@ fn category_html_from_info(info: Option<&Value>, lang: &str) -> String {
     html
 }
 
-fn category_html_from_arts(arts: &[Art], art: &Art) -> String {
-    category_html_from_info(category_info_value(arts, art).as_ref(), &art.language)
+fn category_html_from_derived(derived: &Derived, art: &Art) -> String {
+    category_html_from_info(category_info_value(derived, art).as_ref(), &art.language)
 }
 
 /// API files JSON → 描画用 SsrFile。
