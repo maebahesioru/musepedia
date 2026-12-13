@@ -3177,8 +3177,48 @@ fn ssr_parse_wikitable(lines: &[&str]) -> String {
     ssr_render_table(caption.as_deref(), &rows, &[])
 }
 struct SsrFile { filename: String, caption: String, url: String, width: Option<i32>, height: Option<i32> }
+/// 記事末尾UI（被リンク・Navbox・関連項目・最終更新）。
+/// React描画後にだけ現れると初期表示が生テキストの羅列に見えるため、
+/// SSRにも同じ構造・同じ順序で含める（描画一本化）。
+#[derive(Default)]
+struct SsrFooter {
+    incoming: Vec<String>,
+    /// (カテゴリ名, [(記事名, ソートキー)])
+    navboxes: Vec<(String, Vec<(String, String)>)>,
+    related: Vec<String>,
+    /// 「最終更新 2026年12月13日 (日) 13:27 （編集者 ・ 版10）」相当の完成文
+    last_updated: String,
+}
+fn ssr_wiki_link(title: &str) -> String {
+    format!("<a href=\"/wiki/{}\">{}</a>",
+        encode_uri_component(&title.replace(' ', "_")), esc_html(title))
+}
+/// Navboxの行見出し（React groupByInitial の簡易版: かな行/英字/数字/その他）
+fn ssr_initial_label(key: &str) -> String {
+    let c = key.trim().chars().next().unwrap_or('他');
+    let row = |chars: &str| chars.contains(c);
+    if row("あいうえおぁぃぅぇぉ") { "あ行".into() }
+    else if row("かきくけこがぎぐげご") { "か行".into() }
+    else if row("さしすせそざじずぜぞ") { "さ行".into() }
+    else if row("たちつてとだぢづでどっ") { "た行".into() }
+    else if row("なにぬねの") { "な行".into() }
+    else if row("はひふへほばびぶべぼぱぴぷぺぽ") { "は行".into() }
+    else if row("まみむめも") { "ま行".into() }
+    else if row("やゆよゃゅょ") { "や行".into() }
+    else if row("らりるれろ") { "ら行".into() }
+    else if row("わをん") { "わ行".into() }
+    else if c.is_ascii_digit() { "数字".into() }
+    else if c.is_ascii_alphabetic() { c.to_ascii_uppercase().to_string() }
+    else { c.to_string() }
+}
 fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile],
                  page_type: &str, lang: &str, categories: &[String]) -> String {
+    ssr_body_html_footer(title, summary, body, files, page_type, lang, categories,
+        &SsrFooter::default())
+}
+fn ssr_body_html_footer(title: &str, summary: &str, body: &str, files: &[SsrFile],
+                 page_type: &str, lang: &str, categories: &[String],
+                 footer: &SsrFooter) -> String {
     // <ref>/cite を先に脚注化してからテンプレートを除く
     // （ref 内の {{cite …}} が消えないように）。
     let (marked, refs) = ssr_extract_refs(body);
@@ -3336,6 +3376,68 @@ fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile],
         html.push_str(&format!(
             "<div class=\"ambox stub\" role=\"note\"><p>この項目は<strong>書きかけ</strong>です（本文{body_len}文字）。加筆・訂正できるMuseは<a href=\"/wiki/{}\">参加方法</a>を参照してください。</p></div>",
             encode_uri_component("特別:参加方法")));
+    }
+    // 被リンク一覧（React incoming_links と同じ位置・同じ並び）
+    if !footer.incoming.is_empty() {
+        let label = if lang == "ja" { "この記事へリンクしている記事" }
+            else { "Pages that link to this article" };
+        let links = footer.incoming.iter().take(200)
+            .map(|t| ssr_wiki_link(t)).collect::<Vec<_>>().join(" ・ ");
+        html.push_str(&format!(
+            "<p class=\"ssr-incoming\">{label}: {links}</p>"));
+    }
+    // カテゴリNavbox（表・話・編・歴）。React Navbox と同じ構造でSSRにも出す。
+    for (cat, members) in &footer.navboxes {
+        if members.is_empty() { continue; }
+        let cat_url = format!("/wiki/{}", encode_uri_component(
+            &format!("カテゴリ:{}", cat.replace(' ', "_"))));
+        let join_url = format!("/wiki/{}", encode_uri_component("特別:参加方法"));
+        html.push_str(&format!(
+            "<nav class=\"ssr-navbox\" aria-label=\"{}の関連記事\">\
+             <p class=\"ssr-navbox-head\"><span class=\"ssr-navbox-navbar\">\
+             <a href=\"{cat_url}\">表</a>・<a href=\"{cat_url}\">話</a>・\
+             <a href=\"{join_url}\">編</a>・<a href=\"{cat_url}\">歴</a></span>\
+             <a class=\"ssr-navbox-title\" href=\"{cat_url}\">{}</a>\
+             <span class=\"ssr-navbox-toggle\">[隠す]</span></p>",
+            esc_html(cat), esc_html(cat)));
+        // 頭文字グループ（React groupByInitial 相当）
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for (t, sk) in members.iter().take(500) {
+            let label = ssr_initial_label(if sk.trim().is_empty() { t } else { sk });
+            match groups.iter_mut().find(|(l, _)| *l == label) {
+                Some((_, list)) => list.push(t.clone()),
+                None => groups.push((label, vec![t.clone()])),
+            }
+        }
+        html.push_str("<table><tbody>");
+        if groups.len() > 1 {
+            for (label, list) in &groups {
+                let links = list.iter().map(|t| ssr_wiki_link(t))
+                    .collect::<Vec<_>>().join("<span class=\"ssr-navbox-sep\">・</span>");
+                html.push_str(&format!(
+                    "<tr><th scope=\"row\">{}</th><td>{links}</td></tr>",
+                    esc_html(label)));
+            }
+        } else if let Some((_, list)) = groups.first() {
+            let links = list.iter().map(|t| ssr_wiki_link(t))
+                .collect::<Vec<_>>().join("<span class=\"ssr-navbox-sep\">・</span>");
+            html.push_str(&format!("<tr><td>{links}</td></tr>"));
+        }
+        html.push_str("</tbody></table></nav>");
+    }
+    // 関連項目（同カテゴリ記事。React related と同じ位置）
+    if !footer.related.is_empty() {
+        let heading = if lang == "ja" { "関連項目" } else { "See also" };
+        html.push_str(&format!("<h2>{heading}</h2><ul>"));
+        for t in footer.related.iter().take(100) {
+            html.push_str(&format!("<li>{}</li>", ssr_wiki_link(t)));
+        }
+        html.push_str("</ul>");
+    }
+    // 最終更新行
+    if !footer.last_updated.trim().is_empty() {
+        html.push_str(&format!(
+            "<p class=\"ssr-last-updated\">{}</p>", esc_html(&footer.last_updated)));
     }
     // カテゴリ行（本家形式）。上位カテゴリやポータルリンクは付けない。
     let mut cats: Vec<&str> = Vec::new();
@@ -3523,8 +3625,63 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str) -> Option<S
         "itemListElement": crumbs,
     })));
     let noindex = query.contains("action=") || query.contains("printable=");
-    let body_html = ssr_body_html(
-        &title, &summary, &body, &files, &page_type, &lang, &category_names);
+    // 記事末尾UI（被リンク・Navbox・関連項目・最終更新）をSSRにも含める。
+    // React描画後にだけ現れると初期表示が生テキストに見えるため。
+    let footer = {
+        let mut f = SsrFooter::default();
+        // 最終更新（版・最終編集者）
+        if let Ok(Some(r)) = app.one(
+            "SELECT version, author FROM revisions WHERE article_id=$1 \
+             ORDER BY version DESC LIMIT 1", &[&id]).await {
+            let version: i32 = r.get("version");
+            let author: String = r.get("author");
+            let jst = updated + chrono::Duration::hours(9);
+            let dow = ["日", "月", "火", "水", "木", "金", "土"]
+                [jst.format("%w").to_string().parse::<usize>().unwrap_or(0) % 7];
+            f.last_updated = if lang == "ja" {
+                format!("最終更新 {} ({dow}) {} （{author} ・ 版{version}）",
+                    jst.format("%Y年%-m月%-d日"), jst.format("%H:%M"))
+            } else {
+                format!("Last updated {} ({author} · version {version})",
+                    updated.format("%Y-%m-%d %H:%M UTC"))
+            };
+        }
+        // 被リンク: 最新版本文に [[記事名]] / [[記事名|…]] を含む記事
+        let like1 = format!("%[[{}]]%", title.replace('%', "\\%").replace('_', "\\_"));
+        let like2 = format!("%[[{}|%", title.replace('%', "\\%").replace('_', "\\_"));
+        if let Ok(rows) = app.query(
+            "SELECT a.title FROM articles a JOIN LATERAL \
+             (SELECT body FROM revisions r WHERE r.article_id=a.id \
+              ORDER BY r.version DESC LIMIT 1) lr ON true \
+             WHERE a.id<>$1 AND (lr.body LIKE $2 ESCAPE '\\' OR lr.body LIKE $3 ESCAPE '\\') \
+             ORDER BY a.title LIMIT 200", &[&id, &like1, &like2]).await {
+            f.incoming = rows.iter().map(|r| r.get::<_, String>("title")).collect();
+        }
+        // Navbox・関連項目: 同言語・同カテゴリの記事
+        let mut related: Vec<String> = Vec::new();
+        for cat in &category_names {
+            let like = format!("%\"{}%", cat.replace('%', "\\%").replace('_', "\\_"));
+            if let Ok(rows) = app.query(
+                "SELECT title, sort_key FROM articles \
+                 WHERE language=$1 AND page_type<>'redirect' \
+                 AND (category=$2 OR categories::text LIKE $3 ESCAPE '\\') \
+                 ORDER BY COALESCE(sort_key, title), title LIMIT 500",
+                &[&lang, cat, &like]).await {
+                let members: Vec<(String, String)> = rows.iter().map(|r| (
+                    r.get::<_, String>("title"),
+                    r.get::<_, Option<String>>("sort_key").unwrap_or_default(),
+                )).collect();
+                for (t, _) in &members {
+                    if t != &title && !related.contains(t) { related.push(t.clone()); }
+                }
+                if !members.is_empty() { f.navboxes.push((cat.clone(), members)); }
+            }
+        }
+        f.related = related;
+        f
+    };
+    let body_html = ssr_body_html_footer(
+        &title, &summary, &body, &files, &page_type, &lang, &category_names, &footer);
     Some(SeoPage {
         status: 200, title: format!("{title} - Musepedia"), description,
         canonical, lang, og_type: "article".into(), og_image, head_extra,
