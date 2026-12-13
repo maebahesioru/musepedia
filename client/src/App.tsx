@@ -3029,31 +3029,58 @@ function decomposeMilitary(named: Record<string, string>): Record<string, string
   const out = { ...named };
   const splitVs = (v?: string): [string, string] | null => {
     if (!v) return null;
-    const m = v.split(/\s+対\s+/);
-    return m.length === 2 && m[0] && m[1] ? [m[0].trim(), m[1].trim()] : null;
+    const m = v.split(/\s*対\s*/);
+    if (m.length === 2 && m[0] && m[1] && m[0].length >= 2 && m[1].length >= 2) return [m[0].trim(), m[1].trim()];
+    return null;
   };
-  const pairs: [string, string, string][] = [
-    ["交戦勢力", "combatant1", "combatant2"], ["指揮官", "commander1", "commander2"],
-  ];
-  for (const [ja, f1, f2] of pairs) {
-    if (!out[f1] && out[ja]) { const sp = splitVs(out[ja]); if (sp) { out[f1] = sp[0]; out[f2] = sp[1]; delete out[ja]; } }
+  // 「AとB」形式（交戦勢力のみ）: 括弧の外の最後の「と」で分ける
+  const splitTo = (v?: string): [string, string] | null => {
+    if (!v || v.includes("対")) return null;
+    let depth = 0, idx = -1;
+    for (let i = 0; i < v.length; i++) {
+      const c = v[i];
+      if (c === "（" || c === "(" || c === "[") depth++;
+      else if (c === "）" || c === ")" || c === "]") depth--;
+      else if (c === "と" && depth === 0) idx = i;
+    }
+    if (idx < 2 || idx >= v.length - 2) return null;
+    return [v.slice(0, idx).trim(), v.slice(idx + 1).trim()];
+  };
+  for (const ja of ["交戦勢力", "交戦国"]) {
+    if (!out.combatant1 && out[ja]) {
+      const sp = splitVs(out[ja]) ?? splitTo(out[ja]);
+      if (sp) { out.combatant1 = sp[0]; out.combatant2 = sp[1]; delete out[ja]; }
+    }
   }
-  for (const [ja, f1, f2] of [["戦力", "strength1", "strength2"], ["損害", "casualties1", "casualties2"]] as [string, string, string][]) {
+  if (!out.commander1 && out["指揮官"]) {
+    const sp = splitVs(out["指揮官"]);
+    if (sp) { out.commander1 = sp[0]; out.commander2 = sp[1]; delete out["指揮官"]; }
+  }
+  for (const [ja, f1, f2] of [["戦力", "strength1", "strength2"], ["兵力", "strength1", "strength2"], ["損害", "casualties1", "casualties2"]] as [string, string, string][]) {
     if (!out[f1] && out[ja]) {
       const sp = splitVs(out[ja]);
       if (sp) { out[f1] = sp[0]; out[f2] = sp[1]; delete out[ja]; continue; }
-      // 「イギリス側約45万人、ボーア側約8万8千人」形式: 「、」で2分割し両方に「側」を含む場合のみ
+      // 「イギリス側約45万人、ボーア側約8万8千人」形式: 「、」で2分割し両方に「側」を含む場合のみ。
+      // 列順が交戦勢力と逆なら入れ替える（例: 中国側…、日本側… で combatant1=日本）。
       const parts = out[ja].split("、");
       if (parts.length >= 2 && parts[0]?.includes("側") && parts.slice(1).join("、").includes("側")) {
-        out[f1] = (parts[0] ?? "").trim(); out[f2] = parts.slice(1).join("、").trim(); delete out[ja];
+        let a = (parts[0] ?? "").trim(), b = parts.slice(1).join("、").trim();
+        const prefix = (x: string) => x.split("側")[0]?.replace(/[\[\]]/g, "") ?? "";
+        const pa = prefix(a), pb = prefix(b);
+        const c1 = (out.combatant1 ?? "").replace(/[\[\]]/g, ""), c2 = (out.combatant2 ?? "").replace(/[\[\]]/g, "");
+        if (pa && pb && c1 && c2 && !c1.includes(pa) && c2.includes(pa) && (c1.includes(pb) || !c2.includes(pb))) {
+          [a, b] = [b, a];
+        }
+        out[f1] = a; out[f2] = b; delete out[ja];
       }
     }
   }
-  if (!out.date && out["期間"]) { out.date = out["期間"]; delete out["期間"]; }
-  if (!out.place && out["場所"]) { out.place = out["場所"]; delete out["場所"]; }
+  if (!out.date && (out["期間"] ?? out["時期"])) { out.date = (out["期間"] ?? out["時期"]) as string; delete out["期間"]; delete out["時期"]; }
+  if (!out.place && (out["場所"] ?? out["地域"])) { out.place = (out["場所"] ?? out["地域"]) as string; delete out["場所"]; delete out["地域"]; }
   if (!out.result && out["結果"]) { out.result = out["結果"]; delete out["結果"]; }
   if (!out.partof && out["戦争"]) { out.partof = out["戦争"]; delete out["戦争"]; }
-  if (!out.conflict && (out["名前"] ?? out["名称"])) out.conflict = (out["名前"] ?? out["名称"]) as string;
+  if (!out.conflict) out.conflict = (out["名前"] ?? out["名称"] ?? out.title ?? "") as string;
+  if (!out.conflict) delete out.conflict;
   return out;
 }
 const MILITARY_INFOBOXES = new Set(["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"]);
