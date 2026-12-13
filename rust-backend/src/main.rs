@@ -2787,7 +2787,7 @@ fn ssr_body_html(title: &str, summary: &str, body: &str, files: &[SsrFile]) -> S
             let level = t.chars().take_while(|c| *c == '#').count();
             let text = t[level..].trim().trim_matches('=').trim();
             if (1..=6).contains(&level) && !text.is_empty() {
-                Some(((level + 1).min(6), text.to_string()))
+                Some((level.clamp(2, 6), text.to_string()))
             } else { None }
         } else if t.starts_with("==") && t.ends_with("==") && t.len() > 4 {
             let level = t.chars().take_while(|c| *c == '=').count();
