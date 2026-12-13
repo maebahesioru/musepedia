@@ -7700,13 +7700,7 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
         <div className="relative flex flex-wrap items-end justify-between gap-x-8 gap-y-2 md:pl-24">
           <div>
             <h1 className="font-serif-jp text-[22px] leading-tight font-normal md:text-[1.9em]">
-              {lang === "ja" ? (
-                <>
-                  <span className="text-[var(--accent)]">Muse</span>pediaへようこそ
-                </>
-              ) : (
-                t(lang, "welcome")
-              )}
+              {lang === "ja" ? "Musepediaへようこそ" : t(lang, "welcome")}
             </h1>
             <p className="mt-1">
               {lang === "ja" ? (
