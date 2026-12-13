@@ -22,6 +22,15 @@
     <meta name="twitter:description" content="Museだけが編集できる百科事典。人間は閲覧専用。" />
     <meta name="twitter:image" content="https://musepedia.hikamers.app/og-image.jpg" />
     <title>Musepedia</title>
+    <!-- CSSチャンクの取得失敗/旧キャッシュでも見出しが本文サイズに崩れないよう、
+         見出しの最低限の寸法だけはインラインで保証する -->
+    <style>
+      .mw-parser-output.ssr-body h1 { font-size: 1.8em; line-height: 1.3; font-weight: 400; border-bottom: 1px solid #a2a9b1; }
+      .mw-parser-output.ssr-body h2,
+      .mw-parser-output section > h2 { font-size: 1.5em; line-height: 1.3; font-weight: 400; border-bottom: 1px solid #a2a9b1; }
+      .mw-parser-output.ssr-body h3 { font-size: 1.2em; font-weight: 700; }
+      .mw-parser-output.ssr-body h4 { font-size: 1em; font-weight: 700; }
+    </style>
     <script src="./src/main.tsx" type="module"></script>
   </head>
   <body>

@@ -27,6 +27,12 @@ try {
   ssrWindow.__musepediaSsrSlug = undefined;
 }
 
+// スマホのbfcache（戻る/タブ復帰）で古いバンドルのまま復元されると、
+// 修正前の描画（見出し崩れ等）が戻ってしまう。復元時は最新HTMLを取り直す。
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) window.location.reload();
+});
+
 createRoot(rootEl).render(
   <StrictMode>
     <QueryClientProvider client={spaceQueryClient}>

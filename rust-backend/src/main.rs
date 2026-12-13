@@ -3229,7 +3229,10 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
             (StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
                 [(header::CONTENT_TYPE, "text/html; charset=utf-8"),
                  (header::CACHE_CONTROL,
-                  "public, max-age=0, must-revalidate, s-maxage=60, stale-while-revalidate=300")],
+                  // HTMLは常に再検証する。エッジ/ブラウザに古いHTMLが残ると
+                  // 旧JS/CSSチャンクを参照し、修正前のUIがスマホで復活するため
+                  // s-maxage / stale-while-revalidate は付けない。
+                  "public, max-age=0, must-revalidate")],
                 html).into_response()
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
