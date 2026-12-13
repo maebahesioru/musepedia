@@ -3477,10 +3477,13 @@ function LocationMapSvg({ args }: { args: TemplateArgs }) {
   const label = a.label ?? a.ラベル ?? a.mark ?? "";
   const width = Math.min(600, Math.max(200, Number(a.width ?? a.幅 ?? 320) || 320));
   const float = (a.float ?? "").toLowerCase();
+  // 初期ズーム: zoom指定 > type指定 > spanから換算（都市規模は最低9）
+  const zoom = Number(a.zoom) || zoomForCoordType(a.type)
+    || Math.max(9, Math.min(16, Math.round(Math.log2(360 / (span * 2))) + 2));
   return (
     <div className={float === "left" ? "md:float-start md:me-4" : float === "none" || float === "center" ? "" : "md:float-end md:ms-4"}>
-      <FigureShell title={a.title ?? a.題名} caption={a.caption ?? tr(UI_LANG, "緯度 {0}、経度 {1}（表示範囲 ±{2}°）", lat, lon, span)}>
-        <SvgMap lat={lat} lon={lon} span={span} label={label} width={width} height={Math.round(width * 0.6875)} />
+      <FigureShell title={a.title ?? a.題名} caption={a.caption ?? tr(UI_LANG, "緯度 {0}、経度 {1}", lat, lon)}>
+        <OsmMap lat={lat} lon={lon} zoom={zoom} span={span} label={label} width={width} height={Math.round(width * 0.6875)} />
       </FigureShell>
     </div>
   );
@@ -3644,13 +3647,14 @@ function FamilyTreeSvg({ args }: { args: TemplateArgs }) {
 
 /* ---------- 座標・地図（{{coord}} / <mapframe> / {{Location map}} 共通） ---------- */
 
-type Coord = { lat: number; lon: number; display: Set<string>; name?: string; format?: string; error?: string };
+type Coord = { lat: number; lon: number; display: Set<string>; name?: string; format?: string; type?: string; error?: string };
 
 /** {{coord}} 引数の解析。本家の decimal / DM / DMS / display= / type: / region: 形式に対応。 */
 function parseCoordArgs(args: TemplateArgs): Coord {
   const display = new Set<string>();
   let name: string | undefined;
   let format: string | undefined;
+  let coordType: string | undefined;
   const nums: (number | string)[] = [];
   const pushTok = (raw: string) => {
     const t = raw.trim();
@@ -3661,6 +3665,7 @@ function parseCoordArgs(args: TemplateArgs): Coord {
       if (k === "display") v.split(",").forEach((x) => display.add(x.trim().toLowerCase()));
       else if (k === "name") name = v;
       else if (k === "format") format = v.toLowerCase();
+      else if (k === "type") coordType = v.toLowerCase();
       return;
     }
     if (/^[NSEW]$/i.test(t)) { nums.push(t.toUpperCase()); return; }
@@ -3673,6 +3678,7 @@ function parseCoordArgs(args: TemplateArgs): Coord {
     if (lk === "display") v.split(",").forEach((x) => display.add(x.trim().toLowerCase()));
     else if (lk === "name") name = v;
     else if (lk === "format") format = v.toLowerCase();
+    else if (lk === "type") coordType = v.toLowerCase();
   }
   const namedLat = args.named.lat ?? args.named.latitude ?? args.named.緯度;
   const namedLon = args.named.lon ?? args.named.long ?? args.named.longitude ?? args.named.経度;
@@ -3700,7 +3706,7 @@ function parseCoordArgs(args: TemplateArgs): Coord {
     : Math.abs(lat) > 90 || Math.abs(lon) > 180
       ? tr(UI_LANG, "座標が範囲外です（緯度 {0}、経度 {1}）", lat, lon)
       : undefined;
-  return { lat, lon, display, name, format, error };
+  return { lat, lon, display, name, format, type: coordType, error };
 }
 
 function coordDms(value: number, pos: string, neg: string, lang: string): string {
@@ -3815,6 +3821,204 @@ function SvgMap({ lat, lon, span, markers, width = 320, height = 220, label }: {
   );
 }
 
+
+/** OpenStreetMap実タイル地図（Leaflet不使用・タイル直接描画）。
+ *  タイル利用ポリシー遵守: tile.openstreetmap.org、帰属表示、通常の閲覧範囲のみ取得。
+ *  ズーム（ボタン/ホイール/ダブルクリック/ピンチ）・パン（ドラッグ/矢印キー）対応。
+ *  タイルが読めない環境では従来のSVG簡易地図にフォールバックする。 */
+function lonToWorldX(lon: number, zoom: number): number {
+  return ((lon + 180) / 360) * 256 * 2 ** zoom;
+}
+function latToWorldY(lat: number, zoom: number): number {
+  const clamped = Math.max(-85.0511, Math.min(85.0511, lat));
+  const rad = (clamped * Math.PI) / 180;
+  return ((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2) * 256 * 2 ** zoom;
+}
+function worldXToLon(x: number, zoom: number): number {
+  return (x / (256 * 2 ** zoom)) * 360 - 180;
+}
+function worldYToLat(y: number, zoom: number): number {
+  const n = Math.PI - (2 * Math.PI * y) / (256 * 2 ** zoom);
+  return (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+}
+/** 座標種別（type:city 等）から初期ズームを決める（本家GeoHack寄せ）。 */
+function zoomForCoordType(type?: string): number | undefined {
+  const t = (type ?? "").toLowerCase();
+  const table: Record<string, number> = {
+    country: 6, state: 8, adm1st: 8, adm2nd: 10, adm3rd: 12,
+    city: 11, town: 12, village: 13, island: 10, isle: 10,
+    mountain: 12, waterbody: 10, river: 10, glacier: 11, forest: 11,
+    landmark: 16, building: 16, airport: 13, railwaystation: 15,
+    edu: 15, pass: 13, event: 12, camera: 14,
+  };
+  return table[t];
+}
+function OsmMap({ lat, lon, zoom: initialZoom, markers, width = 320, height = 220, label, span }: {
+  lat: number; lon: number; zoom?: number; markers?: MapMarker[];
+  width?: number; height?: number; label?: string; span?: number;
+}) {
+  const [zoom, setZoom] = useState(() =>
+    Math.max(2, Math.min(18, Math.round(initialZoom ?? 11))));
+  const [center, setCenter] = useState({ lat, lon });
+  const [tileErrors, setTileErrors] = useState(0);
+  const [tilesLoaded, setTilesLoaded] = useState(0);
+  const dragRef = useRef<{ pointers: Map<number, { x: number; y: number }>; pinchDist?: number }>(
+    { pointers: new Map() });
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => { setCenter({ lat, lon }); }, [lat, lon]);
+  // ホイールズーム（ページスクロールと競合しないよう非passiveで止める）
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      setZoom((z) => Math.max(2, Math.min(18, z + (e.deltaY < 0 ? 1 : -1))));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+  const pins: MapMarker[] = markers && markers.length > 0 ? markers : [{ lat, lon, label }];
+  // 全タイル失敗（オフライン等）なら従来表示へ
+  if (tileErrors > 0 && tilesLoaded === 0 && tileErrors >= 4) {
+    return (
+      <SvgMap lat={lat} lon={lon} span={span ?? 360 / 2 ** zoom}
+        markers={markers} width={width} height={height} label={label} />
+    );
+  }
+  const cx = lonToWorldX(center.lon, zoom);
+  const cy = latToWorldY(center.lat, zoom);
+  const maxTile = 2 ** zoom;
+  const tiles: { key: string; x: number; y: number; left: number; top: number }[] = [];
+  const tx0 = Math.floor((cx - width / 2) / 256);
+  const tx1 = Math.floor((cx + width / 2) / 256);
+  const ty0 = Math.floor((cy - height / 2) / 256);
+  const ty1 = Math.floor((cy + height / 2) / 256);
+  for (let tx = tx0; tx <= tx1; tx++) {
+    for (let ty = ty0; ty <= ty1; ty++) {
+      if (ty < 0 || ty >= maxTile) continue;
+      const wrappedX = ((tx % maxTile) + maxTile) % maxTile;
+      tiles.push({
+        key: `${zoom}/${tx}/${ty}`, x: wrappedX, y: ty,
+        left: tx * 256 - (cx - width / 2), top: ty * 256 - (cy - height / 2),
+      });
+    }
+  }
+  const panBy = (dx: number, dy: number) => {
+    setCenter((c) => ({
+      lon: worldXToLon(lonToWorldX(c.lon, zoom) - dx, zoom),
+      lat: worldYToLat(latToWorldY(c.lat, zoom) - dy, zoom),
+    }));
+  };
+  // スケールバー（中央緯度での 100px 相当を丸める）
+  const metersPerPixel = (156543.03392 * Math.cos((center.lat * Math.PI) / 180)) / 2 ** zoom;
+  const scaleMeters = metersPerPixel * 100;
+  const scaleLabel = scaleMeters >= 1000
+    ? `${Math.round(scaleMeters / 1000)} km` : `${Math.round(scaleMeters)} m`;
+  return (
+    <div
+      ref={boxRef}
+      role="application"
+      aria-label={tr(UI_LANG, "地図（緯度 {0}、経度 {1}）。ドラッグで移動、ボタンやホイールで拡大縮小できます", lat.toFixed(5), lon.toFixed(5))}
+      tabIndex={0}
+      className="relative max-w-full touch-none overflow-hidden bg-[#e8e4d8] select-none"
+      style={{ width, height }}
+      onKeyDown={(e) => {
+        if (e.key === "+" || e.key === "=") setZoom((z) => Math.min(18, z + 1));
+        else if (e.key === "-") setZoom((z) => Math.max(2, z - 1));
+        else if (e.key === "ArrowLeft") { e.preventDefault(); panBy(60, 0); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); panBy(-60, 0); }
+        else if (e.key === "ArrowUp") { e.preventDefault(); panBy(0, 60); }
+        else if (e.key === "ArrowDown") { e.preventDefault(); panBy(0, -60); }
+      }}
+      onDoubleClick={() => setZoom((z) => Math.min(18, z + 1))}
+      onPointerDown={(e) => {
+        (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+        dragRef.current.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }}
+      onPointerMove={(e) => {
+        const pointers = dragRef.current.pointers;
+        const prev = pointers.get(e.pointerId);
+        if (!prev) return;
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pointers.size === 1) {
+          panBy(e.clientX - prev.x, e.clientY - prev.y);
+        } else if (pointers.size === 2) {
+          const [p1, p2] = [...pointers.values()];
+          if (p1 && p2) {
+            const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
+            const last = dragRef.current.pinchDist;
+            if (last && Math.abs(dist - last) > 40) {
+              setZoom((z) => Math.max(2, Math.min(18, z + (dist > last ? 1 : -1))));
+              dragRef.current.pinchDist = dist;
+            } else if (!last) {
+              dragRef.current.pinchDist = dist;
+            }
+          }
+        }
+      }}
+      onPointerUp={(e) => {
+        dragRef.current.pointers.delete(e.pointerId);
+        dragRef.current.pinchDist = undefined;
+      }}
+      onPointerCancel={(e) => {
+        dragRef.current.pointers.delete(e.pointerId);
+        dragRef.current.pinchDist = undefined;
+      }}
+    >
+      {tiles.map((t) => (
+        <img
+          key={t.key}
+          src={`https://tile.openstreetmap.org/${zoom}/${t.x}/${t.y}.png`}
+          alt=""
+          width={256}
+          height={256}
+          loading="lazy"
+          draggable={false}
+          className="absolute max-w-none"
+          style={{ left: t.left, top: t.top }}
+          onLoad={() => setTilesLoaded((n) => n + 1)}
+          onError={() => setTileErrors((n) => n + 1)}
+        />
+      ))}
+      {pins.map((pin, i) => {
+        const x = lonToWorldX(pin.lon, zoom) - (cx - width / 2);
+        const y = latToWorldY(pin.lat, zoom) - (cy - height / 2);
+        if (x < -30 || x > width + 30 || y < -30 || y > height + 30) return null;
+        return (
+          <div key={i} className="pointer-events-none absolute" style={{ left: x, top: y }}>
+            <svg width="28" height="40" viewBox="0 0 28 40" className="-translate-x-1/2 -translate-y-full drop-shadow">
+              <path d="M14 39 C14 39 2 24 2 14 A12 12 0 1 1 26 14 C26 24 14 39 14 39Z"
+                fill="#d33" stroke="#fff" strokeWidth="2" />
+              <circle cx="14" cy="14" r="5" fill="#fff" />
+            </svg>
+            {pin.label && (
+              <span className="absolute top-[-38px] left-3 bg-white/85 px-1 text-[13px] font-bold whitespace-nowrap text-[#202122]">
+                {pin.label}
+              </span>
+            )}
+          </div>
+        );
+      })}
+      <div className="absolute top-2 left-2 flex flex-col overflow-hidden rounded border border-[#a2a9b1] bg-white shadow">
+        <button type="button" aria-label={tr(UI_LANG, "拡大")}
+          className="h-8 w-8 text-lg leading-none text-[#202122] hover:bg-[#f8f9fa]"
+          onClick={() => setZoom((z) => Math.min(18, z + 1))}>+</button>
+        <button type="button" aria-label={tr(UI_LANG, "縮小")}
+          className="h-8 w-8 border-t border-[#a2a9b1] text-lg leading-none text-[#202122] hover:bg-[#f8f9fa]"
+          onClick={() => setZoom((z) => Math.max(2, z - 1))}>−</button>
+      </div>
+      <div className="absolute bottom-1 left-2 bg-white/80 px-1 text-[11px] text-[#202122]">
+        <span className="mr-1 inline-block h-[5px] w-[100px] border-x-2 border-b-2 border-[#202122] align-middle" />
+        {scaleLabel}
+      </div>
+      <div className="absolute right-0 bottom-0 bg-white/80 px-1.5 py-px text-[11px] text-[#202122]">
+        © <a className="underline" target="_blank" rel="noreferrer"
+          href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors
+      </div>
+    </div>
+  );
+}
+
 /** <mapframe latitude= longitude= zoom= width= height= text=>GeoJSON</mapframe> */
 function MapFrame({ attrsRaw, inner, nav }: { attrsRaw: string; inner: string; nav: Nav }) {
   const attr = (k: string) => new RegExp(`${k}\\s*=\\s*"([^"]*)"|${k}\\s*=\\s*([^\\s>]+)`, "i").exec(attrsRaw);
@@ -3851,7 +4055,7 @@ function MapFrame({ attrsRaw, inner, nav }: { attrsRaw: string; inner: string; n
   const caption = text ?? tr(UI_LANG, "緯度 {0}、経度 {1}", lat.toFixed(5), lon.toFixed(5));
   return (
     <figure className={`mapframe my-3 border border-[var(--border)] bg-[var(--surface)] px-3 py-2 ${align === "left" ? "md:float-start md:me-4" : align === "center" ? "mx-auto w-fit" : "md:float-end md:ms-4"}`}>
-      <SvgMap lat={lat} lon={lon} span={span} markers={markers} width={width} height={height} />
+      <OsmMap lat={lat} lon={lon} zoom={zoom} span={span} markers={markers} width={width} height={height} />
       <figcaption className="mt-1 text-center text-[0.85em] text-[var(--dim)]">
         {caption}{" "}
         <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(lat, lon, zoom)}>
@@ -5511,7 +5715,7 @@ function renderTemplate(inner: string, ctx: TemplateCtx, key: string): ReactNode
       if (!c.display.has("inline")) return <span key={key} className="geo" hidden>{`${c.lat}; ${c.lon}`}</span>;
       return (
         <span key={key} className="geo text-[0.92em]">
-          <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(c.lat, c.lon)}
+          <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(c.lat, c.lon, zoomForCoordType(c.type) ?? 12)}
             title={tr(UI_LANG, "緯度 {0}、経度 {1} の地図を開く", c.lat.toFixed(5), c.lon.toFixed(5))}>
             {c.name ? `${c.name} ` : ""}{formatCoord(c, ctx.lang)}
           </a>
@@ -6326,7 +6530,7 @@ function templateDocs(): TemplateDoc[] { return [
   { name: "coord", desc: tr(UI_LANG, "座標と地図リンクを表示する。display=titleで記事右上、DMS形式も可。"), usage: "{{coord|35|41|22|N|139|41|30|E|display=inline,title}}", params: tr(UI_LANG, "緯度、経度、display=inline/title、format=dec、name=") },
   { name: "#invoke", desc: tr(UI_LANG, "モジュール（Lua）の関数を呼び出して展開する。"), usage: "{{#invoke:モジュール名|関数名|引数}}", params: tr(UI_LANG, "モジュール名、関数名、引数（frame.args）") },
   { name: "harvard citation", desc: tr(UI_LANG, "著者・年形式の参考文献（sfn/harvのリンク先）。"), usage: "{{harvard citation|著者|2026|title=書名|publisher=出版社}}", params: tr(UI_LANG, "著者、年、title、publisher、isbn等") },
-  { name: "Location map", desc: tr(UI_LANG, "位置図（SVG地図＋ピン）を表示する。"), usage: "{{Location map|lat=35.68|lon=139.76|label=東京|span=1}}", params: tr(UI_LANG, "lat、lon、label、span、width、float、caption") },
+  { name: "Location map", desc: tr(UI_LANG, "位置図（OpenStreetMap実タイル地図＋ピン）を表示する。"), usage: "{{Location map|lat=35.68|lon=139.76|label=東京|span=1}}", params: tr(UI_LANG, "lat、lon、label、span、width、float、caption") },
   { name: "ruby", desc: tr(UI_LANG, "ルビを振る。"), usage: "{{ruby|漢字|かんじ}}", params: tr(UI_LANG, "本文、ルビ") },
   { name: "傍点", desc: tr(UI_LANG, "傍点で強調する。"), usage: "{{傍点|強調したい語}}", params: tr(UI_LANG, "対象の語") },
   { name: "color box", desc: tr(UI_LANG, "色見本を表示する。"), usage: "{{color box|#ff0000|赤}}", params: tr(UI_LANG, "色、表示名") },
@@ -11361,6 +11565,18 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
     ) : geo.length > 0 ? (
       <>
         <p className="mb-3 text-[0.95em]">{tr(UI_LANG, "座標を持つ記事は{0}件です。", geoQuery.data?.total ?? geo.length)}</p>
+        {geo.length > 0 && (
+          <div className="mb-4">
+            <OsmMap
+              lat={geo.reduce((sum, g) => sum + g.lat, 0) / geo.length}
+              lon={geo.reduce((sum, g) => sum + g.lon, 0) / geo.length}
+              zoom={5}
+              width={640}
+              height={400}
+              markers={geo.slice(0, 200).map((g) => ({ lat: g.lat, lon: g.lon, label: g.title }))}
+            />
+          </div>
+        )}
         <ul className="list-disc space-y-1.5 ps-6">
           {geo.map((g) => (
             <li key={g.slug}>
@@ -15910,6 +16126,14 @@ export function App() {
           </div>
         )}
           {home.isPending ? (
+            (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ? (
+              <div
+                aria-label={t(lang, "loading")}
+                dangerouslySetInnerHTML={{
+                  __html: (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ?? "",
+                }}
+              />
+            ) : (
             <div className="animate-pulse py-6" aria-label={t(lang, "loading")} role="status">
               <div className="mb-4 h-9 w-2/3 rounded bg-[var(--surface-2)]" />
               <div className="mb-2 h-4 w-full rounded bg-[var(--surface-2)]" />
@@ -15920,6 +16144,7 @@ export function App() {
                 <div className="h-40 rounded border border-[var(--border-light)] bg-[var(--surface)]" />
               </div>
             </div>
+            )
           ) : home.error || !home.data ? (
             <p className="py-10">{tr(UI_LANG, "記事の読み込みに失敗しました。再読み込みしてください。")}</p>
           ) : home.data.articles.length === 0 ? (

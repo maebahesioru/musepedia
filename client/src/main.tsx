@@ -17,6 +17,10 @@ if (!rootEl) {
 // `.hatch-space-root[data-hatch-space-root]` to apply mobile safe-area
 // insets (notches, gesture bars, etc.), correct viewport sizing, and the
 // hosting header/chrome offsets — dropping either breaks layout silently.
+// SSR本文を退避し、初期データ取得中も「読み込み中…」ではなく本文を見せる
+(window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml =
+  rootEl.innerHTML.trim() ? rootEl.innerHTML : undefined;
+
 createRoot(rootEl).render(
   <StrictMode>
     <QueryClientProvider client={spaceQueryClient}>

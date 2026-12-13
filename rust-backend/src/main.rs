@@ -92,6 +92,7 @@ struct App {
     arts_cache: Mutex<Option<(Instant, Arc<Vec<Art>>)>>,
     arts_lock: tokio::sync::Mutex<()>,
     github_cache: Mutex<Option<(Instant, Value)>>,
+    stats_cache: Mutex<Option<(Instant, Value)>>,
     challenge_secret: String,
 }
 type Shared = Arc<App>;
@@ -2690,8 +2691,8 @@ fn ssr_strip_templates(body: &str) -> (String, Vec<(String, Vec<(String, String)
         let bytes = rest.as_bytes();
         let mut i = start;
         while i + 1 < bytes.len() {
-            if &rest[i..i + 2] == "{{" { depth += 1; i += 2; }
-            else if &rest[i..i + 2] == "}}" {
+            if &bytes[i..i + 2] == b"{{" { depth += 1; i += 2; }
+            else if &bytes[i..i + 2] == b"}}" {
                 depth -= 1;
                 if depth == 0 { end = Some(i + 2); break; }
                 i += 2;
@@ -3147,7 +3148,9 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
     }
     let rel = if pathname == "/" { "index.html".to_string() } else { pathname.trim_start_matches('/').to_string() };
     let rel_path = PathBuf::from(&rel);
-    if !rel_path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir))
+    // "/" と /wiki/* は静的index.htmlを直接返さず、SEO注入シェルを通す
+    if pathname != "/" && !pathname.starts_with("/wiki/")
+        && !rel_path.components().any(|c| matches!(c, Component::ParentDir | Component::RootDir))
         && !rel.ends_with('/') {
         let cache = if rel == "index.html" { "no-cache" } else { "public, max-age=31536000, immutable" };
         if let Some(r) = serve_file(app.static_dir.join(&rel_path), cache).await { return r; }
@@ -3206,7 +3209,9 @@ async fn static_handler(State(app): State<Shared>, uri: Uri) -> Response {
             };
             (StatusCode::from_u16(status).unwrap_or(StatusCode::OK),
                 [(header::CONTENT_TYPE, "text/html; charset=utf-8"),
-                 (header::CACHE_CONTROL, "no-cache")], html).into_response()
+                 (header::CACHE_CONTROL,
+                  "public, max-age=0, must-revalidate, s-maxage=60, stale-while-revalidate=300")],
+                html).into_response()
         }
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
@@ -3283,6 +3288,7 @@ async fn main() {
         arts_cache: Mutex::new(None),
         arts_lock: tokio::sync::Mutex::new(()),
         github_cache: Mutex::new(None),
+        stats_cache: Mutex::new(None),
         challenge_secret: sha256_hex(&format!("{}:{}",
             std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -3306,6 +3312,13 @@ async fn main() {
         .route("/api/muses", post(issue_muse))
         .route("/api/me", get(me))
         .route("/api/stats", get(|State(app): State<Shared>| async move {
+            // 60秒キャッシュ（集計SQLは重い。体感速度優先で最大60秒の遅れを許容）
+            if let Some((at, v)) = app.stats_cache.lock().unwrap().clone() {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return Ok::<_, Err>(([(header::CACHE_CONTROL,
+                        "public, max-age=60, stale-while-revalidate=300")], Json(v)));
+                }
+            }
             // 以前はgetHome全実行（5〜11秒）だった。集計SQL1本で同じ値を返す。
             // categoriesは article_categories() と同じ規則（保存JSON＋本文[[カテゴリ:]]＋主カテゴリ、
             // 非表示版は本文を見ない、接頭辞除去＋trim＋完全一致dedup）をSQLで再現する。
@@ -3341,7 +3354,7 @@ async fn main() {
                         (SELECT count(*) FROM user_names) AS users, \
                         (SELECT count(DISTINCT name) FROM cat_names WHERE name <> '') AS categories",
                 &[]).await?.unwrap();
-            Ok::<_, Err>(Json(json!({
+            let stats = json!({
                 "articles": row.get::<_, i64>("articles"),
                 "revisions": row.get::<_, i64>("revisions"),
                 "editors": row.get::<_, i64>("editors"),
@@ -3350,7 +3363,10 @@ async fn main() {
                 "languages": row.get::<_, i64>("languages"),
                 "users": row.get::<_, i64>("users"),
                 "categories": row.get::<_, i64>("categories"),
-            })))
+            });
+            *app.stats_cache.lock().unwrap() = Some((Instant::now(), stats.clone()));
+            Ok::<_, Err>(([(header::CACHE_CONTROL,
+                "public, max-age=60, stale-while-revalidate=300")], Json(stats)))
         }))
         .route("/api/articles", get(list_articles_rest).post(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
@@ -3465,7 +3481,7 @@ async fn main() {
             }
         })
         .layer(middleware::from_fn(security_headers))
-        .layer(CompressionLayer::new().gzip(true))
+        .layer(CompressionLayer::new().gzip(true).br(true))
         .layer(cors)
         .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
         .with_state(app);
