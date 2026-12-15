@@ -1061,16 +1061,22 @@ const H2_CLASS =
   "mt-7 mb-2 flex items-center justify-between gap-3 border-b border-[var(--border-light)] pb-1 text-[1.5em] leading-snug font-normal md:border-[var(--border)]";
 
 function EditMark({ nav, section }: { nav: Nav; section?: string }) {
+  // 節編集リンクはSSR（Rust描画器）と同じ言語版ラベルにする。
+  // タブ用ラベル t(lang, "edit") は英語版で "Edit"（大文字）だが、
+  // 本家Wikipediaの節編集は [edit]。UI_LANG グローバル（初期値 ja・
+  // 遅延辞書依存）ではなく nav.lang を正とし、ja/enを混ぜない。
+  const editLabel =
+    nav.lang === "ja" ? "編集" : nav.lang === "en" ? "edit" : t(nav.lang, "edit");
   return (
     <button
       type="button"
       className="mw-editsection shrink-0 text-[var(--dim)]"
-      title={section ? tr(UI_LANG, "「{0}」節を編集（{1}）", headingPlain(section), t(nav.lang, "readOnly")) : t(nav.lang, "readOnly")}
-      aria-label={section ? tr(UI_LANG, "「{0}」節を編集（{1}）", headingPlain(section), t(nav.lang, "join")) : `${t(nav.lang, "edit")} (${t(nav.lang, "join")})`}
+      title={section ? tr(nav.lang, "「{0}」節を編集（{1}）", headingPlain(section), t(nav.lang, "readOnly")) : t(nav.lang, "readOnly")}
+      aria-label={section ? tr(nav.lang, "「{0}」節を編集（{1}）", headingPlain(section), t(nav.lang, "join")) : `${editLabel} (${t(nav.lang, "join")})`}
       onClick={() => nav.go({ type: "join" })}
     >
       <span className="hidden text-[13px] font-normal md:inline">
-        [ <span className="text-[var(--accent)]">{t(nav.lang, "edit")}</span> ]
+        [<span className="text-[var(--accent)]">{editLabel}</span>]
       </span>
       <span className="flex h-9 w-9 items-center justify-center md:hidden">
         <Icon d={ICONS.pencil} className="h-5 w-5" />
