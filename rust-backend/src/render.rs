@@ -4727,6 +4727,8 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
         }
     }
     // 国旗＋国章（都道府県旗＋章）は横並び（本家 基礎情報 国: 国旗125px・国章85px）
+    // flexは内側divに当てる。td自体をflexにするとtable-cellでなくなりcolspanが効かず、
+    // 国旗だけの国で右半分が空セルになる（イギリス記事で発生）
     let flag = args.get(&["国旗画像", "image_flag", "国旗", "都道府県旗"]);
     let coat = args.get(&["国章画像", "image_coat", "国章", "都道府県章"]);
     if flag.is_some() || coat.is_some() {
@@ -4760,7 +4762,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             }
         };
         s.push_str(&format!(
-            "<tr><td colspan=\"{cols}\" class=\"infobox-image infobox-emblems\">{}{}</td></tr>",
+            "<tr><td colspan=\"{cols}\" class=\"infobox-image\"><div class=\"infobox-emblems\">{}{}</div></td></tr>",
             cell(flag, args.get(&["国旗リンク", "flag_link"]), flag_label, flag_width),
             cell(coat, args.get(&["国章リンク", "coat_link"]), coat_label, coat_width)));
         // 国家の象徴・その他の象徴（御璽・政府紋章等）も横並びで続ける
@@ -4779,7 +4781,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                 }
             };
             s.push_str(&format!(
-                "<tr><td colspan=\"{cols}\" class=\"infobox-image infobox-emblems\">{}{}</td></tr>",
+                "<tr><td colspan=\"{cols}\" class=\"infobox-image\"><div class=\"infobox-emblems\">{}{}</div></td></tr>",
                 sym_cell(symbol, args.get(&["国家の象徴説明", "象徴説明"])),
                 sym_cell(other_symbol, args.get(&["その他の象徴説明"]))));
         }
@@ -7910,7 +7912,8 @@ mod render_tests {
         ];
         let html = render_blocks(&c,
             "{{基礎情報 国|日本語国名=日本国|国旗画像=Flag of Japan.svg|国章画像=[[File:Imperial Seal.svg|85px|菊]]|国章リンク=[[日本の国章|国章（慣例上）]]|公用語=日本語|首都=[[東京]]|元首等肩書=[[天皇]]|元首等氏名=徳仁|首相等肩書=内閣総理大臣|首相等氏名=高市早苗|面積順位=62|面積値=377,975.64|水面積率=0.8|人口統計年=2025|人口順位=12|人口値=1億2326万8000|人口密度値=333.7|通貨=円}}\n\n本文。");
-        assert!(html.contains("infobox-emblems"), "{html}");
+        assert!(html.contains("<div class=\"infobox-emblems\">"), "{html}");
+        assert!(!html.contains("infobox-image infobox-emblems"), "{html}");
         assert_eq!(html.matches("infobox-emblem\"").count(), 2, "{html}");
         assert!(html.contains("width=\"125\""), "{html}");
         assert!(html.contains("width=\"85\""), "{html}");
