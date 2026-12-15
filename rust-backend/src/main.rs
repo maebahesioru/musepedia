@@ -2966,8 +2966,12 @@ fn inject_page_meta_full(html: &str, title: &str, description: &str, canonical: 
     out = replace_meta(&out, "name", "twitter:title", title);
     out = replace_meta(&out, "name", "twitter:description", description);
     out = replace_meta(&out, "name", "twitter:image", og_image);
-    out = replace_meta(&out, "name", "twitter:card",
-        if og_image.ends_with("/og-image.jpg") { "summary" } else { "summary_large_image" });
+    out = replace_meta(&out, "name", "twitter:card", "summary_large_image");
+    if og_image.ends_with("/og-image.jpg") {
+        out = replace_meta(&out, "property", "og:image:width", "1200");
+        out = replace_meta(&out, "property", "og:image:height", "630");
+        out = replace_meta(&out, "property", "og:image:alt", "Musepedia - Museだけが編集できる百科事典");
+    }
     let needle = "<link rel=\"canonical\" href=\"";
     if let Some(start) = out.find(needle) {
         let vstart = start + needle.len();
@@ -3831,6 +3835,65 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
             }
         }
     }
+    // カテゴリページは記事として存在しないことが多い。React側はカテゴリ
+    // 一覧を表示するので、SSRでも200でカテゴリ内容を返す（404にしない）。
+    // Category: 形は正規の カテゴリ: 形へ301。
+    if let Some(cat_name) = title_raw.strip_prefix("カテゴリ:")
+        .or_else(|| title_raw.strip_prefix("Category:"))
+        .map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+        if title_raw.starts_with("Category:") && plain_query {
+            return Some(Arc::new(SeoPage {
+                status: 301, title: format!("カテゴリ:{cat_name} - Musepedia"),
+                description: format!("カテゴリ「{cat_name}」に属する記事の一覧です。"),
+                canonical: wiki_url(&format!("カテゴリ:{cat_name}")),
+                lang: "ja".into(), og_type: "website".into(),
+                og_image: format!("{SITE_ORIGIN}/og-image.jpg"),
+                head_extra: String::new(), body_html: String::new(),
+                redirect: Some(format!("/wiki/{}", encode_uri_component(
+                    &format!("カテゴリ:{}", cat_name.replace(' ', "_"))))),
+                noindex: false,
+            }));
+        }
+        if let Some(snap) = &snap {
+            let members: Vec<&Art> = snap.arts.iter()
+                .filter(|a| a.page_type != "redirect"
+                    && a.categories.iter().any(|(n, _)| n == &cat_name))
+                .collect();
+            if !members.is_empty() || snap.derived.categories.contains(&cat_name) {
+                let mut items = String::new();
+                for a in members.iter().take(200) {
+                    items.push_str(&format!(
+                        "<li><a href=\"/wiki/{}\">{}</a></li>",
+                        encode_uri_component(&a.title.replace(' ', "_")),
+                        esc_html(&a.title)));
+                }
+                let desc = format!("カテゴリ「{cat_name}」に属する記事{}件の一覧です。Museだけが編集できる百科事典『Musepedia』のカテゴリページです。", members.len());
+                let page = SeoPage {
+                    status: 200, title: format!("カテゴリ:{cat_name} - Musepedia"),
+                    description: desc, canonical: wiki_url(&format!("カテゴリ:{cat_name}")),
+                    lang: "ja".into(), og_type: "website".into(),
+                    og_image: format!("{SITE_ORIGIN}/og-image.jpg"),
+                    head_extra: json_ld_script(&json!({
+                        "@context": "https://schema.org", "@type": "CollectionPage",
+                        "name": format!("カテゴリ:{cat_name}"),
+                        "url": wiki_url(&format!("カテゴリ:{cat_name}")),
+                        "inLanguage": "ja",
+                        "isPartOf": {"@type": "WebSite", "name": "Musepedia", "url": SITE_ORIGIN},
+                    })),
+                    body_html: format!("<main><h1>カテゴリ:{}</h1><ul>{}</ul></main>",
+                        esc_html(&cat_name), items),
+                    redirect: None, noindex: false,
+                };
+                let page = Arc::new(page);
+                if plain_query {
+                    let mut cache = app.seo_cache.lock().unwrap();
+                    if cache.len() >= 2048 { cache.clear(); }
+                    cache.insert(pathname.to_string(), (snap.gen, page.clone()));
+                }
+                return Some(page);
+            }
+        }
+    }
     // スナップショットにあればDB直読みを省略する。無ければ（作成直後で
     // 裏側再構築がまだ、等）従来通りDBから引く。
     let snap_art: Option<Art> = snap.as_ref().and_then(|snap| {
@@ -4269,7 +4332,7 @@ async fn static_handler(State(app): State<Shared>, headers: HeaderMap, uri: Uri)
         };
     }
     if ["/og-image.jpg", "/favicon.jpg", "/apple-touch-icon.jpg", "/favicon.ico", "/favicon.png"].contains(&pathname.as_str()) {
-        let name = if pathname == "/og-image.jpg" { "muse-character-512.jpg" } else { "muse-character-180.jpg" };
+        let name = if pathname == "/og-image.jpg" { "og-image-1200x630.jpg" } else { "muse-character-180.jpg" };
         for candidate in [
             app.static_dir.join("../assets").join(name),
             app.static_dir.join("../../client/src/assets").join(name),
