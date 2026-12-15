@@ -206,6 +206,7 @@ fn canonical_template(name: &str) -> String {
         "日本の大学" => Some("Infobox大学"), "駅情報" => Some("Infobox駅"),
         "公園" => Some("Infobox公園"), "動物園" => Some("Infobox動物園"),
         "水族館" | "植物園" | "基礎情報 テーマパーク" | "基礎情報テーマパーク" => Some("Infobox施設"),
+        "地震" => Some("Infobox自然現象"),
         "基礎情報 雑誌" | "基礎情報雑誌" => Some("Infoboxメディア"),
         "山系" => Some("Infobox山脈"), "chembox" => Some("Infobox化学物質"),
         "actoractress" => Some("Infobox俳優"), "基礎情報 会社" | "基礎情報会社" => Some("Infobox企業"),
@@ -332,6 +333,13 @@ fn canonical_template(name: &str) -> String {
         "infobox bridge" => Some("Infobox橋"),
         "infobox dam" => Some("Infoboxダム"),
         "infobox art movement" | "infobox dance" | "infobox music genre" => Some("Infobox文化"),
+        // 汎用専用型が無い型の細分型エイリアス（自然現象・技術・社会制度）
+        "infobox earthquake" | "infobox flood" | "infobox storm"
+            | "infobox tropical cyclone" | "infobox wildfire"
+            | "infobox tornado" => Some("Infobox自然現象"),
+        "infobox electronic component" | "infobox computer hardware"
+            => Some("Infobox技術"),
+        "infobox legislation" => Some("Infobox社会制度"),
         _ => None,
     };
     if let Some(a) = en_infobox { return a.to_string(); }
@@ -4613,7 +4621,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
             "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
             "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
-            "商品名", "drug_name", "誌名", "station"])
+            "商品名", "drug_name", "誌名", "station", "short_title"])
         .map(|s| s.to_string())
         .unwrap_or_else(|| ctx.title.clone());
     let child = matches!(args.get(&["child"]), Some("yes" | "true" | "1"));
@@ -5367,7 +5375,7 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "画像説明2", "ロゴ説明", "above",
         "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
         "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
-        "商品名", "drug_name", "誌名", "station",
+        "商品名", "drug_name", "誌名", "station", "short_title",
         "原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな",
         // 国旗・国章・象徴（横並び行で表示済み）
         "国旗画像", "国旗幅", "国旗縁", "国旗リンク", "国章画像", "国章幅", "国章リンク",
@@ -8487,6 +8495,77 @@ mod render_tests {
         assert!(pos(&html, ">打上げ機<") < pos(&html, ">打上げ<")
             && pos(&html, ">打上げ<") < pos(&html, ">質量<")
             && pos(&html, ">質量<") < pos(&html, ">乗員<"), "{html}");
+    }
+
+    #[test]
+    fn discipline_phenomenon_technology_system_thought_home_fields() {
+        let pos = |html: &str, n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        // 学問分野: 本家専用型なし。academic人物用の discipline→
+        // sub_discipline→school_tradition と既存項目（研究対象・主要概念・
+        // 研究方法・代表的人物・関連学問）が両立する
+        let html = render_blocks(&ctx(),
+            "{{Infobox学問分野|関連学問=統計学|代表的人物=人物|研究方法=証明|主要概念=数|school_tradition=形式主義|sub_discipline=代数学|研究対象=数と図形|discipline=数学}}\n\n本文。");
+        assert!(pos(&html, ">分野<") < pos(&html, "研究対象")
+            && pos(&html, "研究対象") < pos(&html, ">下位分野<")
+            && pos(&html, ">下位分野<") < pos(&html, "学派・伝統")
+            && pos(&html, "学派・伝統") < pos(&html, "主要概念")
+            && pos(&html, "主要概念") < pos(&html, "研究方法")
+            && pos(&html, "研究方法") < pos(&html, "代表的人物")
+            && pos(&html, "代表的人物") < pos(&html, "関連学問"), "{html}");
+        // 自然現象: 概念項目（主な原因→仕組み→影響→対策）と事象細分型
+        // （ja地震: 発生日→震央→規模→最大震度→死傷者数→被害地域）
+        let html = render_blocks(&ctx(),
+            "{{Infobox自然現象|対策=避難|影響=浸水|仕組み=凝結|主な原因=水蒸気}}\n\n本文。");
+        assert!(pos(&html, "主な原因") < pos(&html, "仕組み")
+            && pos(&html, "仕組み") < pos(&html, "影響")
+            && pos(&html, "影響") < pos(&html, "対策"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{地震|name=テスト地震|area=北海道|deaths=死者1人|shindo=6強|scale=7.0|center=北海道胆振地方|date=2018年9月6日}}\n\n本文。");
+        assert!(pos(&html, "発生日") < pos(&html, "震央")
+            && pos(&html, "震央") < pos(&html, ">規模<")
+            && pos(&html, ">規模<") < pos(&html, "最大震度")
+            && pos(&html, "最大震度") < pos(&html, "死傷者数")
+            && pos(&html, "死傷者数") < pos(&html, "被害地域"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox earthquake|name=Quake|casualties=10|magnitude=7.0|depth=10km}}\n\n本文。");
+        assert!(pos(&html, "震源の深さ") < pos(&html, ">規模<")
+            && pos(&html, ">規模<") < pos(&html, "死傷者数"), "{html}");
+        // 技術: electronic component（type→working_principle→inventor→
+        // invention_year→first_produced→manufacturer）と既存項目
+        let html = render_blocks(&ctx(),
+            "{{Infobox electronic component|name=LED|manufacturer=メーカー|first_produced=1962年|invention_year=1962年|inventor=ホロニアック|working_principle=電界発光|type=半導体素子}}\n\n本文。");
+        assert!(pos(&html, ">種類<") < pos(&html, "動作原理")
+            && pos(&html, "動作原理") < pos(&html, "発明者")
+            && pos(&html, "発明者") < pos(&html, "発明年")
+            && pos(&html, "発明年") < pos(&html, "最初の生産")
+            && pos(&html, "最初の生産") < pos(&html, "製造会社"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox技術|分野=情報工学|原理=公開鍵暗号|用途=認証|課題=鍵管理}}\n\n本文。");
+        assert!(pos(&html, "原理") < pos(&html, "用途")
+            && pos(&html, "用途") < pos(&html, "課題"), "{html}");
+        // 社会制度: legislation（citation→territorial_extent→
+        // administered_by→date_effective）と既存項目（目的→仕組み→財源）
+        let html = render_blocks(&ctx(),
+            "{{Infobox legislation|short_title=テスト法|date_effective=2020年|administered_by=厚生労働省|territorial_extent=日本|citation=法律第1号}}\n\n本文。");
+        assert!(pos(&html, "法令番号") < pos(&html, "適用地域")
+            && pos(&html, "適用地域") < pos(&html, "実施機関")
+            && pos(&html, "実施機関") < pos(&html, "施行日"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox社会制度|分類=社会保険|目的=老後の生活保障|仕組み=賦課方式|財源=保険料|課題=少子化}}\n\n本文。");
+        assert!(pos(&html, "目的") < pos(&html, "仕組み")
+            && pos(&html, "仕組み") < pos(&html, "財源")
+            && pos(&html, "財源") < pos(&html, "課題"), "{html}");
+        // 思想: philosopher系（era→region→school_tradition→
+        // main_interests→notable_ideas）と既存項目（主張・代表的人物・影響）
+        let html = render_blocks(&ctx(),
+            "{{Infobox思想|影響=近代民主主義|代表的人物=人物|主張=理性の重視|notable_ideas=社会契約|main_interests=政治哲学|school_tradition=啓蒙思想|region=西欧|era=18世紀}}\n\n本文。");
+        assert!(pos(&html, ">時代<") < pos(&html, ">地域<")
+            && pos(&html, ">地域<") < pos(&html, "学派・伝統")
+            && pos(&html, "学派・伝統") < pos(&html, "主張")
+            && pos(&html, "主張") < pos(&html, "主要概念")
+            && pos(&html, "主要概念") < pos(&html, "主な関心")
+            && pos(&html, "主な関心") < pos(&html, "代表的人物")
+            && pos(&html, "代表的人物") < pos(&html, ">影響<"), "{html}");
     }
 
     #[test]
