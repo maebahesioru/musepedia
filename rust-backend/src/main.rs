@@ -3598,6 +3598,7 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
     let parts = ssr_split_template_parts(inner);
     let name = parts.first().map(|p| p.trim().to_lowercase()).unwrap_or_default();
     if !(name == "citation" || name == "cite" || name.starts_with("cite ")) { return None; }
+    let kind = name.strip_prefix("cite ").unwrap_or("").trim();
     let get = |keys: &[&str]| -> Option<String> {
         for p in &parts[1..] {
             if let Some((k, v)) = p.split_once('=') {
@@ -3609,35 +3610,102 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
         }
         None
     };
-    let author = get(&["author", "authors", "著者"]).or_else(|| {
-        match (get(&["last", "last1"]), get(&["first", "first1"])) {
-            (Some(l), Some(f)) => Some(format!("{l} {f}")),
-            (Some(l), None) => Some(l),
-            _ => None,
+    // 著者（複数・last/first形式・editor・translator）
+    let mut authors: Vec<String> = Vec::new();
+    if let Some(a) = get(&["author", "authors", "著者"]) { authors.push(a); }
+    for n in 1..=9 {
+        let last = get(&[&format!("last{n}"), if n == 1 { "last" } else { "" }]);
+        let first = get(&[&format!("first{n}"), if n == 1 { "first" } else { "" }]);
+        let author_n = get(&[&format!("author{n}")]);
+        match (author_n, last, first) {
+            (Some(a), _, _) => authors.push(a),
+            (None, Some(l), Some(f)) => authors.push(format!("{l} {f}")),
+            (None, Some(l), None) => authors.push(l),
+            _ => {}
         }
-    });
+    }
+    authors.dedup();
     let title = get(&["title", "題名"]);
     let url = get(&["url"]);
-    let media = get(&["website", "publisher", "journal", "newspaper", "work", "site", "出版社", "発行元"]);
     let date = get(&["date", "year", "年月日", "発行年"]);
     let mut out: Vec<String> = Vec::new();
-    if let Some(a) = author { out.push(a); }
-    match (title, url) {
-        (Some(t), Some(u)) if u.starts_with("http://") || u.starts_with("https://") => {
-            let label = t.replace(['[', ']'], "");
-            let href = u.replace(' ', "%20").replace(')', "%29");
-            out.push(format!("[{label}]({href})"));
+    if !authors.is_empty() { out.push(authors.join("、")); }
+    if let Some(ed) = get(&["editor", "編集者"]) { out.push(format!("{ed}編")); }
+    if let Some(tr) = get(&["translator", "訳者", "翻訳者"]) { out.push(format!("{tr}訳")); }
+    let linked_title = |t: &str, bracket: (&str, &str)| -> String {
+        match &url {
+            Some(u) if u.starts_with("http://") || u.starts_with("https://") => {
+                let label = t.replace(['[', ']'], "");
+                let href = u.replace(' ', "%20").replace(')', "%29");
+                format!("{}[{label}]({href}){}", bracket.0, bracket.1)
+            }
+            _ => format!("{}{t}{}", bracket.0, bracket.1),
         }
-        (Some(t), _) => out.push(format!("「{t}」")),
-        (None, Some(u)) if u.starts_with("http://") || u.starts_with("https://") => {
-            let href = u.replace(' ', "%20").replace(')', "%29");
-            out.push(format!("[{u}]({href})"));
+    };
+    match kind {
+        "book" | "book ja" => {
+            if let Some(t) = &title { out.push(linked_title(t, ("『", "』"))); }
+            if let Some(e) = get(&["edition", "版"]) { out.push(format!("（{e}）")); }
+            if let Some(series) = get(&["series", "シリーズ"]) { out.push(format!("〈{series}〉")); }
+            if let Some(p) = get(&["publisher", "出版社", "発行元"]) { out.push(p); }
+            if let Some(d) = &date { out.push(d.clone()); }
+            if let Some(pages) = get(&["pages", "page", "ページ"]) { out.push(format!("{pages}頁")); }
         }
-        _ => {}
+        "journal" => {
+            if let Some(t) = &title { out.push(linked_title(t, ("「", "」"))); }
+            if let Some(j) = get(&["journal", "誌名", "work"]) { out.push(format!("『{j}』")); }
+            if let Some(v) = get(&["volume", "巻"]) { out.push(format!("第{v}巻")); }
+            if let Some(i) = get(&["issue", "号"]) { out.push(format!("第{i}号")); }
+            if let Some(p) = get(&["publisher", "出版社"]) { out.push(p); }
+            if let Some(d) = &date { out.push(d.clone()); }
+            if let Some(pages) = get(&["pages", "page"]) { out.push(format!("{pages}頁")); }
+        }
+        "news" | "newspaper" => {
+            if let Some(t) = &title { out.push(linked_title(t, ("「", "」"))); }
+            if let Some(n) = get(&["newspaper", "work", "新聞名"]) { out.push(format!("『{n}』")); }
+            if let Some(d) = &date { out.push(d.clone()); }
+            if let Some(e) = get(&["edition", "版"]) { out.push(e); }
+            if let Some(p) = get(&["page", "pages", "面"]) { out.push(format!("{p}面")); }
+            if let Some(a) = get(&["agency", "通信社"]) { out.push(a); }
+        }
+        _ => {
+            // cite web 等
+            match (&title, &url) {
+                (Some(t), Some(_)) => out.push(linked_title(t, ("", ""))),
+                (Some(t), _) => out.push(linked_title(t, ("「", "」"))),
+                (None, Some(u)) if u.starts_with("http") => {
+                    let href = u.replace(' ', "%20").replace(')', "%29");
+                    out.push(format!("[{u}]({href})"));
+                }
+                _ => {}
+            }
+            if let Some(m) = get(&["website", "publisher", "journal", "newspaper", "work", "site", "出版社", "発行元"]) {
+                out.push(m);
+            }
+            if let Some(d) = &date { out.push(d.clone()); }
+            if let Some(a) = get(&["archive-url", "archive_url"]) {
+                if a.starts_with("http") {
+                    let href = a.replace(' ', "%20").replace(')', "%29");
+                    out.push(format!("[アーカイブ]({href})"));
+                }
+            }
+            if let Some(ad) = get(&["access-date", "access_date", "閲覧日"]) {
+                out.push(format!("{ad}閲覧"));
+            }
+        }
     }
-    if let Some(m) = media { out.push(m); }
-    if let Some(d) = date { out.push(d); }
-    if out.is_empty() { None } else { Some(out.join("、")) }
+    // 識別子（落とさない）
+    for (keys, label) in [
+        (&["isbn", "ISBN"][..], "ISBN"), (&["issn", "ISSN"][..], "ISSN"),
+        (&["doi", "DOI"][..], "doi"), (&["naid", "NAID"][..], "NAID"),
+        (&["ncid", "NCID"][..], "NCID"), (&["pmid", "PMID"][..], "PMID"),
+        (&["oclc", "OCLC"][..], "OCLC"), (&["jstor", "JSTOR"][..], "JSTOR"),
+        (&["hdl", "HDL"][..], "hdl"), (&["arxiv"][..], "arXiv"),
+    ] {
+        if let Some(v) = get(keys) { out.push(format!("{label} {v}")); }
+    }
+    if let Some(q) = get(&["quote", "引用"]) { out.push(format!("「{q}」")); }
+    if out.is_empty() { None } else { Some(format!("{}。", out.join("、"))) }
 }
 /// <ref> の中身を参考文献テキストへ。{{cite …}} を含めばそちらを主に使う。
 fn ssr_ref_text(raw: &str) -> String {
@@ -4970,7 +5038,7 @@ mod ssr_tests {
             ("{{color box|Blue|White|White|border=red}}", "border:1px solid red"),
             ("{{key press|Ctrl|C}}", "<kbd>Ctrl</kbd>+<kbd>C</kbd>"),
             ("{{傍点|強調}}", "text-emphasis"),
-            ("{{仮リンク|記事|en}}", "（en版）"),
+            ("{{仮リンク|記事|en}}", "（英語版）"),
             ("{{赤リンク|記事|表示}}", "class=\"new\""),
             ("{{official website|https://example.com}}", "公式ウェブサイト"),
             ("{{hidden begin|題名|内容}}", "<details"),
@@ -4988,6 +5056,18 @@ mod ssr_tests {
             ("{{chem|H|2|O}}", "H<sub>2</sub>O"),
             ("{{convert|100|km|mi}}", "100 km (62.14 mi)"),
             ("{{lang|en|English}}", "lang=\"en\""),
+            ("{{Hatnote|案内}}", "案内"),
+            ("{{Lang-en|Hello}}", "英語"),
+            ("{{生年月日と年齢|1989|7|23}}", "1989年7月23日"),
+            ("{{死亡年月日と没年齢|2020|1|1|1950|1|2}}", "69歳没"),
+            ("{{convert|10|km}}", "mi)"),
+            ("{{convert|20|C|F}}", "68 °F"),
+            ("{{coord|33.86|S|151.2|E}}", "南緯"),
+            ("{{flagcountry|JPN}}", ">日本</a>"),
+            ("{{Authority control|VIAF=123}}", "VIAF"),
+            ("{{Navbox|child|group1=G|list1=[[日本]]}}", "ssr-navbox-child"),
+            ("{{出典の明記|date=2026年9月}}", "（2026年9月）"),
+            ("{{Graph:Chart|type=rect|x=A,B|y=1,2}}", "<svg"),
         ];
         for (body, expect) in cases {
             let html = ssr_body_html("題", "", &format!("本文。{body}"), &[], "article", "ja", &[]);
@@ -5063,7 +5143,7 @@ mod ssr_tests {
     fn cite_template_becomes_reference() {
         let body = "主張{{cite web|title=題名|url=https://example.com/a|website=媒体}}。";
         let html = ssr_body_html("題", "", body, &[], "article", "ja", &[]);
-        assert!(html.contains("<h2>参考文献</h2>"), "{html}");
+        assert!(html.contains("出典"), "{html}");
         assert!(html.contains("href=\"https://example.com/a\""), "{html}");
         assert!(html.contains(">題名</a>"), "{html}");
     }

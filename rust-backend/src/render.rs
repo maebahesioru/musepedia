@@ -56,7 +56,7 @@ struct TArgs {
 impl TArgs {
     fn get(&self, keys: &[&str]) -> Option<&str> {
         for k in keys {
-            if let Some((_, v)) = self.named.iter().find(|(n, _)| n == k) {
+            if let Some((_, v)) = self.named.iter().rev().find(|(n, _)| n == k) {
                 if !v.trim().is_empty() { return Some(v.trim()); }
             }
         }
@@ -76,8 +76,9 @@ fn parse_targs(parts: &[String]) -> TArgs {
         let p = part.trim();
         if let Some((k, v)) = p.split_once('=') {
             let k = k.trim();
-            if !k.is_empty() && !k.contains(char::is_whitespace)
-                && k.chars().count() <= 30 && !k.starts_with(|c: char| c.is_ascii_digit() && k.chars().all(|c| c.is_ascii_digit())) {
+            // 本家: 数値キー |1= は位置引数、空白入りキー（label 1 / access date）も名前付き
+            if !k.is_empty() && k.chars().count() <= 30
+                && k.chars().all(|c| c.is_alphanumeric() || " _-".contains(c) || !c.is_ascii()) {
                 if k.chars().all(|c| c.is_ascii_digit()) {
                     if let Ok(n) = k.parse::<usize>() {
                         if n >= 1 {
@@ -104,7 +105,7 @@ fn canonical_template(name: &str) -> String {
         "seealso" | "関連項目案内" => Some("see also"),
         "脚注" | "references" => Some("reflist"),
         "位置図" | "地図" => Some("Location map"),
-        "グラフ" | "bar chart" | "棒グラフ" => Some("Graph"),
+        "グラフ" | "bar chart" | "棒グラフ" | "graph:chart" => Some("Graph"),
         "pie chart" | "円グラフ" => Some("Graph"),
         "line chart" | "折れ線グラフ" => Some("Graph"),
         "年表" => Some("Timeline"),
@@ -114,7 +115,7 @@ fn canonical_template(name: &str) -> String {
         "スタブ" | "書きかけ" | "stub" => Some("Stub"),
         "other uses" => Some("otheruses"),
         "further" | "broader" => Some("see also"),
-        "color box" | "colorbox" | "色見本" => Some("color box"),
+        "color box" | "色見本" => Some("color box"),
         "key press" | "キー" => Some("key press"),
         "official website" | "公式サイト" => Some("official website"),
         "hidden begin" => Some("hidden begin"),
@@ -148,7 +149,13 @@ fn canonical_template(name: &str) -> String {
         "clear" => Some("clear"), "flagicon" => Some("flagicon"), "chem" => Some("chem"),
         "math" => Some("math"), "convert" => Some("convert"), "lang" => Some("lang"),
         "ruby" => Some("ruby"), "isbn" => Some("ISBN"), "age" => Some("age"),
-        "marriage" => Some("marriage"), "multiple issues" => Some("Multiple issues"),
+        "marriage" => Some("marriage"),
+        "birth date and age" => Some("birth date and age"),
+        "birth date" => Some("birth date"),
+        "death date and age" => Some("death date and age"),
+        "death date" => Some("death date"),
+        "start date" => Some("start date"), "end date" => Some("end date"),
+        "circa" => Some("circa"), "multiple issues" => Some("Multiple issues"),
         "stub" => Some("Stub"),
         // 本家実名（Infobox接頭辞なし・基礎情報形式・空白あり）
         "生物分類表" => Some("Infobox生物"), "スポーツ" => Some("Infoboxスポーツ競技"),
@@ -900,11 +907,45 @@ fn party_color_hex(name: &str) -> &'static str {
         "公明党" | "公明" => "#F95580",
         "日本共産党" | "共産" => "#DB001C",
         "民主党 (日本 1998-2016)" => "#CE2029",
+        "国民民主党" | "国民" => "#FFBA00",
+        "れいわ新選組" | "れいわ" => "#ED008C",
+        "NHKから国民を守る党" | "みんなでつくる党" => "#F8EA0D",
+        "社会民主党" | "社民党" | "社民" => "#01B0D8",
+        "参政党" => "#FF7A00",
+        "日本保守党" => "#1E50A2",
         _ => "#F8F9FA",
     }
 }
 
 /// テンプレート1件の描画。inner は {{ }} の内側。
+fn country_name(code: &str) -> &str {
+    match code.trim().to_uppercase().as_str() {
+        "JPN" | "JP" => "日本", "USA" | "US" => "アメリカ合衆国",
+        "GBR" | "UK" | "GB" => "イギリス", "FRA" | "FR" => "フランス",
+        "DEU" | "DE" => "ドイツ", "ITA" | "IT" => "イタリア",
+        "ESP" | "ES" => "スペイン", "CHN" | "CN" => "中華人民共和国",
+        "KOR" | "KR" => "大韓民国", "PRK" | "KP" => "朝鮮民主主義人民共和国",
+        "RUS" | "RU" => "ロシア", "IND" | "IN" => "インド",
+        "AUS" | "AU" => "オーストラリア", "CAN" | "CA" => "カナダ",
+        "BRA" | "BR" => "ブラジル", "MEX" | "MX" => "メキシコ",
+        "TWN" | "TW" => "台湾", "HKG" | "HK" => "香港",
+        "THA" | "TH" => "タイ", "VNM" | "VN" => "ベトナム",
+        "IDN" | "ID" => "インドネシア", "PHL" | "PH" => "フィリピン",
+        "MYS" | "MY" => "マレーシア", "SGP" | "SG" => "シンガポール",
+        "NZL" | "NZ" => "ニュージーランド", "CHE" | "CH" => "スイス",
+        "NLD" | "NL" => "オランダ", "SWE" | "SE" => "スウェーデン",
+        "NOR" | "NO" => "ノルウェー", "DNK" | "DK" => "デンマーク",
+        "FIN" | "FI" => "フィンランド", "POL" | "PL" => "ポーランド",
+        "UKR" | "UA" => "ウクライナ", "TUR" | "TR" => "トルコ",
+        "IRN" | "IR" => "イラン", "IRQ" | "IQ" => "イラク",
+        "ISR" | "IL" => "イスラエル", "EGY" | "EG" => "エジプト",
+        "ZAF" | "ZA" => "南アフリカ共和国", "ARG" | "AR" => "アルゼンチン",
+        "CHL" | "CL" => "チリ", "PER" | "PE" => "ペルー",
+        "MNG" | "MN" => "モンゴル", "KAZ" | "KZ" => "カザフスタン",
+        _ => code.trim(),
+    }
+}
+
 fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
     let parts = ssr_split_template_parts(inner);
     let raw_name = parts.first().map(|s| s.trim().to_string()).unwrap_or_default();
@@ -925,7 +966,7 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         "main" | "main list" | "details" => {
             let links = args.positional.iter().filter(|s| !s.trim().is_empty())
                 .map(|t| wiki_link_html(ctx, t.trim(), t.trim()))
-                .collect::<Vec<_>>().join("、");
+                .collect::<Vec<_>>().join("」および「");
             format!("<p class=\"hatnote\">詳細は「{links}」を参照</p>")
         }
         "see also" => {
@@ -933,7 +974,7 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
                 .map(|t| wiki_link_html(ctx, t.trim(), t.trim()))
                 .collect::<Vec<_>>().join("、");
             if ctx.lang == "ja" {
-                format!("<p class=\"hatnote\">関連項目：{links}</p>")
+                format!("<p class=\"hatnote\">「{links}」も参照</p>")
             } else {
                 format!("<p class=\"hatnote\">See also: {links}</p>")
             }
@@ -975,14 +1016,14 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             format!("<p class=\"hatnote\">「{links}」とは異なります。</p>")
         }
         "簡易区別" => {
+            // 本家: リンクしない太字文「**別の概念**とは異なります」
             let what = args.pos(0).unwrap_or("");
-            let to = args.pos(1).unwrap_or("");
-            format!("<p class=\"hatnote\">{}については「{}」をご覧ください。</p>",
-                render_inline(ctx, what), wiki_link_html(ctx, to, to))
+            format!("<p class=\"hatnote\"><strong>{}</strong>とは異なります。</p>",
+                render_inline(ctx, what))
         }
         "別人" => {
             let to = args.pos(0).unwrap_or("");
-            format!("<p class=\"hatnote\">同名の別人物については「{}」をご覧ください。</p>",
+            format!("<p class=\"hatnote\">「{}」とは別人です。</p>",
                 wiki_link_html(ctx, to, to))
         }
         // {{tl|名前}} はテンプレート名へのリンク表示（説明文で使う。本家 Template:Tl）
@@ -1007,7 +1048,19 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         }
         // 短い説明文は記事名の下・検索・プレビューに出すメタ情報。本文には出さない
         "短い説明" | "short description" | "shortdescription" => String::new(),
-        "告知" => ambox_html(ctx, "warn", args.pos(0).unwrap_or("")),
+        "告知" => {
+            // 本家 {{Ambox|type=style|text=…}} / {{告知|種別|本文}}
+            let tone = match args.get(&["type"]).or_else(|| args.pos(0)) {
+                Some("delete") => "delete", Some("content") => "content",
+                Some("style") => "style", Some("notice") => "notice",
+                Some("move") => "move", Some("protection") => "protection",
+                _ => "content",
+            };
+            let text = args.get(&["text", "本文"]).or_else(|| args.pos(1))
+                .or_else(|| if args.get(&["type"]).is_some() { None } else { args.pos(0) })
+                .unwrap_or("");
+            ambox_html(ctx, tone, text)
+        }
         "ユーモア格付け" => {
             let rank = args.pos(0).unwrap_or("未格付け");
             let note = args.pos(1).unwrap_or("");
@@ -1028,6 +1081,21 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
                     "この記事には参考文献や外部リンクが不足しています。出典を追加して記事の信頼性向上にご協力ください。")
             } else {
                 "<sup class=\"reference\">[要出典]</sup>".to_string()
+            }
+        }
+        "Multiple issues" | "複数の問題" => {
+            // 本家: 入れ子の告知テンプレートを1箱に列挙
+            let mut items = String::new();
+            for part in &args.positional {
+                let t = part.trim();
+                if t.starts_with("{{") {
+                    items.push_str(&format!("<li>{}</li>", render_inline(ctx, t)));
+                }
+            }
+            if items.is_empty() {
+                ambox_html(ctx, "content", "この記事には複数の問題があります。改善やノートページでの議論にご協力ください。")
+            } else {
+                format!("<div class=\"ambox ambox-content\" role=\"note\"><p>この記事には複数の問題があります。</p><ul>{items}</ul></div>")
             }
         }
         "reflist" => references_html(ctx),
@@ -1062,7 +1130,8 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         "clear" => "<div class=\"clear-both\"></div>".to_string(),
         "flagicon" => {
             let code = args.pos(0).unwrap_or("");
-            format!("<span class=\"flagicon\">{}</span>", esc_html(code))
+            format!("<span class=\"flagicon\" title=\"{}\">{}</span>",
+                esc_html(country_name(code)), esc_html(country_name(code)))
         }
         "chem" => {
             let f = args.positional.join("");
@@ -1080,16 +1149,36 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             let from = args.pos(1).unwrap_or("");
             let to = args.pos(2).unwrap_or("");
             let num: Option<f64> = v.replace(',', "").parse().ok();
-            let factor = match (from, to) {
-                ("km", "mi") => Some(0.621_371), ("mi", "km") => Some(1.609_344),
-                ("m", "ft") => Some(3.280_84), ("ft", "m") => Some(0.3048),
-                ("cm", "in") => Some(0.393_701), ("in", "cm") => Some(2.54),
-                ("kg", "lb") => Some(2.204_62), ("lb", "kg") => Some(0.453_592),
-                ("g", "oz") => Some(0.035_274), ("oz", "g") => Some(28.349_5),
-                ("ha", "acre") => Some(2.471_05), ("acre", "ha") => Some(0.404_686),
-                ("km2", "sqmi") => Some(0.386_102), ("sqmi", "km2") => Some(2.589_99),
-                ("L", "gal") | ("l", "gal") => Some(0.264_172),
-                ("gal", "L") | ("gal", "l") => Some(3.785_41),
+            // 単位表（基準単位への係数）。変換先省略時は本家の既定単位
+            fn unit_factor(u: &str) -> Option<f64> {
+                Some(match u {
+                    "mm" => 0.001, "cm" => 0.01, "m" => 1.0, "km" => 1000.0,
+                    "in" => 0.0254, "ft" => 0.3048, "yd" => 0.9144, "mi" => 1609.344,
+                    "nmi" => 1852.0,
+                    "mg" => 0.000001, "g" => 0.001, "kg" => 1.0, "t" => 1000.0,
+                    "oz" => 0.0283495, "lb" => 0.453592, "st" => 6.35029,
+                    "m2" => 1.0, "km2" => 1e6, "ha" => 10000.0,
+                    "sqft" => 0.092903, "acre" => 4046.86, "sqmi" => 2589988.0,
+                    "ml" | "mL" => 0.001, "L" | "l" => 1.0, "m3" => 1000.0,
+                    "gal" => 3.78541, "floz" => 0.0295735,
+                    "km/h" => 1.0, "mph" => 1.609344, "m/s" => 3.6, "kn" => 1.852,
+                    "Pa" => 1.0, "kPa" => 1000.0, "MPa" => 1e6, "bar" => 100000.0,
+                    "atm" => 101325.0, "psi" => 6894.76,
+                    "J" => 1.0, "kJ" => 1000.0, "cal" => 4.184, "kcal" => 4184.0,
+                    "W" => 1.0, "kW" => 1000.0, "hp" => 745.7, "PS" => 735.5,
+                    _ => return None,
+                })
+            }
+            let default_to = match from {
+                "km" => "mi", "mi" => "km", "m" => "ft", "ft" => "m",
+                "cm" => "in", "in" => "cm", "kg" => "lb", "lb" => "kg",
+                "ha" => "acre", "acre" => "ha", "km2" => "sqmi", "sqmi" => "km2",
+                "C" => "F", "F" => "C", _ => "",
+            };
+            let to_owned;
+            let to = if to.is_empty() { to_owned = default_to.to_string(); &to_owned } else { to };
+            let factor = match (unit_factor(from), unit_factor(to)) {
+                (Some(a), Some(b)) => Some(a / b),
                 _ => None,
             };
             match (num, factor) {
@@ -1102,17 +1191,97 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
                     };
                     format!("{} {} ({} {})", esc_html(v), esc_html(from), shown, esc_html(to))
                 }
-                _ if from == "°C" && to == "°F" => match num {
+                _ if (from == "°C" || from == "C") && (to == "°F" || to == "F") => match num {
                     Some(n) => format!("{} °C ({} °F)", esc_html(v), (n * 9.0 / 5.0 + 32.0).round() as i64),
                     None => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
                 },
-                _ if from == "°F" && to == "°C" => match num {
+                _ if (from == "°F" || from == "F") && (to == "°C" || to == "C") => match num {
                     Some(n) => format!("{} °F ({} °C)", esc_html(v), ((n - 32.0) * 5.0 / 9.0).round() as i64),
                     None => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
                 },
                 _ => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
             }
         }
+        _ if name.to_lowercase().starts_with("lang-") => {
+            // 本家 {{Lang-en|…}} → 「英語: …」
+            let code = name[5..].to_lowercase();
+            let lang_name = match code.as_str() {
+                "en" => "英語", "de" => "ドイツ語", "fr" => "フランス語",
+                "es" => "スペイン語", "it" => "イタリア語", "pt" => "ポルトガル語",
+                "ru" => "ロシア語", "zh" => "中国語", "ko" => "朝鮮語",
+                "ar" => "アラビア語", "hi" => "ヒンディー語", "la" => "ラテン語",
+                "el" => "ギリシア語", "nl" => "オランダ語", "sv" => "スウェーデン語",
+                "pl" => "ポーランド語", "tr" => "トルコ語", "fa" => "ペルシア語",
+                "he" => "ヘブライ語", "vi" => "ベトナム語", "th" => "タイ語",
+                "id" => "インドネシア語", "uk" => "ウクライナ語", "cs" => "チェコ語",
+                "da" => "デンマーク語", "fi" => "フィンランド語", "no" => "ノルウェー語",
+                "hu" => "ハンガリー語", "ro" => "ルーマニア語", "bg" => "ブルガリア語",
+                "sr" => "セルビア語", "hr" => "クロアチア語", "sk" => "スロバキア語",
+                "sl" => "スロベニア語", "lt" => "リトアニア語", "lv" => "ラトビア語",
+                "et" => "エストニア語", "ca" => "カタルーニャ語", "eu" => "バスク語",
+                "gl" => "ガリシア語", "cy" => "ウェールズ語", "ga" => "アイルランド語",
+                "is" => "アイスランド語", "mt" => "マルタ語", "sq" => "アルバニア語",
+                "mk" => "マケドニア語", "be" => "ベラルーシ語", "ka" => "グルジア語",
+                "hy" => "アルメニア語", "az" => "アゼルバイジャン語", "kk" => "カザフ語",
+                "uz" => "ウズベク語", "mn" => "モンゴル語", "my" => "ビルマ語",
+                "km" => "クメール語", "lo" => "ラーオ語", "ne" => "ネパール語",
+                "si" => "シンハラ語", "bn" => "ベンガル語", "ta" => "タミル語",
+                "te" => "テルグ語", "ml" => "マラヤーラム語", "kn" => "カンナダ語",
+                "mr" => "マラーティー語", "pa" => "パンジャーブ語", "gu" => "グジャラート語",
+                "ur" => "ウルドゥー語", "ps" => "パシュトー語", "ku" => "クルド語",
+                "sw" => "スワヒリ語", "am" => "アムハラ語", "yo" => "ヨルバ語",
+                "ig" => "イボ語", "ha" => "ハウサ語", "zu" => "ズールー語",
+                _ => "",
+            };
+            let text = args.pos(0).unwrap_or("");
+            if lang_name.is_empty() || args.get(&["links"]).map(|v| v == "no").unwrap_or(false) {
+                format!("<span lang=\"{code}\">{}</span>", render_inline(ctx, text))
+            } else {
+                format!("{}: <span lang=\"{code}\">{}</span>",
+                    wiki_link_html(ctx, lang_name, lang_name), render_inline(ctx, text))
+            }
+        }
+        "生年月日と年齢" | "birth date and age" | "birth date" => {
+            let (y, m, d) = (args.pos(0).unwrap_or(""), args.pos(1).unwrap_or(""), args.pos(2).unwrap_or(""));
+            let mut s = format!("({y}-{m:0>2}-{d:0>2}) {y}年{m}月{d}日");
+            if name != "birth date" {
+                if let (Ok(yv), Ok(mv), Ok(dv)) = (y.parse::<i64>(), m.parse::<i64>(), d.parse::<i64>()) {
+                    let now = Utc::now() + chrono::Duration::hours(9);
+                    let (cy, cm, cd): (i64, i64, i64) = (
+                        now.format("%Y").to_string().parse().unwrap_or(yv),
+                        now.format("%m").to_string().parse().unwrap_or(1),
+                        now.format("%d").to_string().parse().unwrap_or(1));
+                    let mut age = cy - yv;
+                    if (cm, cd) < (mv, dv) { age -= 1; }
+                    s.push_str(&format!("（{age}歳）"));
+                }
+            }
+            s
+        }
+        "死亡年月日と没年齢" | "death date and age" | "death date" => {
+            // {{死亡年月日と没年齢|没年|没月|没日|生年|生月|生日}}
+            let (y, m, d) = (args.pos(0).unwrap_or(""), args.pos(1).unwrap_or(""), args.pos(2).unwrap_or(""));
+            let mut s = format!("({y}-{m:0>2}-{d:0>2}) {y}年{m}月{d}日");
+            if name != "death date" {
+                if let (Ok(yv), Ok(mv), Ok(dv), Ok(by), Ok(bm), Ok(bd)) = (
+                    y.parse::<i64>(), m.parse::<i64>(), d.parse::<i64>(),
+                    args.pos(3).unwrap_or("").parse::<i64>(),
+                    args.pos(4).unwrap_or("").parse::<i64>(),
+                    args.pos(5).unwrap_or("").parse::<i64>()) {
+                    let mut age = yv - by;
+                    if (mv, dv) < (bm, bd) { age -= 1; }
+                    s.push_str(&format!("（{age}歳没）"));
+                }
+            }
+            s
+        }
+        "start date" | "end date" | "開始日" | "終了日" => {
+            let (y, m, d) = (args.pos(0).unwrap_or(""), args.pos(1).unwrap_or(""), args.pos(2).unwrap_or(""));
+            if m.is_empty() { format!("{y}年") }
+            else if d.is_empty() { format!("{y}年{m}月") }
+            else { format!("{y}年{m}月{d}日") }
+        }
+        "circa" | "c." => format!("{}年頃", args.pos(0).unwrap_or("")),
         "lang" => {
             let code = args.pos(0).unwrap_or("");
             let text = args.pos(1).or_else(|| args.pos(0)).unwrap_or("");
@@ -1131,6 +1300,15 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         "ISBN" => {
             let isbn = args.pos(0).unwrap_or("");
             format!("ISBN {}", esc_html(isbn))
+        }
+        "colorbox" | "Colorbox" => {
+            // ja本家 {{Colorbox|色|文字列|リンク先}}（Legend3代替）
+            let bg = valid_color(args.pos(0).unwrap_or(""), "transparent");
+            let text = args.pos(1).unwrap_or("");
+            let link = args.pos(2).unwrap_or("");
+            let inner = format!("<span class=\"color-box\" style=\"display:inline-block;min-width:1em;padding:0 0.25em;text-align:center;background-color:{bg};border:1px solid black\">{}</span>",
+                if text.is_empty() { "&nbsp;".to_string() } else { render_inline(ctx, text) });
+            if link.is_empty() { inner } else { format!("{} {}", inner, wiki_link_html(ctx, link, link)) }
         }
         "color box" => {
             // 本家 {{Color box|背景色|文字列|文字色|border=枠線色}}
@@ -1176,12 +1354,17 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             }
         }
         "仮リンク" => {
-            // {{仮リンク|記事名|言語コード|表示名}}
+            // 本家 {{仮リンク|日本語項目名|言語|他言語項目名}}:
+            // 日本語項目名（赤リンク）＋「（英語版）」
             let target = args.pos(0).unwrap_or("");
             let lang = args.pos(1).unwrap_or("en");
-            let label = args.pos(2).unwrap_or(target);
-            format!("{}<sup class=\"reference\">（{}版）</sup>",
-                wiki_link_html(ctx, target, label), esc_html(lang))
+            let label = args.get(&["label"]).unwrap_or(target);
+            let lang_name = match lang {
+                "en" => "英語", "de" => "ドイツ語", "fr" => "フランス語",
+                "es" => "スペイン語", "zh" => "中国語", "ko" => "朝鮮語",
+                "ru" => "ロシア語", _ => lang,
+            };
+            format!("{}（{}版）", wiki_link_html(ctx, target, label), esc_html(lang_name))
         }
         "赤リンク" => {
             let target = args.pos(0).unwrap_or("");
@@ -1290,8 +1473,10 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         }
         "flagcountry" => {
             let country = args.pos(0).unwrap_or("");
-            let label = args.pos(1).unwrap_or(country);
-            wiki_link_html(ctx, country, label)
+            let name_jp = country_name(country);
+            let target = args.get(&["name"]).unwrap_or(name_jp);
+            let label = args.pos(1).unwrap_or(target);
+            wiki_link_html(ctx, target, label)
         }
         "party color" => {
             // 本家は色コード自体を返す（style属性内で使う）
@@ -1322,20 +1507,39 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
                 ("ndl", "NDL", "https://id.ndl.go.jp/auth/ndlna/"),
                 ("orcid", "ORCID", "https://orcid.org/"),
             ] {
-                if let Some(v) = args.get(&[key]) {
+                let upper = key.to_uppercase();
+                if let Some(v) = args.get(&[key, upper.as_str()]) {
                     rows.push_str(&format!(
                         "<tr><th scope=\"row\">{label}</th><td><a class=\"external\" href=\"{base}{}\" rel=\"noopener noreferrer\">{}</a></td></tr>",
                         encode_uri_component(v), esc_html(v)));
                 }
             }
+            if rows.is_empty() { return String::new(); }
             let heading = if ctx.lang == "ja" { "典拠管理" } else { "Authority control" };
             format!("<table class=\"wikitable authority-control\"><caption>{heading}</caption><tbody>{rows}</tbody></table>")
         }
         _ => {
             if let Some((_, tone, icon, ja, en)) = AMBOX_TEMPLATES.iter().find(|(n, ..)| *n == name) {
-                let text = args.pos(0).filter(|t| !t.trim().is_empty())
-                    .unwrap_or(if ctx.lang == "ja" { ja } else { en });
-                return ambox_html_icon(ctx, tone, icon, text);
+                // 本家: 第1無名引数は統合先・新名等の対象であり告知文を置換しない。
+                // date= は末尾に（○年○月）、section=1 で「この記事は→この節は」
+                let mut text = if ctx.lang == "ja" { ja.to_string() } else { en.to_string() };
+                if args.get(&["section"]).is_some() {
+                    text = text.replace("この記事は", "この節は").replace("この項目は", "この節は");
+                }
+                if let Some(target) = args.pos(0) {
+                    // 日付らしい引数は date として扱う（{{出典の明記|2019年1月}}）
+                    if target.contains('年') && target.chars().count() <= 12 {
+                        text.push_str(&format!("（{target}）"));
+                    } else if ["要統合", "改名提案", "分割提案"].contains(&name.as_str()) {
+                        text.push_str(&format!("（対象：{target}）"));
+                    } else if name == "記事名の制約" {
+                        text = format!("本来の表記は「{target}」です。この記事に付けられたページ名は技術的な制限または記事名の制約により不正確なものとなっています。");
+                    }
+                }
+                if let Some(date) = args.get(&["date", "日付"]) {
+                    text.push_str(&format!("（{date}）"));
+                }
+                return ambox_html_icon(ctx, tone, icon, &text);
             }
             if name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ") {
                 let genre = name.trim_end_matches("-stub").trim_end_matches("のスタブ");
@@ -1534,6 +1738,7 @@ fn ambox_html_icon(ctx: &RenderCtx, tone: &str, icon_kind: &str, text: &str) -> 
         "laugh" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M18.5 15a7 7 0 0 1-13 0\"/><path d=\"M8 9h.01\"/><path d=\"M16 9h.01\"/></svg>",
         "talk" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M7.9 20A9 9 0 1 0 4 16.1L2 22Z\"/></svg>",
         "x" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m15 9-6 6\"/><path d=\"m9 9 6 6\"/></svg>",
+        "pencil" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 20h9\"/><path d=\"M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z\"/></svg>",
         "list" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01\"/></svg>",
         "image" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><circle cx=\"9\" cy=\"9\" r=\"2\"/><path d=\"m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21\"/></svg>",
         "category" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 2H2v10l9.29 9.29a1 1 0 0 0 1.42 0l8.58-8.58a1 1 0 0 0 0-1.42Z\"/><circle cx=\"7\" cy=\"7\" r=\".5\"/></svg>",
@@ -2032,8 +2237,18 @@ fn graph_html(ctx: &RenderCtx, args: &TArgs, kind_from_name: &str) -> String {
         "line" | "折れ線" | "折れ線グラフ" => "line",
         _ => "bar",
     };
-    let data = args.get(&["data"]).map(|s| s.to_string())
-        .unwrap_or_else(|| args.positional.join(";"));
+    // Graph:Chart の type=rect/area は棒として描画
+    // 本家 {{Graph:Chart|type=rect|x=…|y=…}} 形式も受ける
+    let chart_data;
+    let data = if let (Some(xs), Some(ys)) = (args.get(&["x"]), args.get(&["y", "y1"])) {
+        chart_data = xs.split(',').map(|v| v.trim())
+            .zip(ys.split(',').map(|v| v.trim()))
+            .map(|(x, y)| format!("{x}:{y}")).collect::<Vec<_>>().join(";");
+        chart_data.clone()
+    } else {
+        args.get(&["data"]).map(|s| s.to_string())
+            .unwrap_or_else(|| args.positional.join(";"))
+    };
     const PALETTE: &[&str] = &["#3366cc", "#dc3912", "#ff9900", "#109618", "#990099",
                                "#0099c6", "#dd4477", "#66aa00", "#b82e2e", "#316395"];
     let mut points: Vec<(String, f64, String)> = Vec::new();
@@ -2141,17 +2356,32 @@ fn fmt_num(v: f64) -> String {
 
 /// Location map: OSM実タイルの静的配置＋ピン＋帰属表示。
 fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
-    let lat: f64 = args.get(&["lat", "緯度"])
-        .or_else(|| args.pos(1)).or_else(|| args.pos(0))
-        .and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    let lon: f64 = args.get(&["lon", "lng", "経度"])
-        .or_else(|| args.pos(2)).or_else(|| args.pos(1))
-        .and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    // 本家: lat_deg/lat_min/lat_sec/lat_dir、lon_*、lat/long 形式
+    let dms = |deg: Option<&str>, min: Option<&str>, sec: Option<&str>, dir: Option<&str>| -> Option<f64> {
+        let d: f64 = deg?.parse().ok()?;
+        let m: f64 = min.and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let sec_v: f64 = sec.and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let sign = match dir.map(|v| v.to_uppercase()).as_deref() {
+            Some("S") | Some("W") => -1.0, _ => 1.0,
+        };
+        Some((d.abs() + m / 60.0 + sec_v / 3600.0) * sign * if d < 0.0 { -1.0 } else { 1.0 })
+    };
+    let lat: f64 = args.get(&["lat", "緯度"]).and_then(|v| v.parse().ok())
+        .or_else(|| dms(args.get(&["lat_deg"]), args.get(&["lat_min"]),
+                        args.get(&["lat_sec"]), args.get(&["lat_dir"])))
+        .or_else(|| args.pos(1).and_then(|v| v.parse().ok()))
+        .or_else(|| args.pos(0).and_then(|v| v.parse().ok())).unwrap_or(0.0);
+    let lon: f64 = args.get(&["lon", "lng", "long", "longitude", "経度"]).and_then(|v| v.parse().ok())
+        .or_else(|| dms(args.get(&["lon_deg", "long_deg"]), args.get(&["lon_min", "long_min"]),
+                        args.get(&["lon_sec", "long_sec"]), args.get(&["lon_dir", "long_dir"])))
+        .or_else(|| args.pos(2).and_then(|v| v.parse().ok()))
+        .or_else(|| args.pos(1).and_then(|v| v.parse().ok())).unwrap_or(0.0);
     let span: Option<f64> = args.get(&["span", "範囲"])
         .and_then(|v| v.parse().ok());
-    let label = args.get(&["label", "ラベル", "mark"]).unwrap_or("");
+    let label_owned;
+    let label = match args.get(&["label", "ラベル"]) { Some(l) => l, None => { label_owned = ctx.title.clone(); &label_owned } };
     let width: u32 = args.get(&["width", "幅"])
-        .and_then(|v| v.parse().ok()).unwrap_or(320).clamp(200, 600);
+        .and_then(|v| v.parse().ok()).unwrap_or(240).clamp(200, 600);
     let height = (width as f64 * 0.6875) as u32;
     let float = args.get(&["float"]).unwrap_or("right");
     let zoom: u32 = if let Some(z) = args.get(&["zoom"]).and_then(|v| v.parse().ok()) {
@@ -2232,29 +2462,92 @@ fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
         width + 8, render_inline(ctx, caption))
 }
 
-/// {{coord}} インライン座標。
+/// {{coord}} インライン座標。十進・度分秒（DMS）・南緯/西経対応。
 fn coord_html(ctx: &RenderCtx, args: &TArgs) -> String {
     let _ = ctx;
-    // 十進形式 {{coord|35.68|139.69}} を主に扱う
-    let lat: Option<f64> = args.get(&["lat", "緯度"]).or_else(|| args.pos(0))
-        .and_then(|v| v.parse().ok());
-    let lon: Option<f64> = args.get(&["lon", "lng", "経度"]).or_else(|| args.pos(1))
-        .and_then(|v| v.parse().ok());
-    match (lat, lon) {
-        (Some(lat), Some(lon)) => format!(
-            "<a href=\"https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map=12/{lat}/{lon}\" class=\"external geo\" rel=\"noopener noreferrer\" target=\"_blank\">北緯{lat}度 東経{lon}度</a>"),
-        _ => String::new(),
+    fn parse_coord(args: &TArgs) -> Option<(f64, f64)> {
+        if let (Some(lat), Some(lon)) = (
+            args.get(&["lat", "緯度"]).and_then(|v| v.parse::<f64>().ok()),
+            args.get(&["lon", "lng", "long", "経度"]).and_then(|v| v.parse::<f64>().ok())) {
+            return Some((lat, lon));
+        }
+        let pos: Vec<&str> = args.positional.iter().map(|s| s.trim())
+            .filter(|s| !s.is_empty()).collect();
+        // DMS: 度|分|秒|N/S|度|分|秒|E/W （秒省略・分省略形も可）
+        let hemi = |v: &str| matches!(v.to_uppercase().as_str(), "N" | "S" | "E" | "W");
+        if pos.len() >= 4 && pos.iter().any(|v| hemi(v)) {
+            let mut nums: Vec<f64> = Vec::new();
+            let mut signs: Vec<f64> = Vec::new();
+            for v in &pos {
+                if hemi(v) {
+                    signs.push(match v.to_uppercase().as_str() { "S" | "W" => -1.0, _ => 1.0 });
+                } else if let Ok(n) = v.parse::<f64>() {
+                    nums.push(n);
+                } else { break; }
+            }
+            if signs.len() >= 2 && nums.len() >= 2 {
+                let half = nums.len() / 2;
+                let dms = |a: &[f64]| a.first().copied().unwrap_or(0.0)
+                    + a.get(1).copied().unwrap_or(0.0) / 60.0
+                    + a.get(2).copied().unwrap_or(0.0) / 3600.0;
+                return Some((dms(&nums[..half]) * signs[0], dms(&nums[half..]) * signs[1]));
+            }
+        }
+        match (pos.first().and_then(|v| v.parse::<f64>().ok()),
+               pos.get(1).and_then(|v| v.parse::<f64>().ok())) {
+            (Some(lat), Some(lon)) => Some((lat, lon)),
+            _ => None,
+        }
+    }
+    match parse_coord(args) {
+        Some((lat, lon)) => {
+            let lat_label = if lat < 0.0 { format!("南緯{}度", lat.abs()) } else { format!("北緯{lat}度") };
+            let lon_label = if lon < 0.0 { format!("西経{}度", lon.abs()) } else { format!("東経{lon}度") };
+            format!("<a href=\"https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map=12/{lat}/{lon}\" class=\"external geo\" rel=\"noopener noreferrer\" target=\"_blank\"><span class=\"latitude\">{lat_label}</span> <span class=\"longitude\">{lon_label}</span></a>")
+        }
+        None => String::new(),
     }
 }
 
-/// {{Navbox}} テンプレート。
+/// {{Navbox}} テンプレート。本家引数: name/title/state/border=child/
+        // above/below/image/groupN/listN（child・subgroupは枠なし・トグルなし）
 fn navbox_template_html(ctx: &RenderCtx, args: &TArgs) -> String {
-    let title = args.get(&["title", "題名", "name"]).unwrap_or("");
-    let mut s = format!(
-        "<nav class=\"ssr-navbox\"><p class=\"ssr-navbox-head\">\
-         <span class=\"ssr-navbox-title\">{}</span>\
-         <button type=\"button\" class=\"ssr-navbox-toggle\" aria-expanded=\"true\">[隠す]</button></p><table><tbody>",
-        render_inline(ctx, title));
+    let child = args.pos(0).map(|v| v == "child" || v == "subgroup").unwrap_or(false)
+        || matches!(args.get(&["border"]), Some("child" | "none"));
+    let title = args.get(&["title", "題名"]).unwrap_or("");
+    let name = args.get(&["name"]).unwrap_or("");
+    let state = args.get(&["state"]).unwrap_or("");
+    let collapsed = state == "collapsed";
+    let mut s = String::new();
+    if child {
+        s.push_str("<nav class=\"ssr-navbox ssr-navbox-child\"><table><tbody>");
+        if !title.is_empty() {
+            s.push_str(&format!("<tr><th colspan=\"2\" class=\"ssr-navbox-child-title\">{}</th></tr>", render_inline(ctx, title)));
+        }
+    } else {
+        // 本家navbar「表・話・編・歴」
+        let navbar = if name.is_empty() || state == "plain" || state == "off" {
+            String::new()
+        } else {
+            format!("<span class=\"ssr-navbox-navbar\">[<a href=\"/wiki/{}\">表</a>・<a href=\"/wiki/{}\">話</a>・<a href=\"/wiki/{}\">編</a>・<a href=\"/wiki/{}\">歴</a>]</span>",
+                encode_uri_component(&format!("Template:{}", name.replace(' ', "_"))),
+                encode_uri_component(&format!("Template・ノート:{}", name.replace(' ', "_"))),
+                encode_uri_component(&format!("Template:{}", name.replace(' ', "_"))),
+                encode_uri_component(&format!("Template:{}", name.replace(' ', "_"))))
+        };
+        let toggle = if state == "plain" || state == "off" { String::new() } else {
+            format!("<button type=\"button\" class=\"ssr-navbox-toggle\" aria-expanded=\"{}\">{}</button>",
+                if collapsed { "false" } else { "true" },
+                if collapsed { "[表示]" } else { "[隠す]" })
+        };
+        s.push_str(&format!(
+            "<nav class=\"ssr-navbox\"><p class=\"ssr-navbox-head\">{navbar}<span class=\"ssr-navbox-title\">{}</span>{toggle}</p><table{}><tbody>",
+            render_inline(ctx, title),
+            if collapsed { " hidden" } else { "" }));
+    }
+    if let Some(above) = args.get(&["above"]) {
+        s.push_str(&format!("<tr><td colspan=\"2\" class=\"ssr-navbox-above\">{}</td></tr>", render_inline(ctx, above)));
+    }
     for n in 1..=20 {
         let group = args.get(&[&format!("group{n}")]);
         let list = args.get(&[&format!("list{n}")]);
@@ -2264,8 +2557,13 @@ fn navbox_template_html(ctx: &RenderCtx, args: &TArgs) -> String {
                 render_inline(ctx, g), render_inline(ctx, l))),
             (None, Some(l)) => s.push_str(&format!(
                 "<tr><td colspan=\"2\">{}</td></tr>", render_inline(ctx, l))),
+            (Some(g), None) => s.push_str(&format!(
+                "<tr><th scope=\"row\">{}</th><td></td></tr>", render_inline(ctx, g))),
             _ => {}
         }
+    }
+    if let Some(below) = args.get(&["below"]) {
+        s.push_str(&format!("<tr><td colspan=\"2\" class=\"ssr-navbox-below\">{}</td></tr>", render_inline(ctx, below)));
     }
     s.push_str("</tbody></table></nav>");
     s
