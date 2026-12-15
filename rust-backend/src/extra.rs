@@ -2520,6 +2520,9 @@ async fn act_list_deletion_requests(app: &Shared, args: &Value) -> R<Value> {
     let status = arg_str(args, "status");
     let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
     let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
+    // 埋め込みコメントもページネーション（既定100件、賛成/反対の集計は全件分）
+    let (comments_limit, comments_offset) =
+        embedded_page_params(args, "comments", 100, 1000);
     let rows = app.query("SELECT * FROM deletion_requests ORDER BY created_at DESC", &[]).await?;
     let mut out = Vec::new();
     for r in &rows {
@@ -2540,7 +2543,10 @@ async fn act_list_deletion_requests(app: &Shared, args: &Value) -> R<Value> {
             "created_at": iso(r.get("created_at")),
             "concluded_at": iso_opt(r.get("concluded_at")),
             "support": support, "oppose": oppose,
-            "comments": comments.iter().map(|c| json!({
+            "comments_total": comments.len(),
+            "comments_limit": comments_limit,
+            "comments_offset": comments_offset,
+            "comments": comments.iter().skip(comments_offset).take(comments_limit).map(|c| json!({
                 "id": c.get::<_, i64>("id"), "muse_name": s(c, "muse_name"),
                 "stance": s(c, "stance"), "body": s(c, "body"),
                 "created_at": iso(c.get("created_at")),

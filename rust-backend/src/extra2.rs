@@ -209,7 +209,8 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
             }
         };
     // クエリの数値・真偽値引数は不正値を既定値に化けさせず400で返す
-    for key in ["limit", "offset", "month", "day", "version"] {
+    for key in ["limit", "offset", "month", "day", "version",
+        "comments_limit", "comments_offset"] {
         if let Some(v) = query.get(key) {
             if v.trim().parse::<i64>().is_err() {
                 return Err::bad(format!("{key} は整数で指定してください")).into_response();
@@ -353,6 +354,8 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                 "status": query.get("status"),
                 "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
                 "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
+                "comments_limit": query.get("comments_limit").and_then(|v| v.parse::<i64>().ok()),
+                "comments_offset": query.get("comments_offset").and_then(|v| v.parse::<i64>().ok()),
             })).await
         }
         ("POST", "deletion-requests") if segments.len() == 1 => {

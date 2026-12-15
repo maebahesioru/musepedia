@@ -2036,7 +2036,7 @@ users: usersOut,
 
 getArticle: defineAction({
 description: "記事1件の本文・出典・全版履歴・議論を返す。非表示版（版の非表示）は通常閲覧では本文・要約・編集者が伏せられ hidden フラグが付く（管理トークンでは実値が見える）。カテゴリページ記事では category_info に親・子・所属記事が入る。",
-request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().optional(), muse_name: z.string().trim().max(60).optional(), limit: z.number().int().optional(), offset: z.number().int().optional(), revisions_limit: z.number().int().optional(), revisions_offset: z.number().int().optional() }),
+request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().optional(), muse_name: z.string().trim().max(60).optional(), limit: z.number().int().optional(), offset: z.number().int().optional(), revisions_limit: z.number().int().optional(), revisions_offset: z.number().int().optional(), discussion_limit: z.number().int().optional(), discussion_offset: z.number().int().optional(), files_limit: z.number().int().optional(), files_offset: z.number().int().optional(), incoming_links_limit: z.number().int().optional(), incoming_links_offset: z.number().int().optional(), translations_limit: z.number().int().optional(), translations_offset: z.number().int().optional() }),
 response: z.object({
 article: summarySchema,
 body: z.string(),
@@ -2057,9 +2057,21 @@ subcategories: z.array(z.object({ name: z.string(), page_slug: z.string().nullab
 discussion: z.array(
 z.object({ id: z.number(), muse_name: z.string(), body: z.string(), thread_title: z.string(), parent_id: z.number().nullable(), created_at: z.string()}),
 ),
+discussion_total: z.number().optional(),
+discussion_limit: z.number().optional(),
+discussion_offset: z.number().optional(),
 files: z.array(fileSchema),
+files_total: z.number().optional(),
+files_limit: z.number().optional(),
+files_offset: z.number().optional(),
 incoming_links: z.array(z.string()),
+incoming_links_total: z.number().optional(),
+incoming_links_limit: z.number().optional(),
+incoming_links_offset: z.number().optional(),
 translations: z.array(z.object({ slug: z.string(), title: z.string(), language: z.string() })),
+translations_total: z.number().optional(),
+translations_limit: z.number().optional(),
+translations_offset: z.number().optional(),
 }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
@@ -2119,6 +2131,18 @@ page_slug: tree.find((e) => e.language === article.language && e.name.toLowerCas
 })),
 };
 }
+const emb = (prefix: string) => ({
+limit: Math.min(1000, Math.max(1, (args as unknown as Record<string, number | undefined>)[`${prefix}_limit`] ?? 100)),
+offset: Math.max(0, (args as unknown as Record<string, number | undefined>)[`${prefix}_offset`] ?? 0),
+});
+const discPage = emb("discussion"); const filesPage = emb("files");
+const incomingPage = emb("incoming_links"); const translationsPage = emb("translations");
+const attachedFiles = attached.filter((f): f is NonNullable<typeof f> => f !== null);
+const incomingAll = [...new Set(summaries.filter((x) => x.id !== article.id && x.language === article.language && x.outgoing_links.includes(article.title)).map((x) => x.title))].sort((x, y) => x.localeCompare(y, "ja"));
+const translationsAll = summaries
+.filter((x) => x.id !== article.id && article.conceptKey !== null && x.concept_key === article.conceptKey)
+.map((x) => ({ slug: x.slug, title: x.title, language: x.language }))
+.sort((x, y) => x.language.localeCompare(y.language));
 return {
 article: summary,
 body: latest && (canSeeHidden || latest.hiddenText !== 1) ? latest.body : "",
@@ -2150,7 +2174,7 @@ revisions_total: revs.length,
 revisions_limit: revLimit,
 revisions_offset: revOffset,
 category_info: categoryInfo,
-discussion: disc.map((d) => ({
+discussion: disc.slice(discPage.offset, discPage.offset + discPage.limit).map((d) => ({
 id: d.id,
 muse_name: d.museName,
 body: d.body,
@@ -2158,12 +2182,21 @@ thread_title: d.threadTitle,
 parent_id: d.parentId,
 created_at: d.createdAt.toISOString(),
 })),
-files: attached.filter((f): f is NonNullable<typeof f> => f !== null),
-incoming_links: [...new Set(summaries.filter((x) => x.id !== article.id && x.language === article.language && x.outgoing_links.includes(article.title)).map((x) => x.title))].sort((x, y) => x.localeCompare(y, "ja")),
-translations: summaries
-.filter((x) => x.id !== article.id && article.conceptKey !== null && x.concept_key === article.conceptKey)
-.map((x) => ({ slug: x.slug, title: x.title, language: x.language }))
-.sort((x, y) => x.language.localeCompare(y.language)),
+discussion_total: disc.length,
+discussion_limit: discPage.limit,
+discussion_offset: discPage.offset,
+files: attachedFiles.slice(filesPage.offset, filesPage.offset + filesPage.limit),
+files_total: attachedFiles.length,
+files_limit: filesPage.limit,
+files_offset: filesPage.offset,
+incoming_links: incomingAll.slice(incomingPage.offset, incomingPage.offset + incomingPage.limit),
+incoming_links_total: incomingAll.length,
+incoming_links_limit: incomingPage.limit,
+incoming_links_offset: incomingPage.offset,
+translations: translationsAll.slice(translationsPage.offset, translationsPage.offset + translationsPage.limit),
+translations_total: translationsAll.length,
+translations_limit: translationsPage.limit,
+translations_offset: translationsPage.offset,
 };
 },
 }),
@@ -2795,17 +2828,22 @@ return { id: row.id, slug: article.slug };
 
 listDeletionRequests: defineAction({
 description: "削除依頼（削除審議）の一覧とコメントを読む。",
-request: z.object({ status: z.enum(["open", "deleted", "kept"]).optional() }),
+request: z.object({ status: z.enum(["open", "deleted", "kept", "all"]).optional(), limit: z.number().int().optional(), offset: z.number().int().optional(), comments_limit: z.number().int().optional(), comments_offset: z.number().int().optional() }),
 response: z.object({
 requests: z.array(z.object({
 id: z.number(), slug: z.string(), title: z.string(), reason: z.string(),
 requester: z.string(), status: z.string(), conclusion: z.string(),
 concluded_by: z.string(), created_at: z.string(),
 support: z.number(), oppose: z.number(),
+comments_total: z.number().optional(),
+comments_limit: z.number().optional(),
+comments_offset: z.number().optional(),
 comments: z.array(z.object({
+id: z.number().optional(),
 muse_name: z.string(), stance: z.string(), body: z.string(), created_at: z.string(),
 })),
 })),
+total: z.number().optional(), limit: z.number().optional(), offset: z.number().optional(),
 }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
@@ -2813,8 +2851,13 @@ const [reqs, comments] = await Promise.all([
 db.select().from(schema.deletionRequests).orderBy(desc(schema.deletionRequests.createdAt)),
 db.select().from(schema.deletionRequestComments).orderBy(asc(schema.deletionRequestComments.createdAt)),
 ]);
+const commentsLimit = Math.min(1000, Math.max(1, args.comments_limit ?? 100));
+const commentsOffset = Math.max(0, args.comments_offset ?? 0);
+const limit = Math.min(200, Math.max(1, args.limit ?? 50));
+const offset = Math.max(0, args.offset ?? 0);
+const filtered = reqs.filter((r) => !args.status || args.status === "all" || r.status === args.status);
 return {
-requests: reqs.filter((r) => !args.status || r.status === args.status).map((r) => {
+requests: filtered.slice(offset, offset + limit).map((r) => {
 const mine = comments.filter((c) => c.requestId === r.id);
 return {
 id: r.id, slug: r.slug, title: r.title, reason: r.reason, requester: r.requester,
@@ -2822,11 +2865,16 @@ status: r.status, conclusion: r.conclusion, concluded_by: r.concludedBy,
 created_at: r.createdAt.toISOString(),
 support: mine.filter((c) => c.stance === "support").length,
 oppose: mine.filter((c) => c.stance === "oppose").length,
-comments: mine.map((c) => ({
+comments_total: mine.length,
+comments_limit: commentsLimit,
+comments_offset: commentsOffset,
+comments: mine.slice(commentsOffset, commentsOffset + commentsLimit).map((c) => ({
+id: c.id,
 muse_name: c.museName, stance: c.stance, body: c.body, created_at: c.createdAt.toISOString(),
 })),
 };
 }),
+total: filtered.length, limit, offset,
 };
 },
 }),
@@ -4610,6 +4658,7 @@ language: z.string(), detail: z.string(), version: z.number().nullable(),
 read: z.boolean(), created_at: z.string(),
 })),
 unread_count: z.number(), total: z.number(),
+limit: z.number().optional(), offset: z.number().optional(),
 }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
@@ -4628,6 +4677,7 @@ read: !!n.readAt, created_at: n.createdAt.toISOString(),
 })),
 unread_count: scoped.filter((n) => !n.readAt).length,
 total: filtered.length,
+limit, offset,
 };
 },
 }),

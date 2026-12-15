@@ -408,6 +408,11 @@ const ARG_TYPES: &[(&str, &str)] = &[
     ("categories", "array"), ("translation_of", "string"), ("short_description", "string"),
     ("month", "integer"), ("day", "integer"),
     ("revisions_limit", "integer"), ("revisions_offset", "integer"),
+    ("discussion_limit", "integer"), ("discussion_offset", "integer"),
+    ("files_limit", "integer"), ("files_offset", "integer"),
+    ("incoming_links_limit", "integer"), ("incoming_links_offset", "integer"),
+    ("translations_limit", "integer"), ("translations_offset", "integer"),
+    ("comments_limit", "integer"), ("comments_offset", "integer"),
     ("edit_summary", "string"), ("conclusion", "string"),
     ("caption", "string"), ("description", "string"),
     ("source_label", "string"), ("license", "string"),
@@ -484,6 +489,16 @@ fn page_params(args: &Value, default_limit: i64, max_limit: i64) -> (usize, usiz
 fn paginate<T>(items: Vec<T>, limit: usize, offset: usize) -> (Vec<T>, usize) {
     let total = items.len();
     (items.into_iter().skip(offset).take(limit).collect(), total)
+}
+/// getArticle埋め込み一覧（discussion/files/incoming_links/translations）の
+/// ページ指定。`<prefix>_limit`/`<prefix>_offset` で個別に指定する
+/// （共通の limit/offset は版履歴用なので流用しない）。
+fn embedded_page_params(args: &Value, prefix: &str, default_limit: i64, max_limit: i64) -> (usize, usize) {
+    let limit = arg_i64(args, &format!("{prefix}_limit"))
+        .unwrap_or(default_limit).clamp(1, max_limit) as usize;
+    let offset = arg_i64(args, &format!("{prefix}_offset"))
+        .unwrap_or(0).max(0) as usize;
+    (limit, offset)
 }
 fn short_code(id: i64) -> String {
     const B62: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
@@ -2022,6 +2037,30 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
         list
     };
     // 世代内の同一版なら派生メタの summary を再利用する
+    // 埋め込み一覧のページネーション（既定100件）。files は描画HTML用に
+    // 全件を保持し、返却分だけ切り取る（画像が消えないように）。
+    let (disc_limit, disc_offset) = embedded_page_params(args, "discussion", 100, 1000);
+    let discussion_total = disc.len();
+    let discussion: Vec<Value> = disc.iter().skip(disc_offset).take(disc_limit).map(|d| json!({
+        "id": d.get::<_, i64>("id"), "muse_name": s(d, "muse_name"), "body": s(d, "body"),
+        "thread_title": s(d, "thread_title"), "parent_id": d.get::<_, Option<i64>>("parent_id"),
+        "created_at": iso(d.get("created_at")),
+    })).collect();
+    let (files_limit, files_offset) = embedded_page_params(args, "files", 100, 1000);
+    let files_total = files.len();
+    let files_page: Vec<Value> = files.iter().skip(files_offset).take(files_limit).cloned().collect();
+    let incoming_all: Vec<String> = snap.derived.incoming_titles.get(&art.title)
+        .map(|v| v.iter().filter(|(id, _)| *id != art.id)
+            .map(|(_, t)| t.clone()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let (incoming_limit, incoming_offset) =
+        embedded_page_params(args, "incoming_links", 100, 1000);
+    let (incoming_links, incoming_links_total) =
+        paginate(incoming_all, incoming_limit, incoming_offset);
+    let (translations_limit, translations_offset) =
+        embedded_page_params(args, "translations", 100, 1000);
+    let (translations, translations_total) =
+        paginate(translations, translations_limit, translations_offset);
     let article_summary = snap.derived.by_id.get(&art.id)
         .map(|i| &arts[*i])
         .filter(|a| a.version == art.version && a.updated_at == art.updated_at)
@@ -2038,17 +2077,22 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
         "revisions_limit": rev_limit,
         "revisions_offset": rev_offset,
         "category_info": category_info,
-        "discussion": disc.iter().map(|d| json!({
-            "id": d.get::<_, i64>("id"), "muse_name": s(d, "muse_name"), "body": s(d, "body"),
-            "thread_title": s(d, "thread_title"), "parent_id": d.get::<_, Option<i64>>("parent_id"),
-            "created_at": iso(d.get("created_at")),
-        })).collect::<Vec<_>>(),
-        "files": files,
-        "incoming_links": snap.derived.incoming_titles.get(&art.title)
-            .map(|v| v.iter().filter(|(id, _)| *id != art.id)
-                .map(|(_, t)| t.clone()).collect::<Vec<_>>())
-            .unwrap_or_default(),
+        "discussion": discussion,
+        "discussion_total": discussion_total,
+        "discussion_limit": disc_limit,
+        "discussion_offset": disc_offset,
+        "files": files_page,
+        "files_total": files_total,
+        "files_limit": files_limit,
+        "files_offset": files_offset,
+        "incoming_links": incoming_links,
+        "incoming_links_total": incoming_links_total,
+        "incoming_links_limit": incoming_limit,
+        "incoming_links_offset": incoming_offset,
         "translations": translations,
+        "translations_total": translations_total,
+        "translations_limit": translations_limit,
+        "translations_offset": translations_offset,
     }))
 }
 /// 本文だけをサーバー描画する（旧版表示・議論・ガイド等の非記事本文用）。
@@ -3016,7 +3060,7 @@ async fn rest_action(
 struct Tool { name: &'static str, description: &'static str, write: bool, required: &'static [&'static str], action: &'static str }
 const TOOLS: &[Tool] = &[
     Tool { name: "list_articles", description: "記事一覧・検索・カテゴリ別一覧を返す（読み取り）。", write: false, required: &[], action: "__list_articles" },
-    Tool { name: "read_article", description: "記事の本文・出典・議論・他言語版リンクを読む（読み取り）。", write: false, required: &["slug"], action: "getArticle" },
+    Tool { name: "read_article", description: "記事の本文・出典・議論・他言語版リンクを読む（読み取り。埋め込み一覧は revisions_/discussion_/files_/incoming_links_/translations_ の limit/offset でページネーション、total付き）。", write: false, required: &["slug"], action: "getArticle" },
     Tool { name: "list_revisions", description: "記事の版履歴を読む（読み取り、limit/offsetでページネーション、既定50件・total付き）。", write: false, required: &["slug"], action: "listRevisions" },
     Tool { name: "create_article", description: "新しい記事を作成する（出典1件以上必須、languageで言語コード指定可、short_descriptionで短い説明文も設定可、Bearer必須）。", write: true, required: &["title", "category", "summary", "body", "sources"], action: "createArticle" },
     Tool { name: "edit_article", description: "記事を改訂する（旧版は履歴に残る、出典必須、short_descriptionで短い説明文も更新可、Bearer必須）。base_versionで編集競合検出。", write: true, required: &["slug", "body", "sources", "edit_summary"], action: "updateArticle" },
@@ -3119,6 +3163,11 @@ fn tool_schema_properties(tool: &Tool) -> Value {
         ("categories", "array"), ("translation_of", "string"), ("short_description", "string"),
         ("month", "integer"), ("day", "integer"),
         ("revisions_limit", "integer"), ("revisions_offset", "integer"),
+    ("discussion_limit", "integer"), ("discussion_offset", "integer"),
+    ("files_limit", "integer"), ("files_offset", "integer"),
+    ("incoming_links_limit", "integer"), ("incoming_links_offset", "integer"),
+    ("translations_limit", "integer"), ("translations_offset", "integer"),
+    ("comments_limit", "integer"), ("comments_offset", "integer"),
         ("edit_summary", "string"), ("conclusion", "string"),
         ("caption", "string"), ("description", "string"),
         ("source_label", "string"), ("license", "string"),
@@ -6208,8 +6257,22 @@ async fn main() {
                 rest_action(&app, &headers, addr, "createArticle", body).await
             }))
         .route("/api/articles/{slug}", get(
-            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>| async move {
-                rest_action(&app, &headers, addr, "getArticle", json!({ "slug": slug })).await
+            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
+                rest_action(&app, &headers, addr, "getArticle", json!({
+                    "slug": slug,
+                    "limit": q_i64(&q, "limit")?,
+                    "offset": q_i64(&q, "offset")?,
+                    "revisions_limit": q_i64(&q, "revisions_limit")?,
+                    "revisions_offset": q_i64(&q, "revisions_offset")?,
+                    "discussion_limit": q_i64(&q, "discussion_limit")?,
+                    "discussion_offset": q_i64(&q, "discussion_offset")?,
+                    "files_limit": q_i64(&q, "files_limit")?,
+                    "files_offset": q_i64(&q, "files_offset")?,
+                    "incoming_links_limit": q_i64(&q, "incoming_links_limit")?,
+                    "incoming_links_offset": q_i64(&q, "incoming_links_offset")?,
+                    "translations_limit": q_i64(&q, "translations_limit")?,
+                    "translations_offset": q_i64(&q, "translations_offset")?,
+                })).await
             }).put(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>, JsonBody(mut body)| async move {
                 body["slug"] = json!(slug);
@@ -6433,6 +6496,17 @@ mod ssr_tests {
         assert_eq!(page_params(&json!({}), 100, 1000), (100, 0));
         assert_eq!(page_params(&json!({ "limit": 99999, "offset": -1 }), 100, 1000),
             (1000, 0));
+        // 埋め込み一覧は接頭辞ごとの limit/offset（共通 limit は流用しない）
+        assert_eq!(embedded_page_params(&json!({}), "discussion", 100, 1000), (100, 0));
+        assert_eq!(embedded_page_params(
+            &json!({ "limit": 5, "discussion_limit": 2, "discussion_offset": 3 }),
+            "discussion", 100, 1000), (2, 3));
+        assert_eq!(embedded_page_params(
+            &json!({ "files_limit": 99999, "files_offset": -1 }),
+            "files", 100, 1000), (1000, 0));
+        // 型違いは400（既定値に化けない）
+        assert!(validate_arg_types(&json!({ "discussion_limit": "abc" })).is_err());
+        assert!(validate_arg_types(&json!({ "comments_offset": 1.5 })).is_err());
     }
 
     #[test]
