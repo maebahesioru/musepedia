@@ -1824,18 +1824,18 @@ fn clean_body_for_snippet(body: &str) -> String {
     loop {
         let Some(a) = text.find("<!--") else { break };
         let Some(b) = text[a..].find("-->") else { break };
-        text.replace_range(a..a + b + 3, " ");
+        text.replace_range(a..a + b + 3, "");
     }
     loop {
         let lower = text.to_lowercase();
         let Some(a) = lower.find("<ref") else { break };
         let Some(gt) = text[a..].find('>') else { break };
         if text[a..a + gt].ends_with('/') {
-            text.replace_range(a..a + gt + 1, " ");
+            text.replace_range(a..a + gt + 1, "");
         } else if let Some(b) = lower[a + gt..].find("</ref>") {
-            text.replace_range(a..a + gt + b + 6, " ");
+            text.replace_range(a..a + gt + b + 6, "");
         } else {
-            text.replace_range(a..a + gt + 1, " ");
+            text.replace_range(a..a + gt + 1, "");
         }
     }
     // テンプレート {{…}}（入れ子・{{{引数}}}含む）を深さを見て除去
@@ -1886,7 +1886,7 @@ fn clean_body_for_snippet(body: &str) -> String {
         } else {
             inner.rsplit('|').next().unwrap_or("").to_string()
         };
-        text.replace_range(a..end, &format!(" {label} "));
+        text.replace_range(a..end, if label.is_empty() { " " } else { &label });
     }
     // 外部リンク [https://… ラベル] はラベルだけ、ラベル無しは除去。
     // Markdown の [テキスト](URL) / ![alt](URL) も同様
@@ -1899,14 +1899,14 @@ fn clean_body_for_snippet(body: &str) -> String {
             if let Some(c) = after.find(')') {
                 let label = if a > 0 && text[..a].ends_with('!') { inner.clone() } else { inner.clone() };
                 let start = if a > 0 && text[..a].ends_with('!') { a - 1 } else { a };
-                text.replace_range(start..a + b + 1 + c + 1, &format!(" {label} "));
+                text.replace_range(start..a + b + 1 + c + 1, &label);
                 continue;
             }
         }
         let is_url = ["http://", "https://", "//"].iter().any(|p| inner.starts_with(p));
         if is_url {
             let label = inner.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
-            text.replace_range(a..a + b + 1, &format!(" {label} "));
+            text.replace_range(a..a + b + 1, if label.is_empty() { " " } else { &label });
         } else {
             // 通常の角括弧はそのまま残し、次を探すため一時的に退避する
             text.replace_range(a..a + 1, "\u{1}");
@@ -1993,14 +1993,14 @@ mod snippet_tests {
         let body = "'''Model Context Protocol'''（略称'''MCP'''）は、[[人工知能]]の''標準''である。\
                     &apos;&apos;&apos;iOS&apos;&apos;&apos;も対象。don't はそのまま。";
         let plain = clean_body_for_snippet(body);
-        assert_eq!(plain, "Model Context Protocol（略称MCP）は、 人工知能 の標準である。iOSも対象。don't はそのまま。");
+        assert_eq!(plain, "Model Context Protocol（略称MCP）は、人工知能の標準である。iOSも対象。don't はそのまま。");
     }
     #[test]
     fn strips_templates_headings_refs_and_embeds() {
         let body = "{{Infobox|名前={{入れ子}}}}\n== 概要 ==\n本文<ref>出典</ref>です。\
                     [[ファイル:例.jpg|thumb|キャプション]] [[カテゴリ:技術]] [https://example.com 公式] 終わり。";
         let plain = clean_body_for_snippet(body);
-        assert_eq!(plain, "概要 本文 です。 公式 終わり。");
+        assert_eq!(plain, "概要 本文です。 公式 終わり。");
     }
 }
 fn collect_search_terms(node: &SearchNode, out: &mut Vec<String>) {
