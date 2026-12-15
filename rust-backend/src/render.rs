@@ -1499,11 +1499,19 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     let color = INFOBOX_COLORS.iter().find(|(k, _)| *k == name)
         .map(|(_, c)| *c);
     let child = matches!(args.get(&["child"]), Some("yes" | "true" | "1"));
+    let military = ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name);
+    // 本家は combatant3 等があると3列対比になる
+    let cols = if military && ["combatant3", "commander3", "strength3", "units3", "casualties3"]
+        .iter().any(|k| args.get(&[k]).is_some()) { 3 } else { 2 };
     let mut s = String::new();
     if child {
         s.push_str("<table class=\"infobox infobox-child\"><tbody>");
     } else {
-        s.push_str("<table class=\"infobox\"><tbody>");
+        s.push_str(if military {
+            "<table class=\"infobox infobox-military\"><tbody>"
+        } else {
+            "<table class=\"infobox\"><tbody>"
+        });
         // 種別色はCSS変数で渡す。インライン背景色のままだとダークモードで
         // 明るい文字色と淡色背景が同化して見出しが読めなくなるため、
         // theme.css側でダーク時に色を暗く混ぜ直す。
@@ -1512,8 +1520,16 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             None => ("infobox-title", String::new()),
         };
         s.push_str(&format!(
-            "<tr><th colspan=\"2\" class=\"{cls}\"{style}>{}</th></tr>",
+            "<tr><th colspan=\"{cols}\" class=\"{cls}\"{style}>{}</th></tr>",
             render_inline(ctx, &heading)));
+        // 本家: partof は見出し直下に灰色・中央寄せの全幅行（例「三十年戦争中」）
+        if military {
+            if let Some(partof) = args.get(&["partof", "戦争"]) {
+                s.push_str(&format!(
+                    "<tr><td colspan=\"{cols}\" class=\"infobox-subheader\">{}</td></tr>",
+                    render_inline(ctx, partof)));
+            }
+        }
     }
     // 画像（image/画像/国旗、image2/画像2）
     for (img_keys, cap_keys) in [
@@ -1529,7 +1545,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                     .map(|n| n.clamp(40, 400));
                 let width_attr = size.map(|n| format!(" width=\"{n}\"")).unwrap_or_default();
                 s.push_str(&format!(
-                    "<tr><td colspan=\"2\" class=\"infobox-image\"><a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\"{} loading=\"lazy\" decoding=\"async\" /></a>",
+                    "<tr><td colspan=\"{cols}\" class=\"infobox-image\"><a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\"{} loading=\"lazy\" decoding=\"async\" /></a>",
                     encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_"))),
                     esc_html(&f.url), esc_html(caption), width_attr));
                 // 見出しと同一の説明は重複表示になるため出さない
@@ -1541,13 +1557,12 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                 s.push_str("</td></tr>");
             } else if !caption.is_empty() {
                 s.push_str(&format!(
-                    "<tr><td colspan=\"2\" class=\"infobox-caption\">{}</td></tr>",
+                    "<tr><td colspan=\"{cols}\" class=\"infobox-caption\">{}</td></tr>",
                     render_inline(ctx, caption)));
             }
         }
     }
     let rows = infobox_rows(name, args);
-    let military = ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name);
     if military {
         s.push_str(&military_rows_html(ctx, &rows));
     } else {
@@ -1572,7 +1587,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     }
     if let Some(below) = args.get(&["below", "下部", "footnote", "脚注"]) {
         s.push_str(&format!(
-            "<tr><td colspan=\"2\" class=\"infobox-below\">{}</td></tr>",
+            "<tr><td colspan=\"{cols}\" class=\"infobox-below\">{}</td></tr>",
             render_inline(ctx, below)));
     }
     s.push_str("</tbody></table>");
@@ -1623,7 +1638,22 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
     // 順序表で安定ソート
     let rank = |k: &str| order.iter().position(|o| *o == k).unwrap_or(usize::MAX);
     fields.sort_by_key(|(k, _, i)| (rank(k), *i));
+    // 軍事紛争の正式フィールドはキー名のまま渡す。ここで日本語ラベルへ
+    // 変換すると combatant1/2 が両方「衝突した勢力」になって区別できず、
+    // military_rows_html の2列対比が効かず同じラベルの行が2つ並んでいた。
+    let military = ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name);
+    const MILITARY_FIELD_KEYS: &[&str] = &[
+        "partof", "date", "place", "casus", "result", "status", "territory", "notes",
+        "combatant1", "combatant2", "combatant3",
+        "commander1", "commander2", "commander3",
+        "strength1", "strength2", "strength3",
+        "units1", "units2", "units3",
+        "casualties1", "casualties2", "casualties3",
+    ];
     let mut rows: Vec<InfoboxRow> = fields.into_iter().map(|(k, v, _)| {
+        if military && MILITARY_FIELD_KEYS.contains(&k.as_str()) {
+            return InfoboxRow::Pair(k, v);
+        }
         let label = INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
             .map(|(_, l)| l.to_string()).unwrap_or(k);
         InfoboxRow::Pair(label, v)
@@ -1662,7 +1692,7 @@ fn decompose_military(mut fields: Vec<(String, String, usize)>)
     let mut combatants: Option<(String, String)> = None;
     for (k, v, i) in fields.drain(..) {
         match k.as_str() {
-            "交戦勢力" | "交戦国" => {
+            "交戦勢力" | "交戦国" | "衝突した勢力" => {
                 let pair = split_pair(&v).or_else(|| {
                     // 括弧外の最後の「と」で分割
                     v.rfind('と').map(|pos| (
@@ -1683,8 +1713,8 @@ fn decompose_military(mut fields: Vec<(String, String, usize)>)
                     out.push(("commander2".into(), b, i));
                 } else { out.push((k, v, i)); }
             }
-            "戦力" | "兵力" | "損害" => {
-                let key = if k == "損害" { "casualties" } else { "strength" };
+            "戦力" | "兵力" | "損害" | "被害者数" => {
+                let key = if k == "損害" || k == "被害者数" { "casualties" } else { "strength" };
                 if let Some((a, b)) = split_pair(&v) {
                     out.push((format!("{key}1"), a, i));
                     out.push((format!("{key}2"), b, i));
@@ -1708,7 +1738,7 @@ fn decompose_military(mut fields: Vec<(String, String, usize)>)
                     } else { out.push((k, v, i)); }
                 } else { out.push((k, v, i)); }
             }
-            "期間" | "時期" => out.push(("date".into(), v, i)),
+            "期間" | "時期" | "時" => out.push(("date".into(), v, i)),
             "場所" | "地域" => out.push(("place".into(), v, i)),
             "結果" => out.push(("result".into(), v, i)),
             "戦争" => out.push(("partof".into(), v, i)),
@@ -1718,7 +1748,10 @@ fn decompose_military(mut fields: Vec<(String, String, usize)>)
     out
 }
 
-/// 軍事紛争の2列対比描画。
+/// 軍事紛争の対比描画。本家 ja Template:Infobox Military Conflict の形式:
+/// partof は見出し直下の全幅行（infobox_html 側）、次に 時／場所／結果 の
+/// ラベル行、続いて 衝突した勢力／指揮官／戦力／部隊／被害者数 の帯見出し＋
+/// 2列（combatant3 等があれば3列）対比。英語版は en 本家のラベル。
 fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
     let get = |label: &str| -> Option<&str> {
         rows.iter().find_map(|r| match r {
@@ -1726,51 +1759,80 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
             _ => None,
         })
     };
-    // ラベル変換後の名前で引く（INFOBOX_LABELS に軍事系が無い場合はキーそのまま）
+    let ja = ctx.lang == "ja";
+    let cols = if ["combatant3", "commander3", "strength3", "units3", "casualties3"]
+        .iter().any(|k| get(k).is_some()) { 3 } else { 2 };
     let mut s = String::new();
-    let mut used: Vec<&str> = Vec::new();
-    for (key, label) in [("partof", "戦争"), ("date", "年月日"), ("place", "場所"),
-                         ("result", "結果"), ("territory", "領土の変化")] {
-        if let Some(v) = get(key).or_else(|| get(label)) {
-            used.push(key); used.push(label);
+    // ラベル行（本家 ja: 時・場所・結果。casus/status/territory はその後）
+    let label_rows: &[(&str, &str, &str)] = &[
+        ("date", "時", "Date"),
+        ("place", "場所", "Location"),
+        ("casus", "発端", "Casus belli"),
+        ("result", "結果", "Result"),
+        ("status", "状況", "Status"),
+        ("territory", "領土の変化", "Territorial changes"),
+    ];
+    for (key, ja_label, en_label) in label_rows {
+        // 旧形式の日本語キー（年月日・場所・結果・領土の変化）も拾う
+        let legacy = match *key {
+            "date" => Some("年月日"),
+            "place" => Some("場所"),
+            "result" => Some("結果"),
+            "territory" => Some("領土の変化"),
+            _ => None,
+        };
+        if let Some(v) = get(key).or_else(|| legacy.and_then(get)) {
+            let label = if ja { ja_label } else { en_label };
             s.push_str(&format!(
-                "<tr><th scope=\"row\">{label}</th><td>{}</td></tr>",
-                render_inline(ctx, v)));
+                "<tr><th scope=\"row\">{label}</th><td colspan=\"{}\">{}</td></tr>",
+                cols - 1, render_inline(ctx, v)));
         }
     }
-    for (base, label) in [("combatant", "交戦勢力"), ("commander", "指揮官"),
-                          ("units", "部隊"), ("strength", "戦力"),
-                          ("casualties", "損害")] {
-        let k1 = format!("{base}1");
-        let k2 = format!("{base}2");
-        let v1 = get(&k1);
-        let v2 = get(&k2);
-        if v1.is_some() || v2.is_some() {
-            // used判定用にキー文字列を保持できないため、ラベルで代用
+    // 帯見出し＋対比列（本家 ja の順序・ラベル）
+    let sections: &[(&str, &str, &str)] = &[
+        ("combatant", "衝突した勢力", "Belligerents"),
+        ("commander", "指揮官", "Commanders and leaders"),
+        ("strength", "戦力", "Strength"),
+        ("units", "部隊", "Units involved"),
+        ("casualties", "被害者数", "Casualties and losses"),
+    ];
+    for (base, ja_label, en_label) in sections {
+        let vals: Vec<Option<&str>> = (1..=cols)
+            .map(|n| get(&format!("{base}{n}"))).collect();
+        if vals.iter().all(|v| v.is_none()) { continue; }
+        let label = if ja { ja_label } else { en_label };
+        s.push_str(&format!(
+            "<tr><th colspan=\"{cols}\" class=\"infobox-header\">{label}</th></tr><tr>"));
+        for v in vals {
             s.push_str(&format!(
-                "<tr><th colspan=\"2\" class=\"infobox-header\">{label}</th></tr>\
-                 <tr><td class=\"infobox-col\">{}</td><td class=\"infobox-col\">{}</td></tr>",
-                v1.map(|v| render_inline(ctx, v)).unwrap_or_default(),
-                v2.map(|v| render_inline(ctx, v)).unwrap_or_default()));
+                "<td class=\"infobox-col\">{}</td>",
+                v.map(|v| render_inline(ctx, v)).unwrap_or_default()));
         }
+        s.push_str("</tr>");
     }
-    // 残りフィールドは通常行
+    // 残りフィールドは通常行（notes は本家どおり備考として末尾）
     const MILITARY_KEYS: &[&str] = &[
-        "partof", "date", "place", "result", "territory",
-        "combatant1", "combatant2", "commander1", "commander2",
-        "units1", "units2", "strength1", "strength2",
-        "casualties1", "casualties2",
+        "partof", "date", "place", "casus", "result", "status", "territory", "notes",
+        "combatant1", "combatant2", "combatant3",
+        "commander1", "commander2", "commander3",
+        "strength1", "strength2", "strength3",
+        "units1", "units2", "units3",
+        "casualties1", "casualties2", "casualties3",
         "戦争", "年月日", "場所", "結果", "領土の変化",
     ];
     for row in rows {
         if let InfoboxRow::Pair(label, value) = row {
             if MILITARY_KEYS.contains(&label.as_str()) { continue; }
             s.push_str(&format!(
-                "<tr><th scope=\"row\">{}</th><td>{}</td></tr>",
-                esc_html(label), render_inline(ctx, value)));
+                "<tr><th scope=\"row\">{}</th><td colspan=\"{}\">{}</td></tr>",
+                esc_html(label), cols - 1, render_inline(ctx, value)));
         }
     }
-    let _ = used;
+    if let Some(notes) = get("notes") {
+        s.push_str(&format!(
+            "<tr><td colspan=\"{cols}\" class=\"infobox-below\">{}</td></tr>",
+            render_inline(ctx, notes)));
+    }
     s
 }
 
@@ -3257,6 +3319,28 @@ mod render_tests {
         assert!(html.contains("don't"), "{html}");
         assert!(!html.contains("&apos;"), "{html}");
         assert!(!html.contains("'''"), "{html}");
+    }
+
+    #[test]
+    fn military_conflict_infobox_matches_honke() {
+        // 本家 ja Template:Infobox Military Conflict: partof全幅行、時/場所/結果、
+        // 衝突した勢力・指揮官・戦力・被害者数の帯＋2列対比
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=リュッツェンの戦い|partof=三十年戦争中|date=1632年|place=リュッツェン|result=スウェーデンの勝利|combatant1=スウェーデン|combatant2=神聖ローマ帝国|commander1=グスタフ|commander2=ヴァレンシュタイン|strength1=19,000|strength2=17,000|casualties1=死亡3,400|casualties2=死傷3,000}}\n\n本文。");
+        assert!(html.contains("infobox-military"), "{html}");
+        assert!(html.contains("infobox-subheader"), "{html}");
+        assert!(html.contains("三十年戦争中"), "{html}");
+        for label in ["時", "場所", "結果", "衝突した勢力", "指揮官", "戦力", "被害者数"] {
+            assert!(html.contains(label), "{label}: {html}");
+        }
+        // 対比列が同じ行に並ぶ（旧バグ: 同じラベルの行が2つ）
+        assert!(html.contains("<td class=\"infobox-col\">スウェーデン</td><td class=\"infobox-col\">神聖ローマ帝国</td>"), "{html}");
+        assert!(!html.contains("交戦勢力"), "{html}");
+        assert!(!html.contains("年月日"), "{html}");
+        // 旧形式（交戦勢力=A 対 B）も分解されて対比になる
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|期間=1904年|交戦勢力=日本 対 ロシア帝国|結果=日本の勝利}}\n\n本文。");
+        assert!(html.contains("<td class=\"infobox-col\">日本</td><td class=\"infobox-col\">ロシア帝国</td>"), "{html}");
     }
 
     #[test]

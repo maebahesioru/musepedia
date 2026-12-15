@@ -937,6 +937,38 @@ header {
 }
 .mw-parser-output.ssr-body table.infobox .infobox-below { text-align: center; font-size: 0.92em; }
 .mw-parser-output.ssr-body table.infobox .infobox-col { width: 50%; vertical-align: top; }
+/* 軍事紛争Infobox（本家 ja Template:Infobox Military Conflict 実測:
+   幅315px、見出し・帯 #c3d6ef、partof行 #dcdcdc中央、セル罫線なし、
+   ラベル列は内容幅） */
+.mw-parser-output.ssr-body table.infobox-military { width: 315px; }
+.mw-parser-output.ssr-body table.infobox-military th,
+.mw-parser-output.ssr-body table.infobox-military td { border: none; }
+.mw-parser-output.ssr-body table.infobox-military th[scope="row"] {
+  width: 1%; white-space: nowrap; padding-right: 0.8em;
+}
+.mw-parser-output.ssr-body table.infobox-military .infobox-header {
+  background: #c3d6ef; color: #202122;
+}
+.mw-parser-output.ssr-body table.infobox-military .infobox-subheader {
+  background: #dcdcdc; color: #202122; text-align: center;
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-military .infobox-header {
+  background: color-mix(in srgb, #c3d6ef 32%, var(--bg)); color: var(--text);
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-military .infobox-subheader {
+  background: color-mix(in srgb, #dcdcdc 25%, var(--bg)); color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-military .infobox-header {
+    background: color-mix(in srgb, #c3d6ef 32%, var(--bg)); color: var(--text);
+  }
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-military .infobox-subheader {
+    background: color-mix(in srgb, #dcdcdc 25%, var(--bg)); color: var(--text);
+  }
+}
+@media (max-width: 767px) {
+  .mw-parser-output.ssr-body table.infobox-military { width: 100%; }
+}
 .mw-parser-output.ssr-body table.infobox.infobox-child {
   float: none; width: 100%; margin: 0; border: none;
 }
