@@ -113,6 +113,19 @@ fn canonical_template(name: &str) -> String {
         "スタブ" | "書きかけ" | "stub" => Some("Stub"),
         "other uses" => Some("otheruses"),
         "further" | "broader" => Some("see also"),
+        "color box" | "colorbox" | "色見本" => Some("color box"),
+        "key press" | "キー" => Some("key press"),
+        "official website" | "公式サイト" => Some("official website"),
+        "hidden begin" => Some("hidden begin"),
+        "hidden end" => Some("hidden end"),
+        "succession box" => Some("succession box"),
+        "party color" | "政党色" => Some("party color"),
+        "authority control" => Some("Authority control"),
+        "harvard citation" | "harvard" => Some("harvard citation"),
+        "election box candidate" => Some("election box candidate"),
+        "sister project" | "sisterproject" => Some("sister project"),
+        "flagcountry" | "flag country" => Some("flagcountry"),
+        "age" | "年齢" => Some("age"),
         _ => None,
     };
     if let Some(a) = alias { return a.to_string(); }
@@ -171,8 +184,10 @@ const HATNOTE_TEMPLATES: &[&str] = &[
 fn is_block_template(name: &str) -> bool {
     is_infobox(name)
         || HATNOTE_TEMPLATES.contains(&name)
-        || ["告知", "要出典", "reflist", "Navbox", "Timeline", "Graph", "Location map",
-            "quote", "cquote", "Multiple issues", "clear", "coord"]
+        || ["告知", "要出典", "reflist", "notelist", "Navbox", "Timeline", "Graph", "Location map",
+            "quote", "cquote", "Multiple issues", "clear", "coord", "succession box",
+            "sister project", "Authority control", "hidden begin", "election box candidate",
+            "harvard citation"]
             .contains(&name)
         || name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ")
         || AMBOX_TEMPLATES.iter().any(|(n, ..)| *n == name)
@@ -757,6 +772,35 @@ fn tex_symbol(cmd: &str) -> Option<&'static str> {
     })
 }
 
+
+/// CSS色として安全な値だけ通す（#rgb/#rrggbb/色名）。不正なら既定値。
+fn valid_color(v: &str, default: &str) -> String {
+    let v = v.trim();
+    let hex = v.strip_prefix('#').map(|h| {
+        (h.len() == 3 || h.len() == 4 || h.len() == 6 || h.len() == 8)
+            && h.chars().all(|c| c.is_ascii_hexdigit())
+    }).unwrap_or(false);
+    if hex || (!v.is_empty() && v.chars().all(|c| c.is_ascii_alphabetic())) {
+        v.to_string()
+    } else {
+        default.to_string()
+    }
+}
+
+/// 政党色（ja.wikipedia.org Template:Party color の主要政党値。未定義は #F8F9FA）。
+fn party_color_hex(name: &str) -> &'static str {
+    match name.trim() {
+        "自由民主党" | "自民党" | "自民" | "Liberal Democratic Party (Japan)" => "#3CA324",
+        "立憲民主党" | "立憲民主党 (日本 2020)" | "立民"
+        | "Constitutional Democratic Party of Japan" => "#00469C",
+        "日本維新の会" | "維新" => "#B8CE43",
+        "公明党" | "公明" => "#F95580",
+        "日本共産党" | "共産" => "#DB001C",
+        "民主党 (日本 1998-2016)" => "#CE2029",
+        _ => "#F8F9FA",
+    }
+}
+
 /// テンプレート1件の描画。inner は {{ }} の内側。
 fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
     let parts = ssr_split_template_parts(inner);
@@ -862,10 +906,16 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         "Navbox" => navbox_template_html(ctx, &args),
         "quote" | "cquote" => {
             let text = args.get(&["text", "本文"]).or_else(|| args.pos(0)).unwrap_or("");
-            let author = args.get(&["author", "出典", "source"]).unwrap_or("");
+            let author = args.get(&["author", "著者"]).or_else(|| args.pos(1)).unwrap_or("");
+            let source = args.get(&["source", "出典"]).or_else(|| args.pos(2)).unwrap_or("");
             let mut s = format!("<blockquote><p>{}</p>", render_inline(ctx, text));
-            if !author.is_empty() {
-                s.push_str(&format!("<footer>{}</footer>", render_inline(ctx, author)));
+            if !author.is_empty() || !source.is_empty() {
+                let mut foot = render_inline(ctx, author);
+                if !source.is_empty() {
+                    if !foot.is_empty() { foot.push_str("、"); }
+                    foot.push_str(&render_inline(ctx, source));
+                }
+                s.push_str(&format!("<footer>{foot}</footer>"));
             }
             s.push_str("</blockquote>");
             s
@@ -876,7 +926,7 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             format!("<span class=\"flagicon\">{}</span>", esc_html(code))
         }
         "chem" => {
-            let f = args.pos(0).unwrap_or("");
+            let f = args.positional.join("");
             let mut s = String::new();
             for c in f.chars() {
                 if c.is_ascii_digit() { s.push_str(&format!("<sub>{c}</sub>")); }
@@ -886,14 +936,53 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         }
         "math" => render_math(args.pos(0).unwrap_or(""), false),
         "convert" | "変換" => {
-            // {{convert|値|単位}} 簡易表示
+            // {{convert|値|変換元|変換先}} 主要単位の換算（本家形式: 値 単位 (換算値 単位)）
             let v = args.pos(0).unwrap_or("");
-            let unit = args.pos(1).unwrap_or("");
-            format!("{} {}", esc_html(v), esc_html(unit)).trim().to_string()
+            let from = args.pos(1).unwrap_or("");
+            let to = args.pos(2).unwrap_or("");
+            let num: Option<f64> = v.replace(',', "").parse().ok();
+            let factor = match (from, to) {
+                ("km", "mi") => Some(0.621_371), ("mi", "km") => Some(1.609_344),
+                ("m", "ft") => Some(3.280_84), ("ft", "m") => Some(0.3048),
+                ("cm", "in") => Some(0.393_701), ("in", "cm") => Some(2.54),
+                ("kg", "lb") => Some(2.204_62), ("lb", "kg") => Some(0.453_592),
+                ("g", "oz") => Some(0.035_274), ("oz", "g") => Some(28.349_5),
+                ("ha", "acre") => Some(2.471_05), ("acre", "ha") => Some(0.404_686),
+                ("km2", "sqmi") => Some(0.386_102), ("sqmi", "km2") => Some(2.589_99),
+                ("L", "gal") | ("l", "gal") => Some(0.264_172),
+                ("gal", "L") | ("gal", "l") => Some(3.785_41),
+                _ => None,
+            };
+            match (num, factor) {
+                (Some(n), Some(f)) if !to.is_empty() => {
+                    let converted = n * f;
+                    let shown = if converted.fract() == 0.0 {
+                        format!("{}", converted as i64)
+                    } else {
+                        format!("{converted:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+                    };
+                    format!("{} {} ({} {})", esc_html(v), esc_html(from), shown, esc_html(to))
+                }
+                _ if from == "°C" && to == "°F" => match num {
+                    Some(n) => format!("{} °C ({} °F)", esc_html(v), (n * 9.0 / 5.0 + 32.0).round() as i64),
+                    None => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
+                },
+                _ if from == "°F" && to == "°C" => match num {
+                    Some(n) => format!("{} °F ({} °C)", esc_html(v), ((n - 32.0) * 5.0 / 9.0).round() as i64),
+                    None => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
+                },
+                _ => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
+            }
         }
         "lang" => {
+            let code = args.pos(0).unwrap_or("");
             let text = args.pos(1).or_else(|| args.pos(0)).unwrap_or("");
-            render_inline(ctx, text)
+            if code.chars().all(|c| c.is_ascii_alphabetic() || c == '-') && !code.is_empty() {
+                format!("<span lang=\"{}\" xml:lang=\"{}\">{}</span>",
+                    esc_html(code), esc_html(code), render_inline(ctx, text))
+            } else {
+                render_inline(ctx, text)
+            }
         }
         "ruby" => {
             let base = args.pos(0).unwrap_or("");
@@ -903,6 +992,205 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         "ISBN" => {
             let isbn = args.pos(0).unwrap_or("");
             format!("ISBN {}", esc_html(isbn))
+        }
+        "color box" => {
+            // 本家 {{Color box|背景色|文字列|文字色|border=枠線色}}
+            let bg = valid_color(args.pos(0).unwrap_or(""), "transparent");
+            let text = args.pos(1).unwrap_or("");
+            let fg = valid_color(args.pos(2).unwrap_or(""), "black");
+            let border = valid_color(args.get(&["border"]).unwrap_or(""), "black");
+            let inner = if text.is_empty() {
+                "&nbsp;".to_string()
+            } else {
+                render_inline(ctx, text)
+            };
+            format!("<span class=\"color-box\" style=\"display:inline-block;min-width:1em;padding:0 0.25em;text-align:center;background-color:{bg};color:{fg};border:1px solid {border}\">{inner}</span>")
+        }
+        "key press" => {
+            let keys = args.positional.iter().filter(|k| !k.trim().is_empty())
+                .map(|k| format!("<kbd>{}</kbd>", plain_html(k.trim())))
+                .collect::<Vec<_>>().join("+");
+            keys
+        }
+        "傍点" => {
+            let text = args.pos(0).unwrap_or("");
+            format!("<span style=\"text-emphasis:filled circle;text-emphasis-position:over right\">{}</span>",
+                render_inline(ctx, text))
+        }
+        "age" => {
+            // {{age|年|月|日}} 現在日（UTC）時点の満年齢
+            let y: i64 = args.pos(0).and_then(|v| v.parse().ok()).unwrap_or(0);
+            let m: i64 = args.pos(1).and_then(|v| v.parse().ok()).unwrap_or(1);
+            let d: i64 = args.pos(2).and_then(|v| v.parse().ok()).unwrap_or(1);
+            if y <= 0 {
+                String::new()
+            } else {
+                let now = Utc::now();
+                let (cy, cm, cd): (i64, i64, i64) = (
+                    now.format("%Y").to_string().parse().unwrap_or(y),
+                    now.format("%m").to_string().parse().unwrap_or(1),
+                    now.format("%d").to_string().parse().unwrap_or(1),
+                );
+                let mut age = cy - y;
+                if (cm, cd) < (m, d) { age -= 1; }
+                format!("{age}")
+            }
+        }
+        "仮リンク" => {
+            // {{仮リンク|記事名|言語コード|表示名}}
+            let target = args.pos(0).unwrap_or("");
+            let lang = args.pos(1).unwrap_or("en");
+            let label = args.pos(2).unwrap_or(target);
+            format!("{}<sup class=\"reference\">（{}版）</sup>",
+                wiki_link_html(ctx, target, label), esc_html(lang))
+        }
+        "赤リンク" => {
+            let target = args.pos(0).unwrap_or("");
+            let label = args.pos(1).unwrap_or(target);
+            format!("<a class=\"new\" href=\"/wiki/{}\" title=\"{}\">{}</a>",
+                encode_uri_component(&target.replace(' ', "_")),
+                esc_html(target), render_inline(ctx, label))
+        }
+        "official website" => {
+            let url = args.pos(0).unwrap_or("");
+            let label = args.pos(1).unwrap_or(
+                if ctx.lang == "ja" { "公式ウェブサイト" } else { "Official website" });
+            if url.starts_with("https://") || url.starts_with("http://") {
+                format!("<a class=\"external\" href=\"{}\" rel=\"noopener noreferrer\">{}</a>",
+                    esc_html(url), render_inline(ctx, label))
+            } else {
+                render_inline(ctx, label)
+            }
+        }
+        "hidden begin" => {
+            let title = args.pos(0).unwrap_or("");
+            let body = args.pos(1).unwrap_or("");
+            format!("<details class=\"hidden-begin\"><summary>{}</summary>{}</details>",
+                render_inline(ctx, title), render_inline(ctx, body))
+        }
+        "hidden end" => String::new(),
+        "efn" => {
+            // 通常は ssr_extract_refs が脚注として抽出する。抽出されなかった
+            // 場合（表示例等）は注釈マーカーとして出す。
+            let note = args.pos(0).unwrap_or("");
+            format!("<sup class=\"reference\" title=\"{}\">[注]</sup>", esc_html(note))
+        }
+        "notelist" => references_html(ctx),
+        "sfn" => {
+            // {{sfn|著者|年|p=ページ}} 著者・年形式の短縮引用
+            let author = args.pos(0).unwrap_or("");
+            let year = args.pos(1).unwrap_or("");
+            let page = args.get(&["p", "pp", "page"]).unwrap_or("");
+            let mut label = format!("{} {}", esc_html(author), esc_html(year));
+            if !page.is_empty() {
+                label.push_str(&format!(", p. {}", esc_html(page)));
+            }
+            format!("<sup class=\"reference\"><a href=\"#CITEREF{}{}\">[{}]</a></sup>",
+                esc_html(&author.replace(' ', "_")), esc_html(year), label.trim())
+        }
+        "harvard citation" => {
+            // {{harvard citation|著者|年|title=書名|publisher=出版社|isbn=…}}
+            let author = args.pos(0).unwrap_or("");
+            let year = args.pos(1).unwrap_or("");
+            let title = args.get(&["title", "題名"]).unwrap_or("");
+            let publisher = args.get(&["publisher", "出版社"]).unwrap_or("");
+            let isbn = args.get(&["isbn", "ISBN"]).unwrap_or("");
+            let mut s = format!("<span class=\"citation\" id=\"CITEREF{}{}\">",
+                esc_html(&author.replace(' ', "_")), esc_html(year));
+            if !author.is_empty() { s.push_str(&format!("{} ", render_inline(ctx, author))); }
+            if !year.is_empty() { s.push_str(&format!("({})", esc_html(year))); }
+            if !title.is_empty() {
+                s.push_str(&format!("『{}』", render_inline(ctx, title)));
+            }
+            if !publisher.is_empty() {
+                s.push_str(&format!("、{}", render_inline(ctx, publisher)));
+            }
+            if !isbn.is_empty() {
+                s.push_str(&format!("、ISBN {}", esc_html(isbn)));
+            }
+            s.push_str("。</span>");
+            s
+        }
+        "succession box" => {
+            // 本家継承表: 先代 | 称号・在位 | 次代 の3列
+            let title = args.get(&["title", "称号"]).unwrap_or("");
+            let before = args.get(&["before", "先代"]).unwrap_or("");
+            let years = args.get(&["years", "在位"]).unwrap_or("");
+            let after = args.get(&["after", "次代"]).unwrap_or("");
+            let (pre, post) = if ctx.lang == "ja" {
+                ("先代", "次代")
+            } else {
+                ("Preceded by", "Succeeded by")
+            };
+            format!("<table class=\"wikitable succession-box\"><tbody><tr><td>{pre}<br>{}</td><td><strong>{}</strong><br>{}</td><td>{post}<br>{}</td></tr></tbody></table>",
+                render_inline(ctx, before), render_inline(ctx, title),
+                render_inline(ctx, years), render_inline(ctx, after))
+        }
+        "marriage" => {
+            // {{marriage|配偶者|結婚年|終了年}}
+            let spouse = args.pos(0).unwrap_or("");
+            let from = args.pos(1).unwrap_or("");
+            let to = args.pos(2).unwrap_or("");
+            let mut s = render_inline(ctx, spouse);
+            if !from.is_empty() {
+                if ctx.lang == "ja" {
+                    s.push_str(&format!("（結婚 {}年", esc_html(from)));
+                    if !to.is_empty() {
+                        s.push_str(&format!("、離婚 {}年", esc_html(to)));
+                    }
+                    s.push('）');
+                } else {
+                    s.push_str(&format!(" (m. {}", esc_html(from)));
+                    if !to.is_empty() {
+                        s.push_str(&format!("; div. {}", esc_html(to)));
+                    }
+                    s.push(')');
+                }
+            }
+            s
+        }
+        "flagcountry" => {
+            let country = args.pos(0).unwrap_or("");
+            let label = args.pos(1).unwrap_or(country);
+            wiki_link_html(ctx, country, label)
+        }
+        "party color" => {
+            // 本家は色コード自体を返す（style属性内で使う）
+            party_color_hex(args.pos(0).unwrap_or("")).to_string()
+        }
+        "election box candidate" => {
+            let party = args.get(&["party", "政党"]).unwrap_or("");
+            let votes = args.get(&["votes", "得票数"]).unwrap_or("");
+            let pct = args.get(&["percentage", "得票率"]).unwrap_or("");
+            let seats = args.get(&["seats", "議席"]).unwrap_or("");
+            let color = party_color_hex(party);
+            format!("<table class=\"wikitable election-box\"><tbody><tr><td style=\"background-color:{color};width:0.5em\"></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table>",
+                render_inline(ctx, party), esc_html(votes), esc_html(pct), esc_html(seats))
+        }
+        "sister project" => {
+            let label = if ctx.lang == "ja" { "姉妹プロジェクト" } else { "Sister projects" };
+            format!("<div class=\"sister-project\"><strong>{label}</strong></div>")
+        }
+        "Authority control" => {
+            // 典拠管理: 各データベースへのリンク表
+            let mut rows = String::new();
+            for (key, label, base) in [
+                ("wikidata", "Wikidata", "https://www.wikidata.org/wiki/"),
+                ("viaf", "VIAF", "https://viaf.org/viaf/"),
+                ("isni", "ISNI", "https://isni.org/isni/"),
+                ("lccn", "LCCN", "https://id.loc.gov/authorities/names/"),
+                ("gnd", "GND", "https://d-nb.info/gnd/"),
+                ("ndl", "NDL", "https://id.ndl.go.jp/auth/ndlna/"),
+                ("orcid", "ORCID", "https://orcid.org/"),
+            ] {
+                if let Some(v) = args.get(&[key]) {
+                    rows.push_str(&format!(
+                        "<tr><th scope=\"row\">{label}</th><td><a class=\"external\" href=\"{base}{}\" rel=\"noopener noreferrer\">{}</a></td></tr>",
+                        encode_uri_component(v), esc_html(v)));
+                }
+            }
+            let heading = if ctx.lang == "ja" { "典拠管理" } else { "Authority control" };
+            format!("<table class=\"wikitable authority-control\"><caption>{heading}</caption><tbody>{rows}</tbody></table>")
         }
         _ => {
             if let Some((_, tone, icon, ja, en)) = AMBOX_TEMPLATES.iter().find(|(n, ..)| *n == name) {
@@ -922,6 +1210,12 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             if let Some(cite) = ssr_cite_text(inner) {
                 // 文中のcite（抽出されなかったもの）は書誌を小さく表示
                 return format!("<span class=\"citation\">{}</span>", render_inline(ctx, &cite));
+            }
+            if let Some((_, ja, en)) = INLINE_TAGS.iter().find(|(n, ..)| *n == name) {
+                let label = if ctx.lang == "ja" { ja } else { en };
+                let text = args.pos(0).unwrap_or("");
+                return format!("{}<sup class=\"reference\">[{}]</sup>",
+                    render_inline(ctx, text), esc_html(label));
             }
             // ユーザー定義テンプレートの展開
             if ctx.depth < 5 {
