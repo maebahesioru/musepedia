@@ -62,11 +62,40 @@ impl From<tokio_postgres::Error> for Err {
         Self::new(500, format!("データベースエラー: {e}"))
     }
 }
+impl Err {
+    /// 統一エラーコード（REST/MCP共通）。error（文言）と併せて返す。
+    fn code(&self) -> &'static str { error_code_for_status(self.status) }
+}
+fn error_code_for_status(status: u16) -> &'static str {
+    match status {
+        400 => "invalid_request",
+        401 => "unauthorized",
+        403 => "forbidden",
+        404 => "not_found",
+        405 => "method_not_allowed",
+        409 => "conflict",
+        413 => "payload_too_large",
+        415 => "unsupported_media_type",
+        422 => "unprocessable_entity",
+        429 => "rate_limited",
+        500 => "internal_error",
+        501 => "not_implemented",
+        502 => "bad_gateway",
+        503 => "service_unavailable",
+        _ => "error",
+    }
+}
 impl IntoResponse for Err {
     fn into_response(self) -> Response {
+        // 統一エラー形式: { "error": 文言, "code": 機械可読コード, "status": HTTPステータス }
+        let code = self.code();
         let mut body = json!({ "error": self.msg });
         if let (Some(d), Some(o)) = (self.data, body.as_object_mut()) {
             if let Some(m) = d.as_object() { for (k, v) in m { o.insert(k.clone(), v.clone()); } }
+        }
+        if let Some(o) = body.as_object_mut() {
+            o.insert("code".into(), json!(code));
+            o.insert("status".into(), json!(self.status));
         }
         let mut resp = (StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), Json(body)).into_response();
         // エラー応答はキャッシュさせない。デプロイ切替中に新JS/CSSチャンクへ
@@ -80,6 +109,55 @@ impl IntoResponse for Err {
     }
 }
 type R<T> = Result<T, Err>;
+
+/// 明示RESTルート用のJSONボディ抽出器。axum標準 Json 抽出器は不正JSON・
+/// Content-Type不一致でプレーンテキスト400/415を返し、統一エラー形式から
+/// 外れていた。空ボディは {}、非オブジェクト・パース失敗は統一形式400。
+struct JsonBody(Value);
+impl<S> axum::extract::FromRequest<S> for JsonBody
+where S: Send + Sync {
+    type Rejection = Err;
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let bytes = axum::body::Bytes::from_request(req, state).await
+            .map_err(|_| Err::new(413, "リクエストボディが大きすぎます"))?;
+        if bytes.is_empty() { return Ok(JsonBody(json!({}))); }
+        match serde_json::from_slice::<Value>(&bytes) {
+            Ok(v) if v.is_object() => Ok(JsonBody(v)),
+            Ok(_) => Err(Err::bad("リクエストボディはJSONオブジェクトで指定してください")),
+            Err(_) => Err(Err::bad("リクエストボディのJSONパースに失敗しました")),
+        }
+    }
+}
+
+/// API経路の非JSONエラー（抽出器リジェクト・405等）を統一エラー形式へ
+/// 書き換える安全網。HTMLページやMediaWiki API形式は対象外。
+async fn api_error_format(req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let resp = next.run(req).await;
+    let status = resp.status().as_u16();
+    let is_api = path.starts_with("/api/") || path == "/actions" || path == "/mcp";
+    let is_json = resp.headers().get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.contains("application/json")).unwrap_or(false);
+    if !is_api || status < 400 || is_json { return resp; }
+    let (mut parts, body) = resp.into_parts();
+    let bytes = axum::body::to_bytes(body, 64 * 1024).await.unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes).trim().to_string();
+    let msg = if text.is_empty() {
+        match status {
+            405 => "メソッドが許可されていません".to_string(),
+            404 => "見つかりません".to_string(),
+            _ => format!("エラーが発生しました（{status}）"),
+        }
+    } else { text };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    parts.headers.insert(header::CONTENT_TYPE,
+        "application/json; charset=utf-8".parse().unwrap());
+    parts.headers.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    let body = json!({ "error": msg, "code": error_code_for_status(status),
+        "status": status }).to_string();
+    Response::from_parts(parts, Body::from(body))
+}
 
 // ---------------- app state ----------------
 struct App {
@@ -2536,7 +2614,7 @@ async fn healthz(State(app): State<Shared>) -> R<Json<Value>> {
 }
 async fn actions_handler(
     State(app): State<Shared>, headers: HeaderMap,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body): JsonBody,
 ) -> R<Response> {
     let name = body.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if name == "getHome" {
@@ -2557,7 +2635,7 @@ async fn actions_handler(
 }
 async fn issue_muse(
     State(app): State<Shared>, headers: HeaderMap,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body): JsonBody,
 ) -> R<Json<Value>> {
     let muse_name = body.get("muse_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if muse_name.is_empty() || muse_name.chars().count() > 60 {
@@ -2912,7 +2990,7 @@ async fn mcp_handler(
 ) -> Response {
     if method != Method::POST {
         return (StatusCode::METHOD_NOT_ALLOWED,
-            Json(json!({ "error": "MCP endpoint: POST JSON-RPC 2.0 (Streamable HTTP)" }))).into_response();
+            Json(json!({ "error": "MCP endpoint: POST JSON-RPC 2.0 (Streamable HTTP)", "code": "method_not_allowed", "status": 405 }))).into_response();
     }
     // 不正JSONを空オブジェクトに化けさせず JSON-RPC パースエラーで返す
     let body: Value = match serde_json::from_slice::<Value>(&raw_body) {
@@ -2970,7 +3048,7 @@ async fn mcp_handler(
                         "content": [{ "type": "text",
                             "text": format!("[{}] {}", e.status, e.msg) }],
                         "structuredContent": {
-                            "error": e.msg, "status": e.status, "data": e.data,
+                            "error": e.msg, "code": e.code(), "status": e.status, "data": e.data,
                         },
                         "isError": true,
                     },
@@ -3096,7 +3174,7 @@ async fn mcp_handler(
                         "result": {
                             "content": [{ "type": "text", "text": text }],
                             "structuredContent": {
-                                "error": e.msg, "status": e.status, "data": e.data,
+                                "error": e.msg, "code": e.code(), "status": e.status, "data": e.data,
                             },
                             "isError": true,
                         },
@@ -5942,14 +6020,14 @@ async fn main() {
         .route("/api/stats", get(api_stats))
         .route("/api/preview/{slug}", get(api_preview))
         .route("/api/articles", get(list_articles_rest).post(
-            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
+            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body)| async move {
                 rest_action(&app, &headers, addr, "createArticle", body).await
             }))
         .route("/api/articles/{slug}", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>| async move {
                 rest_action(&app, &headers, addr, "getArticle", json!({ "slug": slug })).await
             }).put(
-            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>, Json(mut body): Json<Value>| async move {
+            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>, JsonBody(mut body)| async move {
                 body["slug"] = json!(slug);
                 rest_action(&app, &headers, addr, "updateArticle", body).await
             }).delete(
@@ -5968,7 +6046,7 @@ async fn main() {
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>| async move {
                 rest_action(&app, &headers, addr, "listDiscussion", json!({ "slug": slug })).await
             }).post(
-            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>, Json(mut body): Json<Value>| async move {
+            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>, JsonBody(mut body)| async move {
                 body["slug"] = json!(slug);
                 rest_action(&app, &headers, addr, "postDiscussion", body).await
             }))
@@ -6017,7 +6095,7 @@ async fn main() {
         .route("/api/files", get(|State(app): State<Shared>| async move {
             let snap = load_snapshot(&app).await?;
             Ok::<_, Err>(Json(json!({ "files": &*load_files_cached(&app, &snap).await? })))
-        }).post(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
+        }).post(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body)| async move {
             rest_action(&app, &headers, addr, "uploadImage", body).await
         }))
         .route("/api/files/{filename}", get(
@@ -6031,7 +6109,7 @@ async fn main() {
                     "day": q.get("day").and_then(|v| v.parse::<i64>().ok()),
                     "language": q.get("language"),
                 })).await
-            }).put(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
+            }).put(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body)| async move {
                 rest_action(&app, &headers, addr, "setOnThisDay", body).await
             }))
         .route("/api/recent-changes", get(
@@ -6062,6 +6140,7 @@ async fn main() {
                 static_handler(State(app), headers, uri).await
             }
         })
+        .layer(middleware::from_fn(api_error_format))
         .layer(middleware::from_fn(security_headers))
         .layer(CompressionLayer::new().gzip(true).br(true))
         .layer(cors)
@@ -6117,6 +6196,16 @@ mod ssr_tests {
         assert!(validate_tool_args(search, &json!([])).is_err());
         let set_page = TOOLS.iter().find(|t| t.name == "set_user_page").unwrap();
         assert!(validate_tool_args(set_page, &json!({ "body": "" })).is_ok());
+    }
+
+    #[test]
+    fn error_format_unification() {
+        assert_eq!(error_code_for_status(400), "invalid_request");
+        assert_eq!(error_code_for_status(404), "not_found");
+        assert_eq!(error_code_for_status(405), "method_not_allowed");
+        assert_eq!(error_code_for_status(429), "rate_limited");
+        assert_eq!(Err::bad("x").code(), "invalid_request");
+        assert_eq!(Err::not_found("x").code(), "not_found");
     }
 
     #[test]
