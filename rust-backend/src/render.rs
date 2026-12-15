@@ -5023,16 +5023,19 @@ fn map_relief_requested(args: &TArgs) -> bool {
         Some("yes" | "true" | "1" | "relief" | "on"))
 }
 
-/// Wikidata QID から国境ポリゴンを引く（本家 geoshape 相当）。
+/// Wikidata QID から境界ポリゴンを引く（本家 geoshape 相当）。
 /// maps.wikimedia.org/geoshape は外部利用が承認制のため、Natural Earth
-/// 110m 国境（パブリックドメイン）を QID 対応表付きで同梱して代替する。
-/// 出典は assets/geoshape/README.md。未収録QIDは空を返す。
+/// （パブリックドメイン）の国境 110m と行政区画1級 10m（都道府県・州・
+/// 省など）を QID 対応表付きで同梱して代替する。
+/// 出典・形式・未収録範囲は assets/geoshape/README.md。
+/// 未収録QIDは空を返す。
 fn geoshape_polygons(ids: &str) -> Vec<Vec<(f64, f64)>> {
-    static COUNTRIES: std::sync::OnceLock<
+    static SHAPES: std::sync::OnceLock<
         HashMap<String, Vec<Vec<(f64, f64)>>>> = std::sync::OnceLock::new();
-    let table = COUNTRIES.get_or_init(|| {
-        let raw = include_str!("../assets/geoshape/countries.json");
+    let table = SHAPES.get_or_init(|| {
         let mut map: HashMap<String, Vec<Vec<(f64, f64)>>> = HashMap::new();
+        // 国境: {QID: [[[経度, 緯度], ...], ...]}
+        let raw = include_str!("../assets/geoshape/countries.json");
         if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
             for (qid, rings) in obj {
                 let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -5045,6 +5048,34 @@ fn geoshape_polygons(ids: &str) -> Vec<Vec<(f64, f64)>> {
                                     Some((a.get(1)?.as_f64()?,
                                           a.first()?.as_f64()?))
                                 }).collect();
+                            if poly.len() >= 3 { polys.push(poly); }
+                        }
+                    }
+                }
+                if !polys.is_empty() { map.insert(qid, polys); }
+            }
+        }
+        // 行政区画1級: {QID: [[経度*100, 緯度*100, Δ経度*100, Δ緯度*100, ...], ...]}
+        // （デルタ整数符号化。生成は scripts/build_geoshape.py）
+        let raw = include_str!("../assets/geoshape/admin1.json");
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
+            for (qid, rings) in obj {
+                if map.contains_key(&qid) { continue; }
+                let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
+                if let Value::Array(rings) = rings {
+                    for ring in rings {
+                        if let Value::Array(flat) = ring {
+                            let mut poly: Vec<(f64, f64)> = Vec::new();
+                            let (mut lon, mut lat) = (0i64, 0i64);
+                            for pair in flat.chunks_exact(2) {
+                                let (Some(dlon), Some(dlat)) =
+                                    (pair[0].as_i64(), pair[1].as_i64())
+                                    else { break };
+                                lon += dlon;
+                                lat += dlat;
+                                poly.push((lat as f64 / 100.0,
+                                           lon as f64 / 100.0));
+                            }
                             if poly.len() >= 3 { polys.push(poly); }
                         }
                     }
@@ -8081,6 +8112,44 @@ mod render_tests {
         let html = render_blocks(&ctx(),
             "{{Location map|lat=35.5|lon=136.5|mapframe-id=Q999999999|label=地点}}");
         assert!(!html.contains("map-boundary-polygon"), "{html}");
+        // ISOコードの無い国（北キプロス・ソマリランド・コソボ）もQIDで引ける
+        for (qid, lat_range, lon_range) in [
+            ("Q23681", (34.5, 36.0), (32.0, 35.0)),  // 北キプロス
+            ("Q34754", (7.5, 12.0), (42.0, 49.5)),   // ソマリランド
+            ("Q1246", (41.5, 43.5), (19.5, 22.0)),   // コソボ
+        ] {
+            let polys = geoshape_polygons(qid);
+            assert!(!polys.is_empty(), "{qid}");
+            for poly in &polys {
+                for (lat, lon) in poly {
+                    assert!(lat_range.0 <= *lat && *lat <= lat_range.1,
+                        "{qid} lat {lat}");
+                    assert!(lon_range.0 <= *lon && *lon <= lon_range.1,
+                        "{qid} lon {lon}");
+                }
+            }
+        }
+        // 行政区画1級（都道府県・州）もQIDで引ける（admin1.json デルタ復号）
+        for (qid, lat_range, lon_range) in [
+            ("Q35581", (41.0, 46.0), (139.0, 146.5)), // 北海道
+            ("Q99", (32.0, 42.5), (-125.0, -114.0)),  // カリフォルニア州
+        ] {
+            let polys = geoshape_polygons(qid);
+            assert!(!polys.is_empty(), "{qid}");
+            for poly in &polys {
+                assert!(poly.len() >= 4, "{qid}");
+                for (lat, lon) in poly {
+                    assert!(lat_range.0 <= *lat && *lat <= lat_range.1,
+                        "{qid} lat {lat}");
+                    assert!(lon_range.0 <= *lon && *lon <= lon_range.1,
+                        "{qid} lon {lon}");
+                }
+            }
+        }
+        // 都道府県QIDの mapframe 描画（ExternalData geoshape）
+        let html = render_blocks(&ctx(),
+            "<mapframe text=\"北海道\">{\"type\":\"ExternalData\",\"service\":\"geoshape\",\"ids\":\"Q35581\"}</mapframe>");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
         // GeoJSON風 [[経度,緯度],…] と地形図の併用（Location map）
         let html = render_blocks(&ctx(),
             "{{Location map|lat=35.5|lon=136.5|relief=yes|polygon=[[136.0,35.0],[137.0,35.0],[137.0,36.0]]|label=戦域}}");
