@@ -230,9 +230,13 @@ fn canonical_template(name: &str) -> String {
     if let Some(rest) = lower.strip_prefix("infobox animanga/") {
         let module = match rest.trim() {
             "header" => "Header", "header2" => "Header2", "footer" => "Footer",
+            // 本家現行モジュール
+            "print" => "Print", "video" => "Video", "audio" => "Audio",
+            "video game" => "Video game", "other" => "Other",
+            // 旧モジュール名（Print/Video分割前）も受ける
             "manga" => "Manga", "anime" => "Anime", "ova" => "OVA",
             "film" | "movie" => "Film", "drama" => "Drama", "game" => "Game",
-            "novel" => "Novel", "other" => "Other",
+            "novel" => "Novel",
             _ => return "Infobox漫画".to_string(),
         };
         return format!("Infobox animanga/{module}");
@@ -290,6 +294,23 @@ fn canonical_template(name: &str) -> String {
         "infobox festival" | "infobox music festival" => Some("Infobox祭り"),
         "infobox animanga" => Some("Infobox漫画"),
         "infobox character" => Some("Infobox人物"),
+        // 時代・学問分野等の新規型（英語版の対応テンプレート名）
+        "infobox historical era" => Some("Infobox時代"),
+        "infobox academic discipline" => Some("Infobox学問分野"),
+        "infobox landform" => Some("Infobox地形"),
+        "infobox tunnel" => Some("Infoboxトンネル"),
+        "infobox spacecraft" => Some("Infobox宇宙機"),
+        "infobox drug" => Some("Infobox医薬品"),
+        "infobox writing system" => Some("Infobox文字"),
+        "infobox magazine" | "infobox newspaper" => Some("Infoboxメディア"),
+        "infobox theatre" | "infobox venue" | "infobox aquarium"
+            | "infobox botanical garden" => Some("Infobox施設"),
+        "infobox automobile" => Some("Infobox自動車"),
+        "infobox aircraft" => Some("Infobox航空機"),
+        "infobox ship" => Some("Infobox船舶"),
+        "infobox bridge" => Some("Infobox橋"),
+        "infobox dam" => Some("Infoboxダム"),
+        "infobox art movement" | "infobox dance" => Some("Infobox文化"),
         _ => None,
     };
     if let Some(a) = en_infobox { return a.to_string(); }
@@ -319,7 +340,7 @@ fn canonical_template(name: &str) -> String {
                 "Infobox病気","Infobox祭り","Infoboxアニメ","Infobox公園","Infobox図書館",
                 "Infobox動物園","Infobox大学","Infobox鉄道会社","Infobox空港","Infobox競技場",
                 "Infobox路線","Infobox城","Infoboxスポーツ競技","Infobox政治家","Infobox政党",
-                "Infobox組織","Infobox学校","Infobox歌手","Infobox俳優","Infobox作家","Infobox通貨","Infobox民族","Infobox博物館","Infobox寺院","Infobox神社","Infobox惑星"]
+                "Infobox組織","Infobox学校","Infobox歌手","Infobox俳優","Infobox作家","Infobox通貨","Infobox民族","Infobox博物館","Infobox寺院","Infobox神社","Infobox惑星","Infobox時代","Infobox学問分野","Infobox自然現象","Infobox技術","Infobox文化","Infobox社会制度","Infobox地形","Infobox施設","Infoboxメディア","Infobox思想","Infoboxトンネル","Infobox宇宙機","Infobox医薬品","Infobox文字","Infobox自動車","Infobox航空機","Infobox船舶","Infobox橋","Infoboxダム"]
                 .contains(&n.as_str());
         if known { return n; }
         if n == "Infobox" || lower == "infobox" { return "Infobox".to_string(); }
@@ -1608,6 +1629,23 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
     let args = parse_targs(&parts[1.min(parts.len())..]);
     if is_infobox(&name) {
         return infobox_html(ctx, &name, &args);
+    }
+    // {{GHS01}}〜{{GHS09}} 単体ピクトグラム、{{NFPA 704|H=|F=|R=|S=}}
+    if name.len() == 5 && name.starts_with("GHS")
+        && name[3..].chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(code) = name[3..].parse::<u8>() {
+            if (1..=9).contains(&code) {
+                return ghs_pictogram_html(code, &ctx.lang);
+            }
+        }
+    }
+    if name.eq_ignore_ascii_case("NFPA 704") || name.eq_ignore_ascii_case("NFPA704") {
+        return nfpa_diamond_html(
+            args.get(&["H", "health", "NFPA-H"]).unwrap_or(""),
+            args.get(&["F", "fire", "flammability", "NFPA-F"]).unwrap_or(""),
+            args.get(&["R", "reactivity", "NFPA-R"]).unwrap_or(""),
+            args.get(&["S", "special", "NFPA-S"]).unwrap_or(""),
+            &ctx.lang);
     }
     match name.as_str() {
         "hatnote" | "dablink" => {
@@ -4073,10 +4111,361 @@ fn infobox_image_inner(ctx: &RenderCtx, value: &str, caption: &str,
     }
 }
 
+
+/// animangaモジュールの種別見出し（本家 Print/Video の type 別）。
+fn animanga_kind(ctx: &RenderCtx, module: &str, args: &TArgs) -> String {
+    let ja = ctx.lang == "ja";
+    let ty = args.get(&["type"]).unwrap_or("")
+        .trim().to_lowercase();
+    let kind = match (module, ty.as_str()) {
+        ("Print", "" | "manga") => ("Manga", "漫画"),
+        ("Print", "novel") => ("Novel", "小説"),
+        ("Print", "novel series") => ("Novel series", "小説シリーズ"),
+        ("Print", "serial novel") => ("Serial novel", "連載小説"),
+        ("Print", "light novel") => ("Light novel", "ライトノベル"),
+        ("Print", "film comic") => ("Film comic", "フィルムコミック"),
+        ("Print", "mook") => ("Mook", "ムック"),
+        ("Print", "other") => ("Other", "その他"),
+        ("Video", "" | "tv series" | "anime") =>
+            ("Anime television series", "テレビアニメ"),
+        ("Video", "tv film") => ("Anime television film", "テレビアニメ映画"),
+        ("Video", "drama") => ("Television drama", "テレビドラマ"),
+        ("Video", "live tv film") =>
+            ("Live-action television film", "実写テレビ映画"),
+        ("Video", "ova") => ("Original video animation", "OVA"),
+        ("Video", "oad") => ("Original animation DVD", "OAD"),
+        ("Video", "ona") => ("Original net animation", "ONA"),
+        ("Video", "live video") => ("Live-action video", "実写ビデオ"),
+        ("Video", "film") => ("Anime film", "アニメ映画"),
+        ("Video", "film series") => ("Anime film series", "アニメ映画シリーズ"),
+        ("Video", "live film") => ("Live-action film", "実写映画"),
+        ("Audio", _) => ("Audio drama", "オーディオドラマ"),
+        ("Video game" | "Game", _) => ("Video game", "ゲーム"),
+        // 旧モジュール名
+        ("Manga", _) => ("Manga", "漫画"),
+        ("Anime", _) => ("Anime", "アニメ"),
+        ("OVA", _) => ("OVA", "OVA"),
+        ("Film", _) => ("Film", "映画"),
+        ("Drama", _) => ("Drama", "ドラマ"),
+        ("Novel", _) => ("Novel", "小説"),
+        _ => ("Other", "その他"),
+    };
+    if ja { kind.1.to_string() } else { kind.0.to_string() }
+}
+
+/// animangaのラベル（英語版形式 / 日本語版形式を分離）。
+fn animanga_label(ctx: &RenderCtx, key: &str, module: &str) -> String {
+    let ja = ctx.lang == "ja";
+    let pair: (&str, &str) = match key {
+        "genre" => ("Genre", "ジャンル"),
+        "creator" => ("Created by", "原作者"),
+        "author" => ("Written by", "著者"),
+        "illustrator" => ("Illustrated by", "イラスト"),
+        "publisher" => if module == "Video game" || module == "Game" {
+            ("Publisher", "発売元")
+        } else { ("Published by", "出版社") },
+        "publisher_en" => ("English publisher", "英語版出版社"),
+        "imprint" => ("Imprint", "レーベル"),
+        "magazine" => ("Magazine", "掲載誌"),
+        "magazine_en" => ("English magazine", "英語版掲載誌"),
+        "demographic" => ("Demographic", "対象読者"),
+        "published" => ("Published", "発行日"),
+        "original_run" => ("Original run",
+            if module == "Print" || module == "Manga" || module == "Novel" {
+                "発表期間"
+            } else { "放送期間" }),
+        "volumes" => ("Volumes", "巻数"),
+        "director" => ("Directed by", "監督"),
+        "producer" => ("Produced by", "製作"),
+        "writer" => ("Written by", "脚本"),
+        "music" => ("Music by", "音楽"),
+        "studio" => ("Studio", "アニメーション制作"),
+        "licensee" => ("Licensed by", "ライセンシー"),
+        "network" => ("Original network", "放送局"),
+        "network_en" => ("English network", "英語版放送局"),
+        "station" => ("Station", "放送局"),
+        "released" => ("Released", "公開日"),
+        "runtime" => ("Runtime", "上映時間"),
+        "budget" => ("Budget", "製作費"),
+        "gross" => ("Box office", "興行収入"),
+        "films" => ("Films", "映画数"),
+        "episodes" => ("Episodes", "話数"),
+        "developer" => ("Developer", "開発元"),
+        "designer" => ("Designed by", "デザイナー"),
+        "engine" => ("Engine", "エンジン"),
+        "platforms" => ("Platform", "対応機種"),
+        _ => return INFOBOX_LABELS.iter().find(|(k, _)| *k == key)
+            .map(|(_, l)| l.to_string()).unwrap_or_else(|| key.to_string()),
+    };
+    if ja { pair.1.to_string() } else { pair.0.to_string() }
+}
+
+/// animangaモジュール1つ分の描画。本家は Header〜Footer で1箱を挟むため、
+/// 各モジュールは同じ class の表を出し、連続する表は本文組立時に1箱へ
+/// 結合する（render_blocks_split の animanga 結合）。単体使用でも崩れない。
+fn animanga_html(ctx: &RenderCtx, module: &str, args: &TArgs) -> String {
+    let ja = ctx.lang == "ja";
+    if module == "Footer" {
+        // 本家 Footer: portal=yes のときだけポータル行を出す
+        if matches!(args.get(&["portal"]), Some("yes" | "true" | "1")) {
+            let label = if ja { "アニメ・漫画ポータル" }
+                else { "Anime and manga portal" };
+            return format!(
+                "<table class=\"infobox infobox-animanga\"><tbody>\
+                 <tr><td colspan=\"2\" class=\"infobox-below\">\
+                 <a href=\"/wiki/{}\">{label}</a></td></tr></tbody></table>",
+                encode_uri_component(if ja { "ポータル:アニメ・漫画" }
+                    else { "Portal:Anime and manga" }));
+        }
+        return String::new();
+    }
+    let mut s = String::from(
+        "<table class=\"infobox infobox-animanga\"><tbody>");
+    if module == "Header" || module == "Header2" {
+        let name = args.get(&["name", "名前", "title"])
+            .map(|v| v.to_string()).unwrap_or_else(|| ctx.title.clone());
+        // 本家 Header: 作品名は斜体・#CCF帯
+        s.push_str(&format!(
+            "<tr><th colspan=\"2\" class=\"infobox-title infobox-animanga-title\">\
+             <i>{}</i></th></tr>", render_inline(ctx, &name)));
+        if let Some(image) = args.get(&["image", "画像"]) {
+            let caption = args.get(&["caption", "説明"]).unwrap_or("");
+            let size = args.get(&["imagesize", "image_size"])
+                .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+                    .collect::<String>().parse::<u32>().ok())
+                .map(|n| n.clamp(40, 400));
+            s.push_str(&format!(
+                "<tr><td colspan=\"2\" class=\"infobox-image\">{}</td></tr>",
+                infobox_image_inner(ctx, image, caption, size)));
+            if !caption.is_empty() {
+                let insert_at = s.len() - "</td></tr>".len();
+                s.insert_str(insert_at, &format!(
+                    "<div class=\"infobox-caption\">{}</div>",
+                    render_inline(ctx, caption)));
+            }
+        }
+        // 原題行（ja_kanji (ja_romaji)）は #DDF の副見出し
+        let kanji = args.get(&["ja_kanji"]);
+        let romaji = args.get(&["ja_romaji"]);
+        if kanji.is_some() || romaji.is_some() {
+            let mut line = String::new();
+            if let Some(k) = kanji {
+                line.push_str(&format!("<i>{}</i>", render_inline(ctx, k)));
+            }
+            if let Some(r) = romaji {
+                if !line.is_empty() { line.push(' '); }
+                line.push_str(&format!("(<i>{}</i>)", render_inline(ctx, r)));
+            }
+            s.push_str(&format!(
+                "<tr><th colspan=\"2\" class=\"infobox-animanga-subtitle\">\
+                 {line}</th></tr>"));
+        }
+    } else if module == "Other" {
+        let title = args.get(&["title", "題名"])
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| if ja { "その他".into() } else { "Other".into() });
+        s.push_str(&format!(
+            "<tr><th colspan=\"2\" class=\"infobox-header infobox-animanga-header\">\
+             {}</th></tr>", render_inline(ctx, &title)));
+        if let Some(content) = args.get(&["content", "内容"]) {
+            s.push_str(&format!(
+                "<tr><td colspan=\"2\">{}</td></tr>",
+                render_inline(ctx, content)));
+        }
+        s.push_str("</tbody></table>");
+        return s;
+    } else {
+        // モジュール種別帯（#CCF）＋作品名が記事名と違うときだけ副見出し（#EEF斜体）
+        s.push_str(&format!(
+            "<tr><th colspan=\"2\" class=\"infobox-header infobox-animanga-header\">\
+             {}</th></tr>",
+            esc_html(&animanga_kind(ctx, module, args))));
+        if let Some(title) = args.get(&["title", "題名"]) {
+            if title.trim() != ctx.title.trim() {
+                s.push_str(&format!(
+                    "<tr><th colspan=\"2\" class=\"infobox-animanga-module-title\">\
+                     <i>{}</i></th></tr>", render_inline(ctx, title)));
+            }
+        }
+    }
+    // フィールド順序（本家モジュール定義順）
+    let order: &[&str] = match module {
+        "Header" | "Header2" => &["genre", "creator"],
+        "Print" | "Manga" | "Novel" => &[
+            "author", "illustrator", "publisher", "publisher_en", "imprint",
+            "magazine", "magazine_en", "demographic", "published",
+            "original_run", "volumes"],
+        "Audio" => &[
+            "director", "producer", "writer", "music", "studio", "station",
+            "released", "original_run", "episodes"],
+        "Video game" | "Game" => &[
+            "developer", "publisher", "director", "producer", "designer",
+            "music", "genre", "engine", "platforms", "released"],
+        _ => &[
+            "director", "producer", "writer", "music", "studio", "licensee",
+            "network", "network_en", "released", "original_run", "runtime",
+            "budget", "gross", "films", "episodes"],
+    };
+    let mut emitted: Vec<&str> = Vec::new();
+    let mut row = |s: &mut String, key: &str, value_html: String| {
+        s.push_str(&format!(
+            "<tr><th scope=\"row\">{}</th><td>{value_html}</td></tr>",
+            esc_html(&animanga_label(ctx, key, module))));
+    };
+    for key in order {
+        // Original run は first–last 合成（published/released がある場合はそちら）
+        if *key == "original_run" {
+            if args.get(&["original_run"]).is_none() {
+                if let Some(first) = args.get(&["first"]) {
+                    let last = args.get(&["last"]);
+                    let ongoing = if ja {
+                        if module == "Print" || module == "Manga" {
+                            "連載中"
+                        } else { "継続中" }
+                    } else { "present" };
+                    let value = format!("{} – {}",
+                        render_inline(ctx, first),
+                        last.map(|l| render_inline(ctx, l))
+                            .unwrap_or_else(|| ongoing.to_string()));
+                    row(&mut s, key, value);
+                    emitted.push(key);
+                    continue;
+                }
+            }
+        }
+        if let Some(value) = args.get(&[key]) {
+            // volumes/episodes は一覧記事へのリンクを張る（本家 volume_list 等）
+            let value_html = match *key {
+                "volumes" => match args.get(&["volume_list"]) {
+                    Some(list) => render_inline(ctx,
+                        &format!("[[{list}|{value}]]")),
+                    None => render_inline(ctx, value),
+                },
+                "episodes" => match args.get(&["episode_list"]) {
+                    Some(list) => render_inline(ctx,
+                        &format!("[[{list}|{value}]]")),
+                    None => render_inline(ctx, value),
+                },
+                // 掲載誌名は斜体（本家 Print）
+                "magazine" | "magazine_en" =>
+                    format!("<i>{}</i>", render_inline(ctx, value)),
+                _ => render_inline(ctx, value),
+            };
+            row(&mut s, key, value_html);
+            emitted.push(key);
+        }
+    }
+    // 未知・追加フィールドも落とさない（制御引数は除く）
+    const SKIP: &[&str] = &[
+        "name", "名前", "title", "題名", "type", "image", "画像", "caption",
+        "説明", "imagesize", "image_size", "alt", "ja_kanji", "ja_romaji",
+        "first", "last", "volume_list", "episode_list", "portal",
+        "italic title", "child", "content", "内容",
+    ];
+    for (k, v) in &args.named {
+        if SKIP.contains(&k.as_str()) || emitted.contains(&k.as_str())
+            || v.trim().is_empty() {
+            continue;
+        }
+        row(&mut s, k, render_inline(ctx, v));
+    }
+    s.push_str("</tbody></table>");
+    s
+}
+
+
+/// 数値を3桁区切りへ。
+fn fmt_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(','); }
+        out.push(c);
+    }
+    out
+}
+
+/// 基礎情報 都道府県のデータ自動入力（本家: 読み仮名・座標・面積・人口・
+/// 知事などが自動入力）。引数で明示された値は上書きしない。
+fn prefecture_autofill(ctx: &RenderCtx, args: &TArgs) -> TArgs {
+    let mut out = args.clone();
+    let name = args.get(&["都道府県名", "名前", "name"])
+        .map(|v| plain_field_text(v))
+        .unwrap_or_else(|| ctx.title.clone());
+    let Some((idx, data)) = PREFECTURE_DATA.iter().enumerate()
+        .find(|(_, d)| d.0 == name.trim()) else {
+        return out;
+    };
+    let (_, reading, region, capital, area, pop, governor, lat, lon, adjacent)
+        = *data;
+    let code_no = idx + 1;
+    // 全国地方公共団体コード（5桁＋検査数字）
+    let digits = [code_no / 10, code_no % 10, 0, 0, 0];
+    let weighted: usize = digits.iter().zip([6, 5, 4, 3, 2])
+        .map(|(d, w)| d * w).sum();
+    let mut check = 11 - (weighted % 11);
+    if check >= 10 { check -= 10; }
+    let fill = |out: &mut TArgs, key: &str, value: String| {
+        if out.get(&[key]).is_none() {
+            out.named.push((key.to_string(), value));
+        }
+    };
+    fill(&mut out, "よみがな", reading.to_string());
+    fill(&mut out, "国", "{{flagicon|日本}} [[日本]]".to_string());
+    fill(&mut out, "地方", format!("[[{region}]]"));
+    fill(&mut out, "コード",
+         format!("{:02}000-{check}", code_no));
+    fill(&mut out, "ISO 3166-2", format!("JP-{code_no:02}"));
+    if out.get(&["面積値"]).is_none() {
+        fill(&mut out, "面積",
+             format!("'''{}'''km²", {
+                 let whole = area.trunc() as u64;
+                 format!("{}.{:02}", fmt_thousands(whole),
+                         ((area - whole as f64) * 100.0).round() as u64)
+             }));
+    }
+    if out.get(&["人口", "人口値"]).is_none() {
+        fill(&mut out, "総人口",
+             format!("'''{}'''人（2020年国勢調査）", fmt_thousands(pop)));
+    }
+    if out.get(&["人口密度値"]).is_none() {
+        fill(&mut out, "人口密度",
+             format!("'''{}'''人/km²",
+                     fmt_thousands((pop as f64 / area).round() as u64)));
+    }
+    fill(&mut out, "隣接都道府県",
+         adjacent.split('、')
+             .map(|n| format!("[[{n}]]")).collect::<Vec<_>>().join("、"));
+    fill(&mut out, "知事", format!("[[{governor}]]"));
+    // 所在地: 県庁所在地＋座標（明示所在地に座標が無ければ補う）
+    let coord = format!("{{{{coord|{lat}|{lon}|display=inline}}}}");
+    match out.named.iter_mut().rev()
+        .find(|(k, _)| k == "所在地" || k == "県庁所在地") {
+        Some((_, v)) if !v.trim().is_empty() => {
+            if !v.contains("coord") && !v.contains("北緯") {
+                v.push_str(&format!("<br>{coord}"));
+            }
+        }
+        _ => {
+            out.named.push(("所在地".to_string(),
+                            format!("[[{capital}]]<br>{coord}")));
+        }
+    }
+    out
+}
+
 /// Infobox描画（ラベル変換・順序・軍事紛争2列対比・画像）。
 fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
-    // animanga Footer は箱を閉じるだけのモジュール（単体では何も出さない）
-    if name == "Infobox animanga/Footer" { return String::new(); }
+    // animangaモジュールは本家構造で描画（連続モジュールは1箱へ結合）
+    if let Some(module) = name.strip_prefix("Infobox animanga/") {
+        return animanga_html(ctx, module, args);
+    }
+    // 都道府県は本家どおりデータ自動入力（明示引数が優先）
+    let owned_args;
+    let args = if name == "Infobox都道府県" && ctx.lang == "ja" {
+        owned_args = prefecture_autofill(ctx, args);
+        &owned_args
+    } else { args };
     let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
             "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
             "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名"])
@@ -4133,6 +4522,14 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                     format!(" style=\"--infobox-tint:{c}\"")),
                 None => ("infobox-title", String::new()),
             };
+            // 都道府県: 読み仮名は見出しの上に小さく（本家 基礎情報 都道府県）
+            if name == "Infobox都道府県" {
+                if let Some(reading) = args.get(&["よみがな", "読み仮名"]) {
+                    s.push_str(&format!(
+                        "<tr><td colspan=\"{cols}\" class=\"infobox-subheader infobox-prefecture-reading\">{}</td></tr>",
+                        render_inline(ctx, reading)));
+                }
+            }
             s.push_str(&format!(
                 "<tr><th colspan=\"{cols}\" class=\"{cls}\"{style}>{}</th></tr>",
                 render_inline(ctx, &heading)));
@@ -4169,7 +4566,8 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             }
         }
         // 副見出し（原語表記・原題・英文名・ふりがな等）は見出し直下
-        if let Some(sub) = args.get(&["原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな", "ja_kanji"]) {
+        if let Some(sub) = args.get(&["原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな", "ja_kanji"])
+            .filter(|_| name != "Infobox都道府県") {
             if sub.trim() != heading.trim() {
                 s.push_str(&format!("<tr><td colspan=\"{cols}\" class=\"infobox-subheader\">{}</td></tr>", render_inline(ctx, sub)));
             }
@@ -4235,7 +4633,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     }
     // 画像（image/画像、image2/画像2、Chembox ImageFile、ロゴ）
     for (img_keys, cap_keys) in [
-        (&["image", "画像", "ImageFile", "image_file", "symbol", "位置画像"][..],
+        (&["image", "画像", "ImageFile", "image_file", "symbol"][..],
          &["caption", "説明", "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説", "ImageCaption"][..]),
         (&["image2", "画像2", "ImageFile2", "logo", "ロゴ"][..],
          &["caption2", "説明2", "画像説明2", "ロゴ説明", "ImageCaption2"][..]),
@@ -4293,7 +4691,24 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                     s.push_str(&format!(
                         "<tr><td colspan=\"2\">{}</td></tr>", render_inline(ctx, text)));
                 }
+                InfoboxRow::PairRaw(label, html) => {
+                    s.push_str(&format!(
+                        "<tr><th scope=\"row\">{}</th><td>{html}</td></tr>",
+                        esc_html(label)));
+                }
+                InfoboxRow::Raw(html) => {
+                    s.push_str(&format!(
+                        "<tr><td colspan=\"2\">{html}</td></tr>"));
+                }
             }
+        }
+    }
+    // 都道府県の位置画像は箱の最下部（本家）
+    if name == "Infobox都道府県" {
+        if let Some(pos_image) = args.get(&["位置画像"]) {
+            s.push_str(&format!(
+                "<tr><td colspan=\"{cols}\" class=\"infobox-image\">{}</td></tr>",
+                render_inline(ctx, pos_image)));
         }
     }
     if let Some(below) = args.get(&["below", "下部", "footnote", "脚注"]) {
@@ -4332,27 +4747,18 @@ fn module_header_text(ctx: &RenderCtx, name: &str, args: &TArgs) -> Option<Strin
         return Some(label.to_string());
     }
     if let Some(module) = name.strip_prefix("Infobox animanga/") {
-        let ja = ctx.lang == "ja";
         // Header/Header2 は記事名（name引数優先）を帯見出しにする
         if module == "Header" || module == "Header2" {
             return Some(args.get(&["name", "名前", "title"])
                 .map(|s| s.to_string()).unwrap_or_else(|| ctx.title.clone()));
         }
-        let kind = match module {
-            "Manga" => if ja { "漫画" } else { "Manga" },
-            "Anime" => if ja { "アニメ" } else { "Anime" },
-            "OVA" => "OVA",
-            "Film" => if ja { "映画" } else { "Film" },
-            "Drama" => if ja { "ドラマ" } else { "Drama" },
-            "Game" => if ja { "ゲーム" } else { "Game" },
-            "Novel" => if ja { "小説" } else { "Novel" },
-            _ => if ja { "その他" } else { "Other" },
-        };
-        // 本家: 「Manga: 作品名」形式（titleが記事名と違うときだけ作品名を付ける）
-        return Some(match args.get(&["title", "題名"]) {
-            Some(t) if t.trim() != ctx.title.trim() => format!("{kind}: {t}"),
-            _ => kind.to_string(),
-        });
+        if module == "Other" {
+            return Some(args.get(&["title", "題名"])
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| if ctx.lang == "ja" { "その他".into() }
+                    else { "Other".into() }));
+        }
+        return Some(animanga_kind(ctx, module, args));
     }
     None
 }
@@ -4418,6 +4824,68 @@ fn infobox_lat_lon(args: &TArgs) -> Option<(f64, f64)> {
     if nums.len() >= 2 { Some((nums[0], nums[1])) } else { None }
 }
 
+
+/// 境界ポリゴン引数の解析。対応形式:
+/// "緯度,経度; 緯度,経度; …"（複数ポリゴンは ";;" 区切り）、
+/// GeoJSON風 "[[経度,緯度],[経度,緯度],…]"。
+fn parse_map_polygons(value: &str) -> Vec<Vec<(f64, f64)>> {
+    let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
+    for chunk in value.split(";;") {
+        let chunk = chunk.trim();
+        if chunk.is_empty() { continue; }
+        let geojson = chunk.starts_with("[[");
+        let nums: Vec<f64> = chunk
+            .split(|c: char| !(c.is_ascii_digit() || ".-".contains(c)))
+            .filter_map(|t| t.parse::<f64>().ok())
+            .collect();
+        let mut poly: Vec<(f64, f64)> = Vec::new();
+        for pair in nums.chunks_exact(2) {
+            let (lat, lon) = if geojson { (pair[1], pair[0]) }
+                else { (pair[0], pair[1]) };
+            if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                poly.push((lat, lon));
+            }
+        }
+        if poly.len() >= 3 { out.push(poly); }
+    }
+    out
+}
+
+/// ポリゴン全体が収まる中心と倍率（本家 mapframe の自動フィット相当）。
+fn polygon_fit(polygons: &[Vec<(f64, f64)>], width: u32, height: u32)
+    -> Option<(f64, f64, u32)> {
+    let mut min_lat = f64::MAX; let mut max_lat = f64::MIN;
+    let mut min_lon = f64::MAX; let mut max_lon = f64::MIN;
+    for poly in polygons {
+        for (lat, lon) in poly {
+            min_lat = min_lat.min(*lat); max_lat = max_lat.max(*lat);
+            min_lon = min_lon.min(*lon); max_lon = max_lon.max(*lon);
+        }
+    }
+    if min_lat == f64::MAX { return None; }
+    let lon_span = (max_lon - min_lon).max(0.01) * 1.25;
+    let lat_span = (max_lat - min_lat).max(0.01) * 1.25;
+    // 経度360度が 256*2^z px。幅・高さ両方に収まる倍率
+    let zoom_lon = ((360.0 / lon_span) * (width as f64 / 256.0)).log2();
+    let zoom_lat = ((180.0 / lat_span) * (height as f64 / 256.0)).log2();
+    let zoom = zoom_lon.min(zoom_lat).floor().clamp(2.0, 15.0) as u32;
+    Some(((min_lat + max_lat) / 2.0, (min_lon + max_lon) / 2.0, zoom))
+}
+
+fn map_relief_requested(args: &TArgs) -> bool {
+    matches!(args.get(&["map_relief", "relief", "地形図"])
+        .map(|v| v.trim().to_lowercase()).as_deref(),
+        Some("yes" | "true" | "1" | "relief" | "on"))
+}
+
+fn map_polygons_from_args(args: &TArgs) -> Vec<Vec<(f64, f64)>> {
+    match args.get(&["map_polygon", "boundary_polygon", "map_boundary",
+                     "mapframe-polygon", "polygon", "境界ポリゴン"]) {
+        Some(v) => parse_map_polygons(v),
+        None => Vec::new(),
+    }
+}
+
 /// 戦争Infoboxの地図行（map_type＋coordinatesでOSM位置図、image_mapは画像）。
 /// 座標が無くmap_typeだけの場合は位置説明文を落とさずキャプション行にする。
 fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) -> String {
@@ -4434,7 +4902,9 @@ fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) 
         return s;
     }
     let map_type = args.get(&["map_type", "maptype"]);
-    if map_type.is_none() && args.get(&["mapframe", "地図"]).is_none() {
+    let polygons = map_polygons_from_args(args);
+    if map_type.is_none() && args.get(&["mapframe", "地図"]).is_none()
+        && polygons.is_empty() {
         return String::new();
     }
     let caption_owned;
@@ -4450,22 +4920,30 @@ fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) 
             &caption_owned
         }
     };
-    match infobox_lat_lon(args) {
+    let width: u32 = args.get(&["map_size", "map_width"])
+        .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+            .collect::<String>().parse::<u32>().ok())
+        .map(|n| n.clamp(180, 300)).unwrap_or(280);
+    let height = width * 3 / 4;
+    // 座標が無くても境界ポリゴンがあればその範囲へ自動フィットする
+    let fitted = polygon_fit(&polygons, width, height);
+    let center = infobox_lat_lon(args)
+        .or_else(|| fitted.map(|(lat, lon, _)| (lat, lon)));
+    match center {
         Some((lat, lon)) => {
-            let width: u32 = args.get(&["map_size", "map_width"])
-                .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
-                    .collect::<String>().parse::<u32>().ok())
-                .map(|n| n.clamp(180, 300)).unwrap_or(280);
             let label = args.get(&["map_label"]).unwrap_or(heading);
-            // map_type が国・地域名なら地域が見える倍率、無指定は戦場周辺
-            let zoom = args.get(&["map_zoom", "zoom"])
+            // map_type が国・地域名なら地域が見える倍率、無指定は戦場周辺。
+            // ポリゴン指定時は範囲フィット倍率を優先する。
+            let zoom = args.get(&["map_zoom", "zoom", "mapframe-zoom"])
                 .and_then(|v| v.trim().parse::<u32>().ok())
+                .or_else(|| fitted.map(|(_, _, z)| z))
                 .unwrap_or(if map_type.is_some() { 6 } else { 10 })
                 .clamp(2, 18);
             format!(
                 "<tr><td colspan=\"{cols}\" class=\"infobox-map\">{}</td></tr>",
-                osm_map_html(lat, lon, zoom, width, width * 3 / 4, label,
-                             caption, "none", ctx))
+                osm_map_html_ex(lat, lon, zoom, width, height, label,
+                                caption, "none", map_relief_requested(args),
+                                &polygons, ctx))
         }
         None => format!(
             "<tr><td colspan=\"{cols}\" class=\"infobox-caption infobox-map-caption\">{}</td></tr>",
@@ -4476,7 +4954,175 @@ fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) 
 enum InfoboxRow {
     Header(String),
     Pair(String, String),
+    /// ラベル＋生成済みHTML（GHSピクトグラム等）
+    PairRaw(String, String),
     Full(String),
+    /// 全幅の生成済みHTML（NFPA 704ダイヤモンド等）
+    Raw(String),
+}
+
+
+/// GHS絵表示（GHS01〜GHS09）の名称（日本語, 英語）。
+fn ghs_name(code: u8) -> (&'static str, &'static str) {
+    match code {
+        1 => ("爆発物", "Exploding bomb"),
+        2 => ("可燃性・引火性", "Flame"),
+        3 => ("酸化性", "Flame over circle"),
+        4 => ("高圧ガス", "Gas cylinder"),
+        5 => ("腐食性", "Corrosion"),
+        6 => ("急性毒性", "Skull and crossbones"),
+        7 => ("感嘆符（警告）", "Exclamation mark"),
+        8 => ("健康有害性", "Health hazard"),
+        _ => ("環境有害性", "Environment"),
+    }
+}
+
+/// GHSピクトグラム1枚（赤菱形＋黒記号のSVG。本家は画像だが記号を描画する）。
+fn ghs_pictogram_html(code: u8, lang: &str) -> String {
+    let symbol = match code {
+        // 爆発物: 爆弾＋爆発の放射線
+        1 => "<circle cx=\"40\" cy=\"62\" r=\"17\" fill=\"#000\"/>\
+              <g stroke=\"#000\" stroke-width=\"5\" stroke-linecap=\"round\">\
+              <path d=\"M58 40 L70 26\"/><path d=\"M64 48 L80 42\"/>\
+              <path d=\"M52 34 L56 18\"/><path d=\"M70 58 L84 60\"/></g>",
+        // 炎
+        2 => "<path d=\"M50 14 C58 30 72 38 72 58 a22 22 0 1 1 -44 0 \
+              C28 44 38 36 42 26 C46 34 50 36 52 38 C50 30 48 22 50 14 Z\" fill=\"#000\"/>",
+        // 円の上の炎
+        3 => "<circle cx=\"50\" cy=\"66\" r=\"17\" fill=\"none\" stroke=\"#000\" stroke-width=\"6\"/>\
+              <path d=\"M50 12 C56 24 66 29 66 40 a16 14 0 1 1 -32 0 \
+              C34 31 42 26 45 19 C48 25 51 26 52 27 C51 22 50 17 50 12 Z\" fill=\"#000\"/>",
+        // ガスボンベ
+        4 => "<g fill=\"#000\"><rect x=\"42\" y=\"30\" width=\"18\" height=\"52\" rx=\"8\"/>\
+              <rect x=\"46\" y=\"20\" width=\"10\" height=\"12\"/>\
+              <rect x=\"38\" y=\"14\" width=\"26\" height=\"7\" rx=\"3\"/></g>",
+        // 腐食性: 試験管から滴る液と腐食面
+        5 => "<g fill=\"#000\"><path d=\"M24 18 L44 44 L36 52 L16 26 Z\"/>\
+              <path d=\"M58 18 L78 44 L70 52 L50 26 Z\"/>\
+              <circle cx=\"42\" cy=\"60\" r=\"4\"/><circle cx=\"74\" cy=\"60\" r=\"4\"/>\
+              <rect x=\"16\" y=\"76\" width=\"68\" height=\"7\"/></g>",
+        // どくろ
+        6 => "<g fill=\"#000\"><path d=\"M28 78 L72 34 M28 34 L72 78\" \
+              stroke=\"#000\" stroke-width=\"7\" stroke-linecap=\"round\"/>\
+              <circle cx=\"50\" cy=\"44\" r=\"20\"/><rect x=\"39\" y=\"56\" width=\"22\" height=\"14\" rx=\"4\"/></g>\
+              <circle cx=\"42\" cy=\"44\" r=\"5\" fill=\"#fff\"/>\
+              <circle cx=\"58\" cy=\"44\" r=\"5\" fill=\"#fff\"/>",
+        // 感嘆符
+        7 => "<g fill=\"#000\"><rect x=\"44\" y=\"16\" width=\"12\" height=\"46\" rx=\"5\"/>\
+              <circle cx=\"50\" cy=\"78\" r=\"8\"/></g>",
+        // 健康有害性: 人体シルエット＋胸の星形
+        8 => "<g fill=\"#000\"><circle cx=\"50\" cy=\"26\" r=\"13\"/>\
+              <path d=\"M24 88 C24 60 36 46 50 46 C64 46 76 60 76 88 Z\"/></g>\
+              <path d=\"M50 56 L54 66 L64 66 L56 72 L59 82 L50 76 L41 82 L44 72 L36 66 L46 66 Z\" fill=\"#fff\"/>",
+        // 環境: 木＋魚
+        _ => "<g fill=\"#000\"><path d=\"M34 16 L52 48 L42 48 L56 72 L24 72 L36 48 L27 48 Z\"/>\
+              <rect x=\"36\" y=\"72\" width=\"8\" height=\"12\"/>\
+              <path d=\"M52 82 C62 74 76 74 84 82 C76 90 62 90 52 82 Z\"/>\
+              <path d=\"M52 82 L44 76 L44 88 Z\"/></g>",
+    };
+    let (ja, en) = ghs_name(code);
+    let label = if lang == "ja" { ja } else { en };
+    format!(
+        "<span class=\"ghs-pictogram\" title=\"GHS{code:02}: {label}\">\
+         <svg width=\"48\" height=\"48\" viewBox=\"0 0 100 100\" role=\"img\" \
+         aria-label=\"GHS{code:02} {label}\">\
+         <rect x=\"14\" y=\"14\" width=\"72\" height=\"72\" fill=\"#fff\" \
+         stroke=\"#e30613\" stroke-width=\"7\" \
+         transform=\"rotate(45 50 50)\"/>{symbol}</svg></span>")
+}
+
+/// GHSPictograms引数値からGHSコードを取り出す。
+/// {{GHS01}}{{GHS05}} / "GHS01, GHS05" / 英語名・日本語名のいずれも受ける。
+fn ghs_codes(value: &str) -> Vec<u8> {
+    let mut codes: Vec<u8> = Vec::new();
+    let upper = value.to_uppercase();
+    let bytes = upper.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if &bytes[i..i + 3] == b"GHS"
+            && bytes[i + 3].is_ascii_digit() && bytes[i + 4].is_ascii_digit() {
+            if let Ok(n) = upper[i + 3..i + 5].parse::<u8>() {
+                if (1..=9).contains(&n) && !codes.contains(&n) { codes.push(n); }
+            }
+            i += 5;
+        } else { i += 1; }
+    }
+    if codes.is_empty() {
+        let lower = value.to_lowercase();
+        for (code, keys) in [
+            (1u8, &["exploding", "爆発"][..]),
+            (2, &["flame", "炎", "可燃", "引火"][..]),
+            (4, &["gas cylinder", "ガスボンベ", "高圧ガス"][..]),
+            (5, &["corrosion", "腐食"][..]),
+            (6, &["skull", "どくろ", "急性毒性"][..]),
+            (7, &["exclamation", "感嘆符"][..]),
+            (8, &["health hazard", "健康有害"][..]),
+            (9, &["environment", "環境"][..]),
+        ] {
+            if keys.iter().any(|k| lower.contains(k) || value.contains(k))
+                && !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+        // 「円の上の炎」は炎(2)と区別して3にする
+        if lower.contains("flame over circle") || value.contains("酸化性") {
+            codes.retain(|c| *c != 2);
+            if !codes.contains(&3) { codes.push(3); }
+        }
+        codes.sort_unstable();
+    }
+    codes
+}
+
+fn ghs_pictograms_html(value: &str, lang: &str) -> Option<String> {
+    let codes = ghs_codes(value);
+    if codes.is_empty() { return None; }
+    let icons: String = codes.iter()
+        .map(|c| ghs_pictogram_html(*c, lang)).collect();
+    Some(format!("<span class=\"ghs-pictograms\">{icons}</span>"))
+}
+
+/// NFPA 704ファイア・ダイヤモンド（上=可燃性F赤、左=健康H青、
+/// 右=反応性R黄、下=特殊S白）。値は0〜4、SはW/OX/SA等。
+fn nfpa_diamond_html(h: &str, f: &str, r: &str, s: &str, lang: &str) -> String {
+    let num = |v: &str| -> String {
+        let t = plain_field_text(v);
+        let t = t.trim();
+        if t.len() == 1 && ('0'..='4').contains(&t.chars().next().unwrap()) {
+            t.to_string()
+        } else { esc_html(t) }
+    };
+    let special = {
+        let t = plain_field_text(s);
+        let t = t.trim().trim_matches('~');
+        // 特殊記号は英字・記号のみ（W, OX, SA, W+OX等）を通す
+        let cleaned: String = t.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "+-".contains(*c))
+            .take(4).collect();
+        cleaned
+    };
+    let (h, f, r) = (num(h), num(f), num(r));
+    let caption = if lang == "ja" {
+        "NFPA 704（左: 健康・上: 可燃性・右: 反応性・下: 特殊）"
+    } else {
+        "NFPA 704 (health / flammability / reactivity / special)"
+    };
+    format!(
+        "<figure class=\"nfpa-diamond\">\
+         <svg width=\"96\" height=\"96\" viewBox=\"0 0 100 100\" role=\"img\" \
+         aria-label=\"NFPA 704: H{h} F{f} R{r} {special}\">\
+         <g stroke=\"#202122\" stroke-width=\"1.5\" font-family=\"sans-serif\" \
+         font-weight=\"bold\" font-size=\"20\" text-anchor=\"middle\">\
+         <polygon points=\"50,2 74,26 50,50 26,26\" fill=\"#e30613\"/>\
+         <polygon points=\"26,26 50,50 26,74 2,50\" fill=\"#0057a8\"/>\
+         <polygon points=\"74,26 98,50 74,74 50,50\" fill=\"#ffd200\"/>\
+         <polygon points=\"50,50 74,74 50,98 26,74\" fill=\"#fff\"/>\
+         <text x=\"50\" y=\"34\" fill=\"#fff\" stroke=\"none\">{f}</text>\
+         <text x=\"26\" y=\"58\" fill=\"#fff\" stroke=\"none\">{h}</text>\
+         <text x=\"74\" y=\"58\" fill=\"#202122\" stroke=\"none\">{r}</text>\
+         <text x=\"50\" y=\"82\" fill=\"#202122\" stroke=\"none\" \
+         font-size=\"15\">{special}</text></g></svg>\
+         <figcaption>{caption}</figcaption></figure>")
 }
 
 /// Infobox行の構築（除外キー・ラベル変換・順序・座標統合・汎用header/label/data）。
@@ -4507,6 +5153,8 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "map_type", "maptype", "map_relief", "map_size", "map_width",
         "map_marksize", "map_mark", "map_caption", "map_label", "map_zoom",
         "mapframe", "image_map", "地図画像", "map_image", "地図説明",
+        "map_polygon", "boundary_polygon", "map_boundary",
+        "mapframe-polygon", "mapframe-zoom", "境界ポリゴン", "relief",
         "latitude", "longitude",
         "ja_kanji", "ja_romaji",
     ];
@@ -4570,10 +5218,34 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             fields.push(("死没".to_string(), death.join("<br>"), death_i));
         }
     }
-    // 国・都道府県等の構造化（政府の肩書/氏名、面積・人口の統計合成）
-    if ["Infobox国", "Infobox歴史的国家", "Infobox都道府県", "Infobox市区町村"]
-        .contains(&name) {
+    // 国・都道府県等の構造化（政府の肩書/氏名、面積・人口の統計合成）。
+    // 都道府県は本家形式（面積・総人口・人口密度の直接行）なので統計合成しない。
+    if ["Infobox国", "Infobox歴史的国家", "Infobox市区町村"].contains(&name) {
         fields = structure_country_fields(fields, &ctx.lang);
+    }
+    if name == "Infobox都道府県" {
+        // 区分は木/花/鳥ラベルと庁名に使うだけで行には出さない（本家）
+        fields.retain(|(k, _, _)| k != "区分");
+        // シンボル名＋歌など → ラベルがシンボル名の行
+        let sym = fields.iter().position(|(k, _, _)| k == "シンボル名")
+            .map(|i| fields.remove(i));
+        if let Some((_, sym_label, sym_i)) = sym {
+            if let Some(pos) = fields.iter().position(|(k, _, _)| k == "歌など") {
+                let (_, song, _) = fields.remove(pos);
+                fields.push((format!("シンボルラベル:{}", plain_field_text(&sym_label)),
+                             song, sym_i));
+            }
+        }
+        // 旧形式の人口→総人口、面積値/人口値→面積/総人口へ寄せる
+        for (k, _, _) in fields.iter_mut() {
+            match k.as_str() {
+                "人口" => *k = "総人口".to_string(),
+                "面積値" => *k = "面積".to_string(),
+                "人口値" => *k = "総人口".to_string(),
+                "人口密度値" => *k = "人口密度".to_string(),
+                _ => {}
+            }
+        }
     }
     // 言語: fam1〜fam15 を系統の階段表示へ合成（本家 Infobox language）
     if name == "Infobox言語" {
@@ -4607,7 +5279,8 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
     // 順序表で安定ソート
     let rank = |k: &str| {
         // 肩書ラベル行は政体の直後、統計（年）行は統計:人口の位置に置く
-        let probe = if k.starts_with("肩書ラベル:") { "政体" }
+        let probe = if k.starts_with("シンボルラベル:") { "シンボル名" }
+            else if k.starts_with("肩書ラベル:") { "政体" }
             else if k.starts_with("統計:人口") { "統計:人口" }
             else if k.starts_with("統計:面積") { "統計:面積" }
             else { k };
@@ -4661,6 +5334,35 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
                 }
             }
         }
+        // Chembox危険性: GHS絵表示はピクトグラム図形、NFPA-*は
+        // 4項目をまとめてファイア・ダイヤモンド1図にする（本家形式）
+        if ["GHSPictograms", "GHS絵表示", "GHSピクトグラム"].contains(&k.as_str()) {
+            if let Some(html) = ghs_pictograms_html(&v, &ctx.lang) {
+                let label = if ctx.lang == "ja" { "GHS絵表示" } else { "GHS pictograms" };
+                rows.push(InfoboxRow::PairRaw(label.to_string(), html));
+                continue;
+            }
+        }
+        if ["NFPA-H", "NFPA-F", "NFPA-R", "NFPA-S",
+            "NFPAHealth", "NFPAFire", "NFPAReactivity", "NFPASpecial"]
+            .contains(&k.as_str()) {
+            // 最初のNFPA項目の位置にダイヤモンドを1回だけ出す。
+            // 他の3項目は fields から直接拾う（出現順に依らない）。
+            if !rows.iter().any(|r| matches!(r, InfoboxRow::Raw(h)
+                if h.contains("nfpa-diamond"))) {
+                let pick = |keys: &[&str]| -> String {
+                    if keys.contains(&k.as_str()) { return v.clone(); }
+                    args.get(keys).unwrap_or("").to_string()
+                };
+                rows.push(InfoboxRow::Raw(nfpa_diamond_html(
+                    &pick(&["NFPA-H", "NFPAHealth"]),
+                    &pick(&["NFPA-F", "NFPAFire"]),
+                    &pick(&["NFPA-R", "NFPAReactivity"]),
+                    &pick(&["NFPA-S", "NFPASpecial"]),
+                    &ctx.lang)));
+            }
+            continue;
+        }
         if military && MILITARY_FIELD_KEYS.contains(&k.as_str()) {
             rows.push(InfoboxRow::Pair(k, v));
             continue;
@@ -4674,6 +5376,23 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             "Language family".to_string()
         } else if k.contains("肩書ラベル:") {
             k.trim_start_matches("肩書ラベル:").to_string()
+        } else if let Some(rest) = k.strip_prefix("シンボルラベル:") {
+            rest.to_string()
+        } else if name == "Infobox都道府県"
+            && ["木", "花", "鳥"].contains(&k.as_str()) {
+            // 本家: 都の木・道の花・府の鳥・県の木（区分で変わる）
+            let division = args.get(&["区分"]).map(plain_field_text)
+                .unwrap_or_else(|| {
+                    ["都", "道", "府", "県"].iter()
+                        .find(|s| ctx.title.ends_with(**s))
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "県".to_string())
+                });
+            format!("{division}の{k}")
+        } else if name == "Infobox都道府県" && k == "コード" {
+            "団体コード".to_string()
+        } else if name == "Infobox都道府県" && k == "ISO 3166-2" {
+            "ISO 3166-2:JP".to_string()
         } else {
             INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
                 .map(|(_, l)| l.to_string()).unwrap_or(k)
@@ -4714,6 +5433,18 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
 
 /// 国・都道府県の帯見出し判定。フィールドキーから所属節を返す。
 fn country_section_of(name: &str, key: &str, title: &str, lang: &str) -> Option<String> {
+    // 都道府県の帯は県庁のみ（面積・人口は帯なし直接行が本家形式）
+    if name == "Infobox都道府県" {
+        if ["知事", "所在地", "県庁所在地", "郵便番号", "法人番号"].contains(&key) {
+            return Some(if ["都", "道", "府", "県"].iter()
+                .any(|s| title.ends_with(s)) {
+                format!("{title}庁")
+            } else {
+                "都道府県庁".to_string()
+            });
+        }
+        return None;
+    }
     const GOV: &[&str] = &["政体", "government_type", "政府", "元首", "首相", "大統領",
         "国王", "天皇", "指導者", "最高指導者", "国家元首"];
     const AREA: &[&str] = &["面積", "area_km2", "area_total_km2", "水面積率",
@@ -4868,7 +5599,9 @@ fn chembox_section_of(key: &str) -> Option<&'static str> {
         | "HeatCapacity" | "熱容量" => "Thermochemistry",
         "MainHazards" | "主な危険性" | "FlashPt" | "引火点" | "AutoignitionPt"
         | "発火点" | "LD50" | "LC50" | "NFPA-F" | "NFPA-H" | "NFPA-R" | "NFPA-S"
-        | "GHSPictograms" | "HPhrases" | "PPhrases" | "危険性" => "Hazards",
+        | "GHSPictograms" | "GHS絵表示" | "GHSピクトグラム" | "HPhrases"
+        | "PPhrases" | "NFPAHealth" | "NFPAFire" | "NFPAReactivity"
+        | "NFPASpecial" | "危険性" => "Hazards",
         "OtherAnions" | "OtherCations" | "OtherCompounds" | "OtherFunction"
         | "関連物質" => "Related",
         _ => return None,
@@ -5301,7 +6034,9 @@ fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
     }.clamp(2, 18);
     let caption = args.get(&["caption", "説明"]).map(|s| s.to_string())
         .unwrap_or_else(|| format!("緯度 {lat}、経度 {lon}"));
-    osm_map_html(lat, lon, zoom, width, height, label, &caption, float, ctx)
+    let polygons = map_polygons_from_args(args);
+    osm_map_html_ex(lat, lon, zoom, width, height, label, &caption, float,
+                    map_relief_requested(args), &polygons, ctx)
 }
 
 fn zoom_from_span(span: f64) -> u32 {
@@ -5313,6 +6048,16 @@ fn zoom_from_span(span: f64) -> u32 {
 /// OSMタイルを並べた静的地図（初期表示はReact版と同一、操作はOSMリンクで代替）。
 fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
                 label: &str, caption: &str, float: &str, ctx: &RenderCtx) -> String {
+    osm_map_html_ex(lat, lon, zoom, width, height, label, caption, float,
+                    false, &[], ctx)
+}
+
+/// 地形図（relief=OpenTopoMapタイル）と境界ポリゴン重ね描き付き地図。
+/// polygons は (緯度, 経度) の頂点列の集合。
+#[allow(clippy::too_many_arguments)]
+fn osm_map_html_ex(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
+                   label: &str, caption: &str, float: &str, relief: bool,
+                   polygons: &[Vec<(f64, f64)>], ctx: &RenderCtx) -> String {
     let n = 2f64.powi(zoom as i32);
     let lat_c = lat.clamp(-85.0511, 85.0511);
     let world_x = (lon + 180.0) / 360.0 * n * 256.0;
@@ -5333,10 +6078,47 @@ fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
             let wrapped = tx.rem_euclid(max_tile);
             let x = tx as f64 * 256.0 - left;
             let y = ty as f64 * 256.0 - top;
+            let tile_url = if relief {
+                format!("https://tile.opentopomap.org/{zoom}/{wrapped}/{ty}.png")
+            } else {
+                format!("https://tile.openstreetmap.de/{zoom}/{wrapped}/{ty}.png")
+            };
             tiles.push_str(&format!(
-                "<img src=\"https://tile.openstreetmap.de/{zoom}/{wrapped}/{ty}.png\" alt=\"\" width=\"256\" height=\"256\" loading=\"lazy\" style=\"position:absolute;left:{x:.0}px;top:{y:.0}px\" />"));
+                "<img src=\"{tile_url}\" alt=\"\" width=\"256\" height=\"256\" loading=\"lazy\" style=\"position:absolute;left:{x:.0}px;top:{y:.0}px\" />"));
         }
     }
+    // 境界ポリゴン（本家 mapframe-shape 相当）をタイル座標へ投影して重ねる
+    let mut polygon_svg = String::new();
+    if !polygons.is_empty() {
+        let project = |plat: f64, plon: f64| -> (f64, f64) {
+            let px = (plon + 180.0) / 360.0 * n * 256.0 - left;
+            let prad = plat.clamp(-85.0511, 85.0511).to_radians();
+            let py = (1.0 - (prad.tan() + 1.0 / prad.cos()).ln()
+                / std::f64::consts::PI) / 2.0 * n * 256.0 - top;
+            (px, py)
+        };
+        let mut shapes = String::new();
+        for poly in polygons {
+            if poly.len() < 3 { continue; }
+            let points: Vec<String> = poly.iter()
+                .map(|(plat, plon)| {
+                    let (x, y) = project(*plat, *plon);
+                    format!("{x:.1},{y:.1}")
+                }).collect();
+            shapes.push_str(&format!(
+                "<polygon class=\"map-boundary-polygon\" points=\"{}\" />",
+                points.join(" ")));
+        }
+        if !shapes.is_empty() {
+            polygon_svg = format!(
+                "<svg class=\"map-polygon-overlay\" width=\"{width}\"                  height=\"{height}\" viewBox=\"0 0 {width} {height}\"                  aria-hidden=\"true\">{shapes}</svg>");
+        }
+    }
+    let attribution = if relief {
+        "© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)"
+    } else {
+        "© OpenStreetMap contributors"
+    };
     let label_html = if label.is_empty() { String::new() } else {
         format!("<span class=\"map-label\">{}</span>", esc_html(label))
     };
@@ -5349,12 +6131,12 @@ fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
     format!(
         "<figure class=\"{cls}\" style=\"width:{}px\">\
          <div class=\"osm-map\" style=\"position:relative;width:{width}px;height:{height}px;overflow:hidden\">\
-         {tiles}\
+         {tiles}{polygon_svg}\
          <span class=\"map-pin\" style=\"position:absolute;left:50%;top:50%\">\
          <svg width=\"28\" height=\"40\" viewBox=\"0 0 28 40\" aria-hidden=\"true\">\
          <path d=\"M14 39C14 39 2 24 2 14a12 12 0 1 1 24 0c0 10-12 25-12 25z\" fill=\"#d33\" stroke=\"#fff\" stroke-width=\"2\"/>\
          <circle cx=\"14\" cy=\"14\" r=\"5\" fill=\"#fff\"/></svg>{label_html}</span>\
-         <span class=\"map-attribution\">© OpenStreetMap contributors</span></div>\
+         <span class=\"map-attribution\">{attribution}</span></div>\
          <figcaption>{} <a href=\"https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map={zoom}/{lat}/{lon}\" class=\"external\" rel=\"noopener noreferrer\" target=\"_blank\">OpenStreetMapで開く</a></figcaption></figure>",
         width + 8, render_inline(ctx, caption))
 }
@@ -6007,6 +6789,11 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
             toc_inserted = true;
         }
         out.push_str(&b.html);
+    }
+    // animanga: Header〜Footer の連続モジュール表を本家どおり1箱へ結合する
+    let joiner = "</tbody></table><table class=\"infobox infobox-animanga\"><tbody>";
+    while out.contains(joiner) {
+        out = out.replace(joiner, "");
     }
     (out, tail)
 }
@@ -6826,11 +7613,35 @@ mod render_tests {
         c.title = "東京都".into();
         let html = render_blocks(&c,
             "{{基礎情報 都道府県|都道府県名=東京都|区分=都|面積=2,199.94km²|人口=14,295,440人|人口密度=6,498人/km²|知事=小池百合子|所在地=新宿区}}\n\n本文。");
-        assert!(html.contains(">面積<"), "{html}");
-        assert!(html.contains(">人口<"), "{html}");
+        // 本家形式: 読み仮名が見出し上、国/地方/団体コード/ISO/面積/
+        // 総人口/人口密度/隣接の直接行、帯は東京都庁のみ
+        assert!(html.contains("infobox-prefecture-reading\">とうきょうと<"), "{html}");
         assert!(html.contains(">東京都庁<"), "{html}");
-        assert!(html.contains("<th scope=\"row\">統計</th><td>2,199.94km²</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">面積</th><td>2,199.94km²</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">総人口</th><td>14,295,440人</td>"), "{html}");
         assert!(html.contains("<th scope=\"row\">知事</th><td>小池百合子</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">団体コード</th><td>13000-1</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">ISO 3166-2:JP</th><td>JP-13</td>"), "{html}");
+        assert!(html.contains("関東地方"), "{html}");
+        assert!(html.contains("北緯35.69度"), "{html}");
+        assert_eq!(html.matches("総人口").count(), 1, "{html}");
+        // 自動入力のみ（都道府県名だけ）でも全項目が入る
+        let mut c = ctx();
+        c.title = "北海道".into();
+        let html = render_blocks(&c,
+            "{{基礎情報 都道府県|都道府県名=北海道|区分=道|木=エゾマツ|花=ハマナス|鳥=タンチョウ}}\\n\\n本文。");
+        for text in ["ほっかいどう", ">地方<", "01000-6", "JP-01",
+                     "83,424.31", "5,224,614", "2020年国勢調査",
+                     "鈴木直道", "札幌市", "青森県", "道の木", "道の花",
+                     "道の鳥", "北海道庁"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        // 明示引数は自動入力で上書きされない
+        let html = render_blocks(&c,
+            "{{基礎情報 都道府県|都道府県名=北海道|知事=別人|面積=1km²}}\\n\\n本文。");
+        assert!(html.contains("別人"), "{html}");
+        assert!(!html.contains("鈴木直道"), "{html}");
+        assert!(html.contains("<td>1km²</td>"), "{html}");
     }
 
     #[test]
@@ -6922,15 +7733,59 @@ mod render_tests {
             "{{Infobox化学物質|CASNo=7732-18-5|Formula=H2O|BoilingPt=100°C}}\n\n本文。");
         assert!(html.contains(">識別情報<"), "{html}");
         assert!(html.contains(">性質<"), "{html}");
+        // NFPA 704ダイヤモンド＋GHSピクトグラム（Hazardsモジュール内）
+        let html = render_blocks(&ctx(),
+            "{{Chembox|Section1={{Chembox Hazards|MainHazards=有毒・腐食性|GHSPictograms={{GHS05}}{{GHS06}}|NFPA-H=3|NFPA-F=1|NFPA-R=0|NFPA-S=W}}}}\n\n本文。");
+        assert!(html.contains("nfpa-diamond"), "{html}");
+        assert_eq!(html.matches("nfpa-diamond").count(), 1, "{html}");
+        assert!(html.contains("aria-label=\"NFPA 704: H3 F1 R0 W\""), "{html}");
+        assert!(html.contains("ghs-pictograms"), "{html}");
+        assert!(html.contains("GHS05: 腐食性"), "{html}");
+        assert!(html.contains("GHS06: 急性毒性"), "{html}");
+        assert!(!html.contains("NFPA-H"), "{html}");
+        assert!(!html.contains("GHSPictograms"), "{html}");
+        // 平坦形式・コード列挙・単体テンプレート
+        let html = render_blocks(&ctx(),
+            "{{Infobox化学物質|Formula=NaOH|GHSPictograms=GHS05|NFPA-H=3|NFPA-F=0|NFPA-R=1}}\n\n{{GHS02}} {{NFPA 704|H=2|F=4|R=1|S=OX}}");
+        assert!(html.contains(">危険性<"), "{html}");
+        assert_eq!(html.matches("nfpa-diamond").count(), 2, "{html}");
+        assert!(html.contains("GHS02: 可燃性・引火性"), "{html}");
+        assert!(html.contains("H2 F4 R1 OX"), "{html}");
         // animangaモジュール: Header＋Manga＋Anime＋Footer
         let html = render_blocks(&ctx(),
             "{{Infobox animanga/Header|name=テスト作品|genre=少年漫画|creator=作者A}}\n{{Infobox animanga/Manga|author=作者A|publisher=出版社|magazine=週刊誌|demographic=少年|volumes=10巻}}\n{{Infobox animanga/Anime|director=監督B|studio=制作会社|episodes=12話}}\n{{Infobox animanga/Footer}}\n\n本文。");
-        assert!(html.contains("infobox-module"), "{html}");
-        assert!(html.contains(">テスト作品<"), "{html}");
+        // Header〜Footer は1箱（表1つ）に結合される
+        assert_eq!(html.matches("<table").count(), 1, "{html}");
+        assert!(html.contains("infobox-animanga-title"), "{html}");
+        assert!(html.contains("<i>テスト作品</i>"), "{html}");
         assert!(html.contains(">漫画<"), "{html}");
         assert!(html.contains(">アニメ<"), "{html}");
         assert!(html.contains("出版社"), "{html}");
-        assert!(!html.contains("animanga"), "{html}");
+        // 本家現行モジュール Print/Video/Audio/Video game/Other
+        let html = render_blocks(&ctx(),
+            "{{Infobox animanga/Header|name=作品X|ja_kanji=作品エックス|ja_romaji=Sakuhin X|genre=冒険|creator=作者A}}\n{{Infobox animanga/Print|type=light novel|title=作品X 小説版|author=作者A|illustrator=絵師B|publisher=出版社|imprint=レーベル|first=2020年|volumes=5巻|volume_list=作品Xの巻数一覧}}\n{{Infobox animanga/Video|type=tv series|director=監督B|studio=制作会社|network=放送局|first=2024年4月|last=2024年6月|episodes=12話}}\n{{Infobox animanga/Audio|director=監督C|station=ラジオ局|episodes=6回}}\n{{Infobox animanga/Video game|developer=開発会社|publisher=発売会社|platforms=Switch|released=2025年}}\n{{Infobox animanga/Other|title=関連作品|content=[[続編]]}}\n{{Infobox animanga/Footer|portal=yes}}\n\n本文。");
+        assert_eq!(html.matches("<table").count(), 1, "{html}");
+        for text in ["作品エックス", "Sakuhin X", "ライトノベル",
+                     "作品X 小説版", "テレビアニメ", "オーディオドラマ",
+                     "ゲーム", "関連作品", "アニメ・漫画ポータル",
+                     "2020年 – 連載中", "2024年4月 – 2024年6月"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(html.contains("infobox-animanga-subtitle"), "{html}");
+        assert!(html.contains("infobox-animanga-module-title"), "{html}");
+        // 英語版は英語ラベル・種別名（日本語版と分離）
+        let mut en = ctx();
+        en.lang = "en".into();
+        en.title = "Work X".into();
+        let html = render_blocks(&en,
+            "{{Infobox animanga/Header|name=Work X|genre=Adventure|creator=Author A}}\n{{Infobox animanga/Print|type=manga|author=Author A|publisher=Publisher|magazine=Weekly|first=2020|volumes=5}}\n{{Infobox animanga/Video|type=film|director=Director B|studio=Studio|released=2025|runtime=90 minutes|gross=$10 million}}\n{{Infobox animanga/Footer}}\n\nBody.");
+        assert_eq!(html.matches("<table").count(), 1, "{html}");
+        for text in ["Genre", "Created by", "Manga", "Written by",
+                     "Published by", "Magazine", "Original run",
+                     "2020 – present", "Volumes", "Anime film",
+                     "Directed by", "Box office"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
     }
 
     #[test]
@@ -6950,6 +7805,24 @@ mod render_tests {
             "{{Infobox軍事紛争|conflict=X|map_type=Scotland|combatant1=A|combatant2=B}}\n\n本文。");
         assert!(html.contains("Scotlandにおける位置"), "{html}");
         assert!(!html.contains("tile.openstreetmap"), "{html}");
+        // map_relief=yes: 地形図タイル（OpenTopoMap）＋帰属
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=山岳戦|coordinates={{coord|36.5|138.0}}|map_type=日本|map_relief=yes|combatant1=A|combatant2=B}}\n\n本文。");
+        assert!(html.contains("tile.opentopomap.org/"), "{html}");
+        assert!(html.contains("OpenTopoMap (CC-BY-SA)"), "{html}");
+        assert!(!html.contains("map_relief"), "{html}");
+        // 境界ポリゴン: 座標なしでも範囲へ自動フィットして重ね描き
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=包囲戦|map_polygon=35.0,136.0; 35.0,137.0; 36.0,137.0; 36.0,136.0|map_caption=戦域|combatant1=A|combatant2=B}}\n\n本文。");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
+        assert!(html.contains("map-polygon-overlay"), "{html}");
+        assert!(html.contains("戦域"), "{html}");
+        assert!(!html.contains("map_polygon"), "{html}");
+        // GeoJSON風 [[経度,緯度],…] と地形図の併用（Location map）
+        let html = render_blocks(&ctx(),
+            "{{Location map|lat=35.5|lon=136.5|relief=yes|polygon=[[136.0,35.0],[137.0,35.0],[137.0,36.0]]|label=戦域}}");
+        assert!(html.contains("tile.opentopomap.org/"), "{html}");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
     }
 
     #[test]
@@ -6990,6 +7863,47 @@ mod render_tests {
         assert!(html.contains("説明文"), "{html}");
         assert!(html.contains("<h2"), "{html}");
         assert!(!html.contains("告知本体"), "{html}");
+    }
+
+    #[test]
+    fn era_and_discipline_infobox_types() {
+        // 時代（Infobox historical era）: 見出しは記事名、時期→地域→政権→
+        // 主な出来事の順、空欄は行を出さない
+        let mut c = ctx();
+        c.title = "江戸時代".into();
+        let html = render_blocks(&c,
+            "{{Infobox時代|title=江戸時代|主な出来事=大政奉還|政権=徳川幕府|地域=日本|時期=1603年〜1868年|文化=町人文化}}\n\n本文。");
+        assert!(html.contains(">江戸時代<"), "{html}");
+        let pos = |needle: &str| html.find(needle).unwrap();
+        assert!(pos("時期") < pos("地域") && pos("地域") < pos("政権")
+            && pos("政権") < pos("文化") && pos("文化") < pos("主な出来事"), "{html}");
+        assert!(html.contains("--infobox-tint:#e8dcc3"), "{html}");
+        // 英語名でも同じ型へ寄せる（start/end/key_eventsのラベル変換）
+        let html = render_blocks(&c,
+            "{{Infobox historical era|name=Edo period|start=1603|end=1868|location=Japan|key_events=Meiji Restoration}}\n\n本文。");
+        assert!(html.contains("<th scope=\"row\">起点</th>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">主な出来事</th>"), "{html}");
+        // 学問分野・自然現象・技術・文化・社会制度・地形・施設・メディア・思想
+        for (tpl, label) in [
+            ("{{Infobox学問分野|分野=数学|研究対象=数と図形|主な下位分野=代数学}}", "研究対象"),
+            ("{{Infobox自然現象|分野=気象学|分類=大気現象|主な原因=水蒸気の凝結}}", "主な原因"),
+            ("{{Infobox技術|分野=情報工学|原理=公開鍵暗号|課題=鍵管理}}", "原理"),
+            ("{{Infobox文化|分類=伝統芸能|起源=江戸時代|流派=裏千家}}", "流派"),
+            ("{{Infobox社会制度|分類=社会保険|目的=老後の生活保障|財源=保険料}}", "財源"),
+            ("{{Infobox地形|位置=北海道|面積=約100平方キロメートル|最高峰=羅臼岳}}", "最高峰"),
+            ("{{Infobox施設|分類=水族館|所在地=札幌市|運営者=市}}", "運営者"),
+            ("{{Infoboxメディア|分類=雑誌|発行頻度=月刊|発行元=出版社}}", "発行頻度"),
+            ("{{Infobox思想|分類=思想運動|主張=理性の重視|影響=近代民主主義}}", "主張"),
+            ("{{Infoboxトンネル|所在地=青森県と北海道の間|全長=約53.85キロメートル|開通=1988年}}", "全長"),
+            ("{{Infobox宇宙機|分類=宇宙ステーション|運用者=各国宇宙機関|打上げ=1998年}}", "打上げ"),
+            ("{{Infobox医薬品|分類=抗菌薬|作用機序=細胞壁合成阻害|副作用=アレルギー}}", "作用機序"),
+            ("{{Infobox文字|分類=表意文字|使用言語=日本語・中国語|起源=古代中国}}", "使用言語"),
+        ] {
+            let html = render_blocks(&ctx(), &format!("{tpl}\n\n本文。"));
+            assert!(html.contains(&format!("<th scope=\"row\">{label}</th>")),
+                "{tpl}: {html}");
+            assert!(!html.contains("Infobox"), "{tpl}: {html}");
+        }
     }
 
     #[test]

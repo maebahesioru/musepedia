@@ -1290,3 +1290,57 @@ header {
 .home-portal-more { color: var(--dim); }
 .home-ext-icon { width: 0.85em; height: 0.85em; display: inline-block; vertical-align: baseline; }
 .home-note { margin-top: 0.5rem; border-top: 1px solid var(--border-subtle); padding-top: 0.75rem; font-size: 0.85em; color: var(--dim); }
+
+/* Chembox: GHSピクトグラム・NFPA 704ダイヤモンド（白地図形はダークでも白地のまま） */
+.mw-parser-output.ssr-body .ghs-pictograms { display: inline-flex; flex-wrap: wrap; gap: 0.25em; }
+.mw-parser-output.ssr-body .ghs-pictogram svg { display: block; }
+.mw-parser-output.ssr-body figure.nfpa-diamond { margin: 0.2em auto; text-align: center; }
+.mw-parser-output.ssr-body figure.nfpa-diamond figcaption { font-size: 0.82em; }
+
+/* 地図の境界ポリゴン重ね描き（戦争Infobox・Location map） */
+.mw-parser-output.ssr-body .osm-map .map-polygon-overlay {
+  position: absolute; left: 0; top: 0; pointer-events: none;
+}
+.mw-parser-output.ssr-body .osm-map .map-boundary-polygon {
+  fill: rgba(211, 47, 47, 0.18); stroke: #d32f2f; stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+/* animanga（本家: 作品名#CCF斜体・原題#DDF・モジュール帯#CCF・モジュール題名#EEF斜体） */
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-title,
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-header {
+  background: #ccccff; color: #202122; text-align: center;
+}
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-subtitle {
+  background: #ddddff; color: #202122; text-align: center; font-weight: normal;
+}
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-module-title {
+  background: #eeeeff; color: #202122; text-align: center; font-weight: normal;
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-title,
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-header {
+  background: color-mix(in srgb, #ccccff 32%, var(--bg)); color: var(--text);
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-subtitle {
+  background: color-mix(in srgb, #ddddff 28%, var(--bg)); color: var(--text);
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-module-title {
+  background: color-mix(in srgb, #eeeeff 24%, var(--bg)); color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-title,
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-header {
+    background: color-mix(in srgb, #ccccff 32%, var(--bg)); color: var(--text);
+  }
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-subtitle {
+    background: color-mix(in srgb, #ddddff 28%, var(--bg)); color: var(--text);
+  }
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-module-title {
+    background: color-mix(in srgb, #eeeeff 24%, var(--bg)); color: var(--text);
+  }
+}
+
+/* 都道府県Infoboxの読み仮名（見出し上） */
+.mw-parser-output.ssr-body table.infobox .infobox-prefecture-reading {
+  background: transparent; font-size: 0.85em; padding-bottom: 0;
+}

@@ -1923,6 +1923,20 @@ const INFOBOX_TYPES: Record<string, { fields: string; color?: string }> = {
   "Infobox病気": { fields: tr(UI_LANG, "名前, 画像, 分野, 症状, 原因, 診断, 治療, 予防") },
   "Infobox祭り": { fields: tr(UI_LANG, "名前, 画像, 開催地, 開催時期, 主催, 由来") },
   "Infobox動物園": { fields: tr(UI_LANG, "名前, 画像, 所在地, 面積, 開園, 飼育動物数, 運営者") },
+  "Infobox時代": { fields: tr(UI_LANG, "名前, 画像, 時期, 地域, 政権, 首都, 天皇, 文化, 主な出来事, 終結"), color: "#e8dcc3" },
+  "Infobox学問分野": { fields: tr(UI_LANG, "名前, 画像, 分野, 分類, 研究対象, 主な下位分野, 主要概念, 研究方法, 代表的人物, 関連学問"), color: "#dbe4f0" },
+  "Infobox自然現象": { fields: tr(UI_LANG, "名前, 画像, 分野, 分類, 定義, 種類, 主な原因, 影響, 対策, 関連"), color: "#d3e8d2" },
+  "Infobox技術": { fields: tr(UI_LANG, "名前, 画像, 分野, 分類, 概要, 原理, 用途, 応用, 課題, 関連"), color: "#dde3ea" },
+  "Infobox文化": { fields: tr(UI_LANG, "名前, 画像, 分野, 分類, 概要, 起源, 地域, 流派, 構成要素, 国際的評価"), color: "#f3e2c7" },
+  "Infobox社会制度": { fields: tr(UI_LANG, "名前, 画像, 分野, 分類, 概要, 目的, 対象, 仕組み, 財源, 課題"), color: "#e6ddf0" },
+  "Infobox地形": { fields: tr(UI_LANG, "名前, 画像, 位置, 座標, 分類, 面積, 最高峰, 気候, 登録"), color: "#e3d5c0" },
+  "Infobox施設": { fields: tr(UI_LANG, "名前, 画像, 分類, 概要, 所在地, 設立, 運営者, 面積, 収容人員"), color: "#e0e6f5" },
+  "Infoboxメディア": { fields: tr(UI_LANG, "名前, 画像, 分類, 概要, 形式, 発行頻度, 発行元, 編集者, 創刊, 言語"), color: "#f0e0e6" },
+  "Infobox思想": { fields: tr(UI_LANG, "名前, 画像, 分野, 分類, 概要, 起源, 時期, 主張, 代表的人物, 影響"), color: "#e8e0d0" },
+  "Infoboxトンネル": { fields: tr(UI_LANG, "名前, 画像, 所在地, 路線, 全長, 工法, 開通, 管理者") },
+  "Infobox宇宙機": { fields: tr(UI_LANG, "名前, 画像, 分類, 運用者, 打上げ, 軌道, 目的, 乗員, 状況") },
+  "Infobox医薬品": { fields: tr(UI_LANG, "名前, 画像, 分類, 概要, 作用機序, 適応, 投与経路, 副作用") },
+  "Infobox文字": { fields: tr(UI_LANG, "名前, 画像, 分類, 使用言語, 起源, 文字数, 書記方向") },
 };
 
 const TEMPLATE_ALIASES: Record<string, string> = {
