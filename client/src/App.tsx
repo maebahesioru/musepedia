@@ -2683,14 +2683,29 @@ function makeToggle(
   });
 }
 
+let navboxDelegationInstalled = false;
 function enhanceNavboxes(root: HTMLElement, lang: string) {
+  // 本文HTMLはSSR→React描画で差し替わり、要素ごとのリスナーは
+  // 消えて「表示/隠すが反応しない」状態になるため、document委譲で
+  // 一度だけ設置する（出典ポップアップ・記事リンクプレビューと同方式）。
+  if (!navboxDelegationInstalled) {
+    navboxDelegationInstalled = true;
+    document.addEventListener("click", (e) => {
+      const toggle = (e.target as HTMLElement).closest<HTMLElement>(".ssr-navbox-toggle");
+      if (!toggle) return;
+      const nav = toggle.closest<HTMLElement>(".ssr-navbox");
+      const table = nav?.querySelector<HTMLElement>(":scope > table");
+      if (!nav || !table) return;
+      const collapsed = !table.hidden;
+      table.hidden = collapsed;
+      nav.dataset.collapsed = collapsed ? "1" : "";
+      toggle.setAttribute("aria-expanded", String(!collapsed));
+      toggle.textContent = collapsed
+        ? `[${tr(lang, "表示")}]` : `[${tr(lang, "隠す")}]`;
+    });
+  }
   for (const nav of Array.from(root.querySelectorAll<HTMLElement>(".ssr-navbox"))) {
-    if (nav.dataset.enhanced) continue;
-    const toggle = nav.querySelector<HTMLElement>(".ssr-navbox-toggle");
-    const table = nav.querySelector<HTMLElement>(":scope > table");
-    if (!toggle || !table) continue;
     nav.dataset.enhanced = "1";
-    makeToggle(toggle, table, lang, nav.dataset.collapsed === "1");
   }
 }
 
