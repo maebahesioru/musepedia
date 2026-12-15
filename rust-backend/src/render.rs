@@ -130,6 +130,46 @@ fn canonical_template(name: &str) -> String {
         _ => None,
     };
     if let Some(a) = alias { return a.to_string(); }
+    // 本家はテンプレート名先頭の大文字小文字を区別しない。既知名は正式表記へ寄せる
+    let known: Option<&str> = match lower.as_str() {
+        "hatnote" => Some("hatnote"), "dablink" => Some("dablink"),
+        "main" => Some("main"), "main list" => Some("main list"),
+        "details" => Some("details"), "see also" => Some("see also"),
+        "about" => Some("about"), "otheruses" => Some("otheruses"),
+        "otheruses2" => Some("otheruses2"), "otheruseslist" => Some("otheruseslist"),
+        "redirect" => Some("redirect"), "redirect2" => Some("redirect2"),
+        "redirect3" => Some("redirect3"), "tl" => Some("tl"), "tlx" => Some("tlx"),
+        "tlu" => Some("tlu"), "short description" => Some("short description"),
+        "shortdescription" => Some("shortdescription"), "reflist" => Some("reflist"),
+        "notelist" => Some("notelist"), "efn" => Some("efn"), "sfn" => Some("sfn"),
+        "timeline" => Some("Timeline"), "graph" => Some("Graph"),
+        "location map" => Some("Location map"), "coord" => Some("coord"),
+        "navbox" => Some("Navbox"), "quote" => Some("quote"), "cquote" => Some("cquote"),
+        "clear" => Some("clear"), "flagicon" => Some("flagicon"), "chem" => Some("chem"),
+        "math" => Some("math"), "convert" => Some("convert"), "lang" => Some("lang"),
+        "ruby" => Some("ruby"), "isbn" => Some("ISBN"), "age" => Some("age"),
+        "marriage" => Some("marriage"), "multiple issues" => Some("Multiple issues"),
+        "stub" => Some("Stub"),
+        // 本家実名（Infobox接頭辞なし・基礎情報形式・空白あり）
+        "生物分類表" => Some("Infobox生物"), "スポーツ" => Some("Infoboxスポーツ競技"),
+        "政治家" => Some("Infobox政治家"), "日本の政党" => Some("Infobox政党"),
+        "日本の大学" => Some("Infobox大学"), "駅情報" => Some("Infobox駅"),
+        "公園" => Some("Infobox公園"), "動物園" => Some("Infobox動物園"),
+        "山系" => Some("Infobox山脈"), "chembox" => Some("Infobox化学物質"),
+        "actoractress" => Some("Infobox俳優"), "基礎情報 会社" | "基礎情報会社" => Some("Infobox企業"),
+        "基礎情報 過去の国" | "基礎情報過去の国" => Some("Infobox歴史的国家"),
+        "基礎情報 テレビ番組" | "基礎情報テレビ番組" => Some("Infoboxテレビ番組"),
+        "基礎情報 書籍" | "基礎情報書籍" => Some("Infobox書籍"),
+        "基礎情報 国" | "基礎情報国" => Some("Infobox国"),
+        "基礎情報 都道府県" | "基礎情報都道府県" => Some("Infobox都道府県"),
+        "基礎情報 食品・飲料" | "基礎情報食品・飲料" => Some("Infobox食品"),
+        "infobox 河川" => Some("Infobox川"), "infobox 日本の学校" => Some("Infobox学校"),
+        "infobox 鉄道路線" => Some("Infobox路線"),
+        "天体 基本" | "天体 発見" | "天体 軌道" | "天体 位置" | "天体 物理" | "天体 項目" | "天体 終了" => Some("Infobox天体"),
+        _ => None,
+    };
+    if let Some(a) = known { return a.to_string(); }
+    if lower.starts_with("infobox animanga") { return "Infobox漫画".to_string(); }
     // 英語Infobox名 → 日本語Infobox名（主要なもの）
     let en_infobox: Option<&str> = match lower.as_str() {
         "infobox person" => Some("Infobox人物"),
@@ -145,10 +185,54 @@ fn canonical_template(name: &str) -> String {
         "infobox river" => Some("Infobox川"),
         "infobox station" => Some("Infobox駅"),
         "infobox chemical" => Some("Infobox化学物質"),
+        "infobox officeholder" | "infobox politician" => Some("Infobox政治家"),
+        "infobox writer" => Some("Infobox作家"),
+        "infobox musical artist" | "infobox musician" => Some("Infobox歌手"),
+        "infobox actor" | "infobox actress" => Some("Infobox俳優"),
+        "infobox television" => Some("Infoboxテレビ番組"),
+        "infobox video game" => Some("Infoboxゲーム"),
+        "infobox university" => Some("Infobox大学"),
+        "infobox school" => Some("Infobox学校"),
+        "infobox airport" => Some("Infobox空港"),
+        "infobox stadium" | "infobox venue" => Some("Infobox競技場"),
+        "infobox language" => Some("Infobox言語"),
+        "infobox religion" => Some("Infobox宗教"),
+        "infobox disease" | "infobox medical condition" => Some("Infobox病気"),
+        "infobox software" => Some("Infoboxソフトウェア"),
+        "infobox programming language" => Some("Infoboxプログラミング言語"),
+        "infobox food" | "infobox prepared food" => Some("Infobox料理"),
+        "infobox instrument" => Some("Infobox楽器"),
+        "infobox organization" => Some("Infobox組織"),
+        "infobox political party" => Some("Infobox政党"),
+        "infobox rail line" => Some("Infobox路線"),
+        "infobox library" => Some("Infobox図書館"),
+        "infobox zoo" => Some("Infobox動物園"),
+        "infobox park" => Some("Infobox公園"),
+        "infobox lake" => Some("Infobox湖"),
+        "infobox island" => Some("Infobox島"),
+        "infobox sea" | "infobox ocean" => Some("Infobox海域"),
+        "infobox sport" => Some("Infoboxスポーツ競技"),
+        "infobox currency" => Some("Infobox通貨"),
+        "infobox ethnic group" => Some("Infobox民族"),
+        "infobox museum" => Some("Infobox博物館"),
+        "infobox former country" | "infobox historical country" => Some("Infobox歴史的国家"),
+        "infobox event" => Some("Infobox事件"),
+        "infobox planet" => Some("Infobox惑星"),
+        "infobox castle" => Some("Infobox城"),
+        "infobox festival" | "infobox music festival" => Some("Infobox祭り"),
+        "infobox animanga" => Some("Infobox漫画"),
+        "infobox character" => Some("Infobox人物"),
         _ => None,
     };
     if let Some(a) = en_infobox { return a.to_string(); }
     if lower.starts_with("infobox") || n.starts_with("基礎情報") {
+        // 本家実名は「Infobox 人物」「基礎情報 国」のように空白・基礎情報形式。
+        // 空白を除去し基礎情報接頭辞をInfoboxへ寄せて順序表・色表と一致させる
+        let n = if let Some(rest) = n.strip_prefix("基礎情報") {
+            format!("Infobox{}", rest.trim())
+        } else if lower.starts_with("infobox") {
+            format!("Infobox{}", n["Infobox".len().min(n.len())..].trim_start())
+        } else { n.clone() };
         // 既知の型はそのまま、未知のInfobox*は汎用Infoboxへ
         let known = INFOBOX_FIELD_ORDER.iter().any(|(k, _)| *k == n)
             || INFOBOX_COLORS.iter().any(|(k, _)| *k == n)
@@ -162,7 +246,7 @@ fn canonical_template(name: &str) -> String {
                 "Infobox病気","Infobox祭り","Infoboxアニメ","Infobox公園","Infobox図書館",
                 "Infobox動物園","Infobox大学","Infobox鉄道会社","Infobox空港","Infobox競技場",
                 "Infobox路線","Infobox城","Infoboxスポーツ競技","Infobox政治家","Infobox政党",
-                "Infobox組織","Infobox学校","Infobox歌手","Infobox俳優","Infobox作家"]
+                "Infobox組織","Infobox学校","Infobox歌手","Infobox俳優","Infobox作家","Infobox通貨","Infobox民族","Infobox博物館","Infobox寺院","Infobox神社","Infobox惑星"]
                 .contains(&n.as_str());
         if known { return n; }
         if n == "Infobox" || lower == "infobox" { return "Infobox".to_string(); }
@@ -1493,7 +1577,9 @@ fn references_html(ctx: &RenderCtx) -> String {
 
 /// Infobox描画（ラベル変換・順序・軍事紛争2列対比・画像）。
 fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
-    let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name", "正式名称"])
+    let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
+            "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
+            "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名"])
         .map(|s| s.to_string())
         .unwrap_or_else(|| ctx.title.clone());
     let color = INFOBOX_COLORS.iter().find(|(k, _)| *k == name)
@@ -1531,15 +1617,34 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             }
         }
     }
-    // 画像（image/画像/国旗、image2/画像2）
+    if !child {
+        // 本家汎用Infobox: above は見出し直下の全幅セル、subheaderN は画像前
+        if let Some(above) = args.get(&["above"]) {
+            s.push_str(&format!("<tr><td colspan=\"{cols}\" class=\"infobox-subheader\">{}</td></tr>", render_inline(ctx, above)));
+        }
+        for n in 1..=10 {
+            if let Some(sub) = args.get(&[&format!("subheader{n}")]) {
+                s.push_str(&format!("<tr><td colspan=\"{cols}\" class=\"infobox-subheader\">{}</td></tr>", render_inline(ctx, sub)));
+            }
+        }
+        // 副見出し（原語表記・原題・英文名・ふりがな等）は見出し直下
+        if let Some(sub) = args.get(&["原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな"]) {
+            if sub.trim() != heading.trim() {
+                s.push_str(&format!("<tr><td colspan=\"{cols}\" class=\"infobox-subheader\">{}</td></tr>", render_inline(ctx, sub)));
+            }
+        }
+    }
+    // 画像（image/画像/国旗、image2/画像2、国章・ロゴも消さず画像スロットで出す）
     for (img_keys, cap_keys) in [
-        (&["image", "画像", "国旗"][..], &["caption", "説明"][..]),
-        (&["image2", "画像2"][..], &["caption2", "説明2"][..]),
+        (&["image", "画像", "image_flag", "国旗", "flag", "symbol"][..],
+         &["caption", "説明", "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説"][..]),
+        (&["image2", "画像2", "image_coat", "国章", "logo", "ロゴ"][..],
+         &["caption2", "説明2", "画像説明2", "ロゴ説明"][..]),
     ] {
         if let Some(filename) = args.get(img_keys) {
             let caption = args.get(cap_keys).unwrap_or("");
             if let Some(f) = ctx.file(filename) {
-                let size = args.get(&["imagesize", "image_size"])
+                let size = args.get(&["imagesize", "image_size", "画像サイズ"])
                     .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
                         .collect::<String>().parse::<u32>().ok())
                     .map(|n| n.clamp(40, 400));
@@ -1604,16 +1709,22 @@ enum InfoboxRow {
 fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
     const EXCLUDE: &[&str] = &[
         "title", "名前", "名称", "題名", "name", "image", "画像", "caption", "説明",
-        "正式名称", "image2", "画像2", "caption2", "説明2", "below", "下部",
-        "footnote", "脚注", "alt", "代替テキスト", "imagesize", "image_size",
-        "child", "subbox", "module", "conflict", "flag", "国旗", "image_flag",
-        "image_coat", "国章", "symbol", "latd", "longd",
+        "image2", "画像2", "caption2", "説明2", "below", "下部",
+        "footnote", "脚注", "alt", "代替テキスト", "imagesize", "image_size", "画像サイズ",
+        "child", "conflict", "flag", "国旗", "image_flag",
+        "image_coat", "国章", "symbol", "logo", "ロゴ", "latd", "longd",
+        "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説",
+        "画像説明2", "ロゴ説明", "above",
+        "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
+        "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
+        "原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな",
     ];
     let order: &[&str] = INFOBOX_FIELD_ORDER.iter()
         .find(|(k, _)| *k == name).map(|(_, v)| *v).unwrap_or(&[]);
     let mut fields: Vec<(String, String, usize)> = Vec::new(); // (key, value, 出現順)
     for (i, (k, v)) in args.named.iter().enumerate() {
         if EXCLUDE.contains(&k.as_str()) || v.trim().is_empty() { continue; }
+        if k.starts_with("subheader") { continue; }
         if (k.starts_with("header") || k.starts_with("見出し")
             || k.starts_with("label") || k.starts_with("data"))
             && k.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false) {
@@ -1634,6 +1745,34 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         fields[li].0 = "座標".to_string();
         fields[li].1 = format!("北緯{lat_v}度 東経{lon_v}度");
         fields.remove(lo);
+    }
+    // 人物系: 本家は「生誕」1行（出生名＋生年月日＋生誕地）「死没」1行に統合
+    if ["Infobox人物", "Infobox作家", "Infobox歌手", "Infobox俳優", "Infobox政治家"].contains(&name) {
+        let take = |fields: &mut Vec<(String, String, usize)>, keys: &[&str]| -> Option<(String, usize)> {
+            let pos = fields.iter().position(|(k, _, _)| keys.contains(&k.as_str()))?;
+            let (_, v, i) = fields.remove(pos);
+            Some((v, i))
+        };
+        let mut birth: Vec<String> = Vec::new();
+        let mut birth_i = usize::MAX;
+        for keys in [&["出生名", "birth_name", "本名"][..],
+                     &["生年月日", "birth_date", "生誕"][..],
+                     &["生誕地", "出生地", "birth_place", "出身地"][..]] {
+            if let Some((v, i)) = take(&mut fields, keys) { birth.push(v); birth_i = birth_i.min(i); }
+        }
+        if !birth.is_empty() {
+            fields.push(("生誕".to_string(), birth.join("<br>"), birth_i));
+        }
+        let mut death: Vec<String> = Vec::new();
+        let mut death_i = usize::MAX;
+        for keys in [&["没年月日", "death_date", "死去日", "死没"][..],
+                     &["死没地", "没地", "death_place"][..],
+                     &["死因", "death_cause"][..]] {
+            if let Some((v, i)) = take(&mut fields, keys) { death.push(v); death_i = death_i.min(i); }
+        }
+        if !death.is_empty() {
+            fields.push(("死没".to_string(), death.join("<br>"), death_i));
+        }
     }
     // 順序表で安定ソート
     let rank = |k: &str| order.iter().position(|o| *o == k).unwrap_or(usize::MAX);
@@ -1659,7 +1798,7 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         InfoboxRow::Pair(label, v)
     }).collect();
     // 汎用 headerN / labelN+dataN（通常行の後）
-    for n in 1..=20 {
+    for n in 1..=50 {
         if let Some(h) = args.get(&[&format!("header{n}"), &format!("見出し{n}")]) {
             rows.push(InfoboxRow::Header(h.to_string()));
         }
@@ -1669,6 +1808,18 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             (Some(l), Some(d)) => rows.push(InfoboxRow::Pair(l.to_string(), d.to_string())),
             (None, Some(d)) => rows.push(InfoboxRow::Full(d.to_string())),
             _ => {}
+        }
+    }
+    // subbox/module/embed は捨てず全幅行として出す（値がテンプレートなら展開される）
+    for key in ["subbox", "module", "embed"] {
+        if let Some(v) = args.get(&[key]) {
+            if !v.trim().is_empty() { rows.push(InfoboxRow::Full(v.to_string())); }
+        }
+    }
+    // Section1..10（Chembox等のモジュール節）も同様
+    for n in 1..=10 {
+        if let Some(v) = args.get(&[&format!("Section{n}"), &format!("section{n}")]) {
+            if !v.trim().is_empty() { rows.push(InfoboxRow::Full(v.to_string())); }
         }
     }
     rows
@@ -1783,9 +1934,10 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
         };
         if let Some(v) = get(key).or_else(|| legacy.and_then(get)) {
             let label = if ja { ja_label } else { en_label };
+            // 本家はラベル列が狭い（対比列の50%に引っ張られない）ため全幅セル内で並べる
             s.push_str(&format!(
-                "<tr><th scope=\"row\">{label}</th><td colspan=\"{}\">{}</td></tr>",
-                cols - 1, render_inline(ctx, v)));
+                "<tr><td colspan=\"{cols}\" class=\"infobox-labelrow\"><strong>{label}</strong><span>{}</span></td></tr>",
+                render_inline(ctx, v)));
         }
     }
     // 帯見出し＋対比列（本家 ja の順序・ラベル）
@@ -1824,8 +1976,8 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
         if let InfoboxRow::Pair(label, value) = row {
             if MILITARY_KEYS.contains(&label.as_str()) { continue; }
             s.push_str(&format!(
-                "<tr><th scope=\"row\">{}</th><td colspan=\"{}\">{}</td></tr>",
-                esc_html(label), cols - 1, render_inline(ctx, value)));
+                "<tr><td colspan=\"{cols}\" class=\"infobox-labelrow\"><strong>{}</strong><span>{}</span></td></tr>",
+                esc_html(label), render_inline(ctx, value)));
         }
     }
     if let Some(notes) = get("notes") {

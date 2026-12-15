@@ -943,8 +943,8 @@ header {
 .mw-parser-output.ssr-body table.infobox-military { width: 315px; }
 .mw-parser-output.ssr-body table.infobox-military th,
 .mw-parser-output.ssr-body table.infobox-military td { border: none; }
-.mw-parser-output.ssr-body table.infobox-military th[scope="row"] {
-  width: 1%; white-space: nowrap; padding-right: 0.8em;
+.mw-parser-output.ssr-body table.infobox-military .infobox-labelrow {
+  display: grid; grid-template-columns: 4.2em 1fr; column-gap: 0.8em;
 }
 .mw-parser-output.ssr-body table.infobox-military .infobox-header {
   background: #c3d6ef; color: #202122;
