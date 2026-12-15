@@ -3270,16 +3270,18 @@ function enhanceLinkPreviews(_root: HTMLElement): (() => void)[] {
   document.addEventListener("focusout", (e) => {
     if (anchorOf(e)) scheduleHide();
   });
+  // capture で受ける（React側のルーター遷移より先に止めるため）
   document.addEventListener("click", (e) => {
     const anchor = anchorOf(e);
     if (!anchor) return;
     if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
       e.preventDefault();
+      e.stopPropagation();
       armShow(anchor, 0);
     } else {
       hide();
     }
-  });
+  }, true);
   popup.addEventListener("mouseenter", cancelTimers);
   popup.addEventListener("mouseleave", scheduleHide);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
