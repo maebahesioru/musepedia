@@ -2573,7 +2573,7 @@ function templateDocs(): TemplateDoc[] { return [
   { name: "Authority control", desc: tr(UI_LANG, "典拠管理（Wikidata/VIAF/ISNI/NDL等へのリンク）。"), usage: "{{Authority control|wikidata=Q123|viaf=12345}}", params: tr(UI_LANG, "wikidata, viaf, isni, lccn, gnd, ndl, orcid 等") },
   ...Object.entries(AMBOX)
     .filter(([n]) => !["要出典","出典の明記","未検証","独自研究","中立的な観点","正確性","更新","要翻訳"].includes(n))
-    .map(([n, b]) => ({ name: n, desc: tr(UI_LANG, b.text), usage: `{{${n}}}`, params: tr(UI_LANG, "引数なし（告知文を差し替える場合は第1引数）") })),
+    .map(([n]) => ({ name: n, desc: tr(UI_LANG, "告知ボックス（アイコン付き）。記事の冒頭に置く。"), usage: `{{${n}}}`, params: tr(UI_LANG, "引数なし（告知文を差し替える場合は第1引数）") })),
   ...Object.entries(INLINE_TAGS).map(([n, t]) => ({ name: n, desc: tr(UI_LANG, "インライン保守タグ [{0}] を付ける。", t.ja), usage: `{{${n}|対象の記述}}`, params: tr(UI_LANG, "第1引数=対象の記述（省略可）") })),
   ...Object.entries(INFOBOX_TYPES)
     .filter(([n]) => !["Infobox","Infobox人物","Infobox組織","Infoboxウェブサイト"].includes(n))
