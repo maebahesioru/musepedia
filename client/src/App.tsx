@@ -2952,6 +2952,110 @@ function enhanceMaps(root: HTMLElement, lang: string) {
 }
 
 /**
+ * 出典ポップアップ（WikipediaのReference Previews相当）:
+ * 本文中の出典番号 [1] にマウスを合わせる／フォーカスすると、
+ * 脚注一覧の該当項目をポップアップ表示する。タッチ端末では
+ * 1回目のタップでポップアップ、2回目で脚注一覧へ移動する。
+ */
+function enhanceReferencePopups(root: HTMLElement): (() => void)[] {
+  const anchors = Array.from(
+    root.querySelectorAll<HTMLAnchorElement>('sup.reference a[href^="#cite_note-"]'),
+  );
+  if (anchors.length === 0) return [];
+  const popup = document.createElement("div");
+  popup.className = "reference-popup";
+  popup.setAttribute("role", "tooltip");
+  popup.id = `reference-popup-${Math.random().toString(36).slice(2, 9)}`;
+  popup.hidden = true;
+  root.appendChild(popup);
+  let shownFor: HTMLAnchorElement | null = null;
+  let hideTimer: number | undefined;
+  const cancelHide = () => {
+    if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+    hideTimer = undefined;
+  };
+  const hide = () => {
+    cancelHide();
+    popup.hidden = true;
+    shownFor?.removeAttribute("aria-describedby");
+    shownFor = null;
+  };
+  const scheduleHide = () => {
+    cancelHide();
+    hideTimer = window.setTimeout(hide, 200);
+  };
+  const show = (anchor: HTMLAnchorElement) => {
+    const id = decodeURIComponent(anchor.getAttribute("href")?.slice(1) ?? "");
+    const li = id ? document.getElementById(id) : null;
+    if (!li) return;
+    cancelHide();
+    const clone = li.cloneNode(true) as HTMLElement;
+    clone.querySelector(":scope > .cite-backlink")?.remove();
+    popup.innerHTML = clone.innerHTML;
+    popup.hidden = false;
+    shownFor?.removeAttribute("aria-describedby");
+    shownFor = anchor;
+    anchor.setAttribute("aria-describedby", popup.id);
+    // 位置決め: アンカー直下、画面下端に近ければ直上、左右は画面内に収める
+    const rect = anchor.getBoundingClientRect();
+    const pw = popup.offsetWidth;
+    const ph = popup.offsetHeight;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - pw - 8));
+    let top = rect.bottom + 6;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, rect.top - ph - 6);
+    popup.style.left = `${left}px`;
+    popup.style.top = `${top}px`;
+  };
+  const cleanups: (() => void)[] = [() => { hide(); popup.remove(); }];
+  for (const anchor of anchors) {
+    const onEnter = () => show(anchor);
+    const onLeave = () => scheduleHide();
+    const onFocus = () => show(anchor);
+    const onBlur = () => scheduleHide();
+    const onClick = (e: MouseEvent) => {
+      if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
+        e.preventDefault();
+        show(anchor);
+      } else {
+        hide();
+      }
+    };
+    anchor.addEventListener("mouseenter", onEnter);
+    anchor.addEventListener("mouseleave", onLeave);
+    anchor.addEventListener("focus", onFocus);
+    anchor.addEventListener("blur", onBlur);
+    anchor.addEventListener("click", onClick);
+    cleanups.push(() => {
+      anchor.removeEventListener("mouseenter", onEnter);
+      anchor.removeEventListener("mouseleave", onLeave);
+      anchor.removeEventListener("focus", onFocus);
+      anchor.removeEventListener("blur", onBlur);
+      anchor.removeEventListener("click", onClick);
+    });
+  }
+  popup.addEventListener("mouseenter", cancelHide);
+  popup.addEventListener("mouseleave", scheduleHide);
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") hide(); };
+  const onScroll = () => { if (!popup.hidden) hide(); };
+  const onPointerDown = (e: PointerEvent) => {
+    if (popup.hidden) return;
+    const t = e.target as Node;
+    if (!popup.contains(t) && shownFor !== t && !shownFor?.contains(t)) hide();
+  };
+  document.addEventListener("keydown", onKey);
+  window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  window.addEventListener("resize", onScroll);
+  document.addEventListener("pointerdown", onPointerDown);
+  cleanups.push(() => {
+    document.removeEventListener("keydown", onKey);
+    window.removeEventListener("scroll", onScroll, { capture: true });
+    window.removeEventListener("resize", onScroll);
+    document.removeEventListener("pointerdown", onPointerDown);
+  });
+  return cleanups;
+}
+
+/**
  * 脚注一覧: 旧React版の「残りN件を表示／折りたたむ」と本文への戻りリンク。
  * 初期表示で跳ねないよう、サーバーHTML通り全件表示から始める。
  */
@@ -3034,7 +3138,7 @@ function enhanceServerHtml(root: HTMLElement, lang: string): () => void {
   enhanceToc(root, lang);
   enhanceSortableTables(root, lang);
   enhanceMaps(root, lang);
-  const cleanups = enhanceReferences(root, lang);
+  const cleanups = [...enhanceReferences(root, lang), ...enhanceReferencePopups(root)];
   enhanceCollapsible(root, lang);
   return () => { for (const fn of cleanups) fn(); };
 }
