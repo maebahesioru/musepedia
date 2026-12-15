@@ -311,6 +311,11 @@ mark {
   margin-bottom: 0.25rem;
   overflow-wrap: anywhere;
 }
+.page-preview .page-preview-shortdesc {
+  color: var(--dim);
+  font-size: 0.8125rem;
+  margin-bottom: 0.25rem;
+}
 .page-preview .page-preview-extract {
   color: var(--text);
   overflow-wrap: anywhere;

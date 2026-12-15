@@ -3146,27 +3146,17 @@ function fetchPagePreview(slug: string): Promise<PagePreviewData | null> {
   }
   return cached;
 }
-function enhanceLinkPreviews(root: HTMLElement): (() => void)[] {
-  const anchors = Array.from(
-    root.querySelectorAll<HTMLAnchorElement>('a[href^="/wiki/"]:not(.new)'),
-  ).filter((a) => {
-    if (a.querySelector("img")) return false;
-    if (a.closest(".mw-editsection, .toc, sup.reference")) return false;
-    const slug = decodeURIComponent(
-      (a.getAttribute("href") ?? "").slice("/wiki/".length).split("#")[0] ?? "",
-    ).replace(/_/g, " ");
-    // 名前空間ページ（特別:・カテゴリ:・ファイル:・Template:等）は対象外
-    if (!slug || slug.includes(":")) return false;
-    a.dataset.previewSlug = slug;
-    return true;
-  });
-  if (anchors.length === 0) return [];
+let linkPreviewInstalled = false;
+function enhanceLinkPreviews(_root: HTMLElement): (() => void)[] {
+  // 本文HTMLはSSR→React描画で差し替わるため document 委譲で一度だけ設置する
+  if (linkPreviewInstalled) return [];
+  linkPreviewInstalled = true;
   const popup = document.createElement("div");
   popup.className = "page-preview";
   popup.setAttribute("role", "tooltip");
-  popup.id = `page-preview-${Math.random().toString(36).slice(2, 9)}`;
+  popup.id = "page-preview";
   popup.hidden = true;
-  root.appendChild(popup);
+  document.body.appendChild(popup);
   let shownFor: HTMLAnchorElement | null = null;
   let showTimer: number | undefined;
   let hideTimer: number | undefined;
@@ -3198,8 +3188,23 @@ function enhanceLinkPreviews(root: HTMLElement): (() => void)[] {
     popup.style.left = `${left}px`;
     popup.style.top = `${top}px`;
   };
+  const slugOf = (a: HTMLAnchorElement): string | null => {
+    if (a.classList.contains("new") || a.querySelector("img")) return null;
+    if (!a.closest(".ssr-body")) return null;
+    if (a.closest(".mw-editsection, .toc, sup.reference")) return null;
+    const slug = decodeURIComponent(
+      (a.getAttribute("href") ?? "").slice("/wiki/".length).split("#")[0] ?? "",
+    ).replace(/_/g, " ");
+    // 名前空間ページ（特別:・カテゴリ:・ファイル:・Template:等）は対象外
+    if (!slug || slug.includes(":")) return null;
+    return slug;
+  };
+  const anchorOf = (e: Event): HTMLAnchorElement | null => {
+    const a = (e.target as Element | null)?.closest?.('a[href^="/wiki/"]') as HTMLAnchorElement | null;
+    return a && slugOf(a) ? a : null;
+  };
   const show = async (anchor: HTMLAnchorElement) => {
-    const slug = anchor.dataset.previewSlug;
+    const slug = slugOf(anchor);
     if (!slug) return;
     const data = await fetchPagePreview(slug);
     if (!data || shownFor !== anchor) return;
@@ -3240,53 +3245,39 @@ function enhanceLinkPreviews(root: HTMLElement): (() => void)[] {
     shownFor = anchor;
     showTimer = window.setTimeout(() => { void show(anchor); }, delay);
   };
-  const cleanups: (() => void)[] = [() => { hide(); popup.remove(); }];
-  for (const anchor of anchors) {
-    const onEnter = () => armShow(anchor, 350);
-    const onLeave = () => scheduleHide();
-    const onFocus = () => armShow(anchor, 0);
-    const onBlur = () => scheduleHide();
-    const onClick = (e: MouseEvent) => {
-      if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
-        e.preventDefault();
-        armShow(anchor, 0);
-      } else {
-        hide();
-      }
-    };
-    anchor.addEventListener("mouseenter", onEnter);
-    anchor.addEventListener("mouseleave", onLeave);
-    anchor.addEventListener("focus", onFocus);
-    anchor.addEventListener("blur", onBlur);
-    anchor.addEventListener("click", onClick);
-    cleanups.push(() => {
-      anchor.removeEventListener("mouseenter", onEnter);
-      anchor.removeEventListener("mouseleave", onLeave);
-      anchor.removeEventListener("focus", onFocus);
-      anchor.removeEventListener("blur", onBlur);
-      anchor.removeEventListener("click", onClick);
-    });
-  }
+  document.addEventListener("mouseover", (e) => {
+    const anchor = anchorOf(e);
+    if (anchor) { if (shownFor !== anchor) armShow(anchor, 350); else cancelTimers(); }
+    else if (!popup.contains(e.target as Node) && (shownFor || !popup.hidden)) scheduleHide();
+  });
+  document.addEventListener("focusin", (e) => {
+    const anchor = anchorOf(e);
+    if (anchor) armShow(anchor, 0);
+  });
+  document.addEventListener("focusout", (e) => {
+    if (anchorOf(e)) scheduleHide();
+  });
+  document.addEventListener("click", (e) => {
+    const anchor = anchorOf(e);
+    if (!anchor) return;
+    if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
+      e.preventDefault();
+      armShow(anchor, 0);
+    } else {
+      hide();
+    }
+  });
   popup.addEventListener("mouseenter", cancelTimers);
   popup.addEventListener("mouseleave", scheduleHide);
-  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") hide(); };
-  const onScroll = () => { if (!popup.hidden) hide(); };
-  const onPointerDown = (e: PointerEvent) => {
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  window.addEventListener("scroll", () => { if (!popup.hidden) hide(); }, { capture: true, passive: true });
+  window.addEventListener("resize", () => { if (!popup.hidden) hide(); });
+  document.addEventListener("pointerdown", (e) => {
     if (popup.hidden) return;
     const t = e.target as Node;
     if (!popup.contains(t) && shownFor !== t && !shownFor?.contains(t)) hide();
-  };
-  document.addEventListener("keydown", onKey);
-  window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-  window.addEventListener("resize", onScroll);
-  document.addEventListener("pointerdown", onPointerDown);
-  cleanups.push(() => {
-    document.removeEventListener("keydown", onKey);
-    window.removeEventListener("scroll", onScroll, { capture: true });
-    window.removeEventListener("resize", onScroll);
-    document.removeEventListener("pointerdown", onPointerDown);
   });
-  return cleanups;
+  return [];
 }
 
 function enhanceServerHtml(root: HTMLElement, lang: string): () => void {
