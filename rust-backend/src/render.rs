@@ -2241,6 +2241,10 @@ fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
                     flush_list(&mut blocks, &mut list_items);
                     let kind = if HATNOTE_TEMPLATES.contains(&name.as_str()) {
                         "hatnote"
+                    } else if name == "reflist" || name == "notelist" {
+                        "reflist"
+                    } else if name == "Navbox" {
+                        "navbox"
                     } else if name == "告知" || name == "要出典"
                         || name.ends_with("-stub") || name == "Stub"
                         || AMBOX_TEMPLATES.iter().any(|(n, ..)| *n == name) {
@@ -2856,6 +2860,12 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
             || body.contains(&format!("image={}", f.filename))
             || body.contains(&format!("国旗={}", f.filename))
     };
+    // 帽子は記事の一番上（要約リード・Infoboxより前）
+    let (hatnotes, body_rest) = split_leading_hatnotes(body);
+    for inner in &hatnotes {
+        html.push_str(&render_template(ctx, inner, true));
+    }
+    let body_deduped = dedupe_infobox_thumb(&body_rest);
     // Infoboxフォールバック（placement=infobox のファイルのみで本文にInfoboxが無い場合）
     let has_infobox_template = body.to_lowercase().contains("{{infobox")
         || body.contains("{{基礎情報");
@@ -2869,7 +2879,7 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
                 esc_html(&ctx.title),
                 encode_uri_component(&format!("ファイル:{}", f.filename.replace(' ', "_"))),
                 esc_html(&f.url), esc_html(&f.caption)));
-            if !f.caption.is_empty() {
+            if !f.caption.is_empty() && f.caption.trim() != ctx.title.trim() {
                 html.push_str(&format!(
                     "<div class=\"infobox-caption\">{}</div>",
                     render_inline(ctx, &f.caption)));
@@ -2877,16 +2887,21 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
             html.push_str("</td></tr></tbody></table>");
         }
     }
-    // 要約リード
-    if !summary.trim().is_empty() {
-        if ctx.lang == "ja" {
+    // 要約リード。本文自身に導入部がある記事では前置すると
+    // 導入部が二重になる（主語重複「○○は、○○は、…」）ため出さない。
+    if !summary.trim().is_empty() && !body_has_own_lead(body) {
+        let summary = summary.trim();
+        if summary.starts_with(ctx.title.trim()) {
+            html.push_str(&format!(
+                "<p class=\"lead\">{}</p>", render_inline(ctx, summary)));
+        } else if ctx.lang == "ja" {
             html.push_str(&format!(
                 "<p class=\"lead\"><strong>{}</strong>は、{}</p>",
-                esc_html(&ctx.title), render_inline(ctx, summary.trim())));
+                esc_html(&ctx.title), render_inline(ctx, summary)));
         } else {
             html.push_str(&format!(
                 "<p class=\"lead\"><strong>{}</strong> — {}</p>",
-                esc_html(&ctx.title), render_inline(ctx, summary.trim())));
+                esc_html(&ctx.title), render_inline(ctx, summary)));
         }
     }
     if !category_html.is_empty() {
@@ -2903,7 +2918,7 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
             render_inline(ctx, &f.caption)));
     }
     // 本文
-    html.push_str(&render_body_only(ctx, body));
+    html.push_str(&render_body_only(ctx, &body_deduped));
     html.push_str("<div class=\"clear-both\"></div>");
     // ギャラリー
     let gallery: Vec<&SsrFile> = ctx.files.iter()
@@ -2984,7 +2999,7 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
     // 関連項目
     if !footer.related.is_empty() {
         let heading = if ctx.lang == "ja" { "関連項目" } else { "See also" };
-        html.push_str(&format!("<h2>{heading}</h2><ul>"));
+        html.push_str(&format!("<h2>{heading}</h2><ul class=\"category-columns\">"));
         for t in footer.related.iter().take(20) {
             html.push_str(&format!("<li>{}</li>", ssr_wiki_link(t)));
         }
@@ -3161,6 +3176,45 @@ mod render_tests {
         assert!(html.contains("<table hidden>"), "{html}");
         assert!(html.contains("カテゴリ:技術で全60件を見る"), "{html}");
         assert!(!html.contains("記事59"), "{html}");
+    }
+
+    #[test]
+    fn no_duplicate_lead_hatnote_or_infobox_image() {
+        // マリー・キュリー記事型: 要約リード前置で導入部が二重になり、
+        // 帽子が導入部の後ろ、Infobox画像とthumbで画像が2回出ていた。
+        let mut c = ctx();
+        c.title = "マリー・キュリー".into();
+        c.files = vec![SsrFile {
+            filename: "肖像.jpg".into(), caption: "マリー・キュリー".into(),
+            url: "/blobs/files/肖像.jpg".into(), width: None, height: None,
+            placement: "infobox".into(),
+        }];
+        let body = "{{hatnote|この記事はマリー・キュリーについて述べる。}}\n\
+            {{Infobox人物|名前=マリー・キュリー|画像=肖像.jpg|説明=マリー・キュリー|職業=物理学者}}\n\
+            '''マリー・キュリー'''（1867年–1934年）は、物理学者・化学者である。放射能研究で知られる人物である。\n\n\
+            [[ファイル:肖像.jpg|thumb|マリー・キュリー（Henri Manuel、Public domain）]]\n\n\
+            ==生涯==\n本文。";
+        let html = render_article_fragment(&c,
+            "マリー・キュリー（1867年–1934年）は、物理学者・化学者である。",
+            body, "article", &[], &SsrFooter::default(), "");
+        assert!(!html.contains("class=\"lead\""), "{html}");
+        assert!(html.find("class=\"hatnote\"").unwrap()
+            < html.find("class=\"infobox\"").unwrap(), "{html}");
+        assert_eq!(html.matches("<img").count(), 1, "{html}");
+        assert!(!html.contains("infobox-caption"), "{html}");
+        assert_eq!(html.matches("Henri Manuel").count(), 0, "{html}");
+    }
+
+    #[test]
+    fn summary_lead_only_without_own_lead() {
+        let html = render_article_fragment(&ctx(),
+            "テスト（てすと）は、例である。",
+            "{{hatnote|案内}}\n==概要==\n本文だけがある記事の説明文である。",
+            "article", &[], &SsrFooter::default(), "");
+        assert!(html.contains("class=\"lead\""), "{html}");
+        assert!(!html.contains("テスト</strong>は、テスト"), "{html}");
+        assert!(html.find("class=\"hatnote\"").unwrap()
+            < html.find("class=\"lead\"").unwrap(), "{html}");
     }
 
     #[test]
