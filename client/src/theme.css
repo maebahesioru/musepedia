@@ -719,6 +719,20 @@ header {
   margin-bottom: 0.25em;
 }
 .mw-parser-output .references .reference-number { color: var(--dim); }
+/* reflist列組み（{{reflist|2}} / {{reflist|30em}}）: 列の途中で脚注を割らない */
+.mw-parser-output .reflist { column-gap: 2em; }
+.mw-parser-output .reflist .references li { break-inside: avoid; }
+/* reflist liststyle指定時: olマーカーが番号になる */
+.mw-parser-output .references.reflist-liststyle {
+  margin-left: 1.6em;
+}
+.mw-parser-output .references.reflist-liststyle li {
+  padding-left: 0.4em;
+  text-indent: 0;
+}
+/* convert frac=-N の横線分数 */
+.mw-parser-output .frac { display: inline-block; vertical-align: middle; text-align: center; }
+.mw-parser-output .frac sup, .mw-parser-output .frac sub { display: block; font-size: 0.75em; line-height: 1.1; }
 .mw-parser-output.ssr-body .toc {
   display: inline-block;
   border: 1px solid var(--border);
