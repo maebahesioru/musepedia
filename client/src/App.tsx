@@ -5191,7 +5191,7 @@ function CategoriesView({ home, nav }: { home: Home; nav: Nav }) {
               <span className="text-[var(--dim)]">
                 {tr(UI_LANG, "（{0}件", c.pages)}
                 {c.subtree > c.pages ? tr(UI_LANG, "・配下{0}件", c.subtree) : ""}
-                {parents.length > 0 ? tr(UI_LANG, "・上位: {0}", parents.join(tr(UI_LANG, "、"))) : ""}
+                {parents.length > 0 ? <>・{tr(UI_LANG, "上位")}: {parents.map((pn, i) => (<span key={pn}>{i > 0 ? tr(UI_LANG, "、") : ""}<ALink nav={nav} view={{ type: "category", name: pn }} className="wiki-link">{pn}</ALink></span>))}</> : ""}
                 {"）"}
               </span>
             </li>
@@ -5784,7 +5784,7 @@ function FilesView({ home, nav }: { home: Home; nav: Nav }) {
                     <td className="border border-[var(--border)] px-2 py-1">{f.caption}</td>
                     <td className="border border-[var(--border)] px-2 py-1">{f.license}</td>
                     <td className="border border-[var(--border)] px-2 py-1"><UserLink name={f.uploader} nav={nav} /></td>
-                    <td className="border border-[var(--border)] px-2 py-1">{(f.used_in ?? []).filter((u) => home.articles.some((a) => a.title === u)).join(tr(UI_LANG, "、")) || "—"}</td>
+                    <td className="border border-[var(--border)] px-2 py-1">{(f.used_in ?? []).filter((u) => home.articles.some((a) => a.title === u)).length === 0 ? "—" : (f.used_in ?? []).filter((u) => home.articles.some((a) => a.title === u)).map((u, i) => (<span key={u}>{i > 0 ? tr(UI_LANG, "、") : ""}<WLink title={u} nav={nav} /></span>))}</td>
                   </tr>
                 ))}
               </tbody>
@@ -6950,7 +6950,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
               {linkFor(r.key)}
               <span className="text-[var(--dim)]">
                 {tr(UI_LANG, "（{0}件", r.count)}
-                {r.from.length > 0 ? tr(UI_LANG, ": {0}", r.from.slice(0, 10).join(tr(UI_LANG, "、"))) : ""}
+                {r.from.length > 0 ? <>: {r.from.slice(0, 10).map((t, i) => (<span key={t}>{i > 0 ? tr(UI_LANG, "、") : ""}<WLink title={t} nav={nav} /></span>))}</> : ""}
                 {"）"}
               </span>
             </li>
@@ -6981,7 +6981,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
             {wanted.map(([t, from]) => (
               <li key={t}>
                 <WLink title={t} nav={nav} className="font-bold" />
-                <span className="text-[var(--dim)]">{tr(UI_LANG, "（{0}件のリンク元: {1}）", from.length, from.join(tr(UI_LANG, "、")))}</span>
+                <span className="text-[var(--dim)]">（{tr(UI_LANG, "{0}件のリンク元", from.length)}: {from.map((t, i) => (<span key={t}>{i > 0 ? tr(UI_LANG, "、") : ""}<WLink title={t} nav={nav} /></span>))}）</span>
               </li>
             ))}
           </ol>
@@ -7047,7 +7047,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
               {(groups.get(k) ?? []).map((a) => (
                 <li key={a.id}>
                   <WLink title={a.title} nav={nav} />
-                  <span className="text-[var(--dim)]">（{a.category}）</span>
+                  <span className="text-[var(--dim)]">（<ALink nav={nav} view={{ type: "category", name: a.category }} className="wiki-link">{a.category}</ALink>）</span>
                 </li>
               ))}
             </ul>
@@ -7354,7 +7354,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
     const unused = known.filter((c) => !home.categories.includes(c));
     content = unused.length === 0
       ? <p className="text-[var(--dim)]">{tr(UI_LANG, "使われていないカテゴリはありません。")}</p>
-      : (<ul className="list-disc space-y-1 pl-6">{unused.map((c) => <li key={c}>{tr(UI_LANG, "カテゴリ:{0}", c)}</li>)}</ul>);
+      : (<ul className="list-disc space-y-1 pl-6">{unused.map((c) => (<li key={c}><ALink nav={nav} view={{ type: "category", name: c }} className="wiki-link">{tr(UI_LANG, "カテゴリ:{0}", c)}</ALink></li>))}</ul>);
   } else if (name === "unusedtemplates") {
     const used = new Set(articles.flatMap((a) => (a as SummaryExtra).templates_used ?? []));
     const unused = templateDocs().filter((d) => !used.has(d.name));
@@ -7381,7 +7381,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
           {list.map((a) => (
             <li key={a.id}>
               <WLink title={a.title} nav={nav} />
-              <span className="text-[var(--dim)]"> → {(a.redirect_to ?? "").replace(/-/g, " ")}</span>
+              <span className="text-[var(--dim)]"> → </span><WLink title={(a.redirect_to ?? "").replace(/-/g, " ")} nav={nav} />
             </li>
           ))}
         </ul>);
