@@ -4288,8 +4288,8 @@ function ArticleView({
         ]}
       />
       <div className="flex flex-wrap items-center justify-between gap-x-4">
-        <h1 className="border-b border-[var(--border-light)] pt-2 pb-1 text-[27px] leading-[1.3] font-normal md:border-[var(--border)] md:pt-1 md:text-[1.8em] md:leading-tight">{displayTitle}</h1>
-        <div className="flex items-center gap-2">
+        <h1 className="min-w-0 flex-1 border-b border-[var(--border-light)] pt-2 pb-1 text-[27px] leading-[1.3] font-normal md:border-[var(--border)] md:pt-1 md:text-[1.8em] md:leading-tight">{displayTitle}</h1>
+        <div className="flex shrink-0 items-center gap-2">
           {titleCoord && (
             <span id="coordinates" className="geo text-[0.85em] whitespace-nowrap text-[var(--dim)]">
               <a className="wiki-link" target="_blank" rel="noreferrer" href={osmUrl(titleCoord.lat, titleCoord.lon)}
@@ -4310,7 +4310,7 @@ function ArticleView({
               <Icon d={ICONS.chevron} className={`h-4 w-4 transition-transform ${toolsOpen ? "rotate-180" : ""}`} />
             </button>
             {toolsOpen && (
-              <div className="absolute top-full right-0 z-40 mt-1 flex w-[300px] flex-col items-start gap-2 border border-[var(--border-light)] bg-[var(--bg)] px-4 py-3 shadow-lg" role="menu" aria-label={lbl(L, "tools")}>
+              <div className="absolute top-full right-0 z-40 mt-1 flex w-[min(300px,90vw)] flex-col items-start gap-2 border border-[var(--border-light)] bg-[var(--bg)] px-4 py-3 shadow-lg" role="menu" aria-label={lbl(L, "tools")}>
                 <ALink nav={nav} view={{ type: "print", slug: a.slug }} className="wiki-link flex items-center gap-1">
                   <Icon d={ICONS.print} className="h-4 w-4" /> {lbl(L, "print")}
                 </ALink>
