@@ -209,3 +209,81 @@ Infobox植物 16 / Infobox川 12 / Infobox化学物質 12 / その他少数。
   ダム1。汎用Infobox 343件 → 0件（移行対象分）。
 - デプロイ前でも旧コードが未知型名を保持して汎用描画するため表示は
   崩れない（江戸時代で確認）。型別色・フィールド順はデプロイ後に反映。
+
+## 新型9型の本家形式化（2026-12-15）
+
+新型14型中5型（時代・地形・トンネル・医薬品・文字）の本家形式化に続き、
+残る9型を本家Wikipedia（ja/en）の細分型・関連テンプレートにコード単位で
+照合し、フィールド名・表示順・ラベルを可能な限り本家に寄せた。
+既存記事の引数は全て順序表に後方互換として残し、記事編集は行っていない。
+
+### 本家に細分型のみある4型（統合型として定義）
+- 文化: en Infobox art movement（branch→yearsactive→location→
+  majorfigures→influences→influenced）・dance（genre→signature→tempo→
+  instruments→inventor→year→origin→related_dances）・music genre
+  （jaも英語名。stylistic_origins様式的起源→cultural_origins文化的起源→
+  instruments使用楽器→derivatives派生ジャンル→subgenres→fusiongenres）
+  を統合。`infobox music genre` エイリアス追加。
+- 施設: ja水族館・動物園・植物園・基礎情報テーマパーク（「施設情報」
+  正式名称→専門分野→事業主体→管理運営→頭数/種数→開館→所在地→
+  アクセス→公式サイト）と en venue/zoo/garden/park（owner/operator/
+  capacity/opened/architect等）を統合。所在地はja順（開館の後）を優先。
+  en Infobox venue は競技場と共用のため既存対応を維持し、劇場
+  （infobox theatre）は施設で受ける。`水族館`/`植物園`/
+  `基礎情報 テーマパーク`/`infobox garden`/`infobox amusement park`
+  エイリアス追加。
+- メディア: en magazine（editor→category→frequency→format→circulation→
+  publisher→founder→founded→country→language→issn）・newspaper
+  （jaも英語名。type→owner→publisher→chief_editor→founded→
+  headquarters→circulation→ISSN）・television channel/radio stationと
+  ja基礎情報雑誌（誌名が見出し、ジャンル→刊行頻度→出版社→編集長→
+  ISSN→刊行期間→発行部数）を統合。所有者〜発行人は新聞・ja雑誌の順を
+  優先（magazineのeditor先行とは競合）。`基礎情報 雑誌`/
+  `infobox journal`/`infobox television channel`/`infobox radio station`/
+  `infobox television station` エイリアス追加。
+- 宇宙機: ja Template:宇宙機（所属→主製造業者→状態→目的→打上げ場所→
+  打上げ機→打上げ日時→本体寸法→質量→軌道要素）と en spaceflight
+  （mission_type/operator/COSPAR_ID/SATCAT/manufacturer/launch_mass/
+  periapsis/inclination等）・spacecraft class・space station
+  （stationが見出し、crew/launch/mass）を統合。主製造業者・質量の位置は
+  ja順を優先。
+
+### 本家に汎用専用型が無い5型（関連型に寄せた新規定義）
+- 学問分野: ja/enとも専用型なし（Sidebar系が担い、en Infobox academic
+  は人物用）。academicの discipline/sub_discipline/school_tradition/era
+  の項目名・ラベルに寄せ、研究対象・主要概念・研究方法・代表的人物・
+  関連学問は新規定義のまま。
+- 自然現象: 汎用型なし、個別事象の細分型のみ。ja Template:地震
+  （発生日→発生時刻→持続時間→震央→座標→震源の深さ→規模→最大震度→
+  津波→地滑り→死傷者数→被害総額→被害地域）・en earthquake/flood/
+  storm/tropical cyclone/wildfire/tornadoをエイリアス化し事象項目を
+  追加。概念項目（主な原因→仕組み→影響→対策）は新規定義のまま。
+- 技術: 汎用型なし。en electronic component（type→working_principle→
+  inventor→invention_year→first_produced→first_produced_by→
+  manufacturer）・computer hardware（invent-date/invent-name/designfirm/
+  introduced/discontinued/cost）に寄せ、原理・用途・応用・課題は
+  新規定義のまま。
+- 社会制度: 汎用型なし。en Infobox legislation（long_title/citation→
+  territorial_extent→administered_by→date_effective等、short_titleが
+  見出し）に寄せ、目的・対象・仕組み・財源・給付・課題は新規定義のまま。
+- 思想: 汎用型なし（en Infobox ideology/philosophy は実在しない）。
+  人物用 philosopher の era/region/school_tradition/main_interests/
+  notable_ideas/notable_works と political party の ideology/position
+  に寄せ、主張・中心概念・転機・終結は新規定義のまま。
+
+### 寄せられなかった部分と理由
+- 統合型ゆえ細分型同士で表示順が競合する箇所（danceの起源・考案者位置、
+  施設の所在地、メディアの編集者位置、宇宙機の主製造業者・質量・乗員
+  位置）は、ja本家と既存記事の順を優先して統合した（コード内コメントと
+  テストに明記）。
+- magazineの editor_title（ラベル自体が引数値になる本家仕様）は動的
+  ラベル未対応のため「編集者の肩書」行として表示する。
+- 英語版ラベル分離（英語版でenラベル表示）は既存残件のまま。
+- 記事側の移行は行っていない（既存引数を全て順序表に残し表示互換を
+  維持。順序表に無い引数も末尾に出現順で表示される）。
+
+### テスト
+- 新規: culture_facility_media_spacecraft_home_fields、
+  discipline_phenomenon_technology_system_thought_home_fields
+- cargo test 全体: 53 passed / 0 failed / 1 ignored
+- client型チェック（tsc --noEmit）通過。編集UI候補フィールドも同期。
