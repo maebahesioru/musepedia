@@ -1076,6 +1076,7 @@ fn country_name(code: &str) -> &str {
         "ZAF" | "ZA" => "南アフリカ共和国", "ARG" | "AR" => "アルゼンチン",
         "CHL" | "CL" => "チリ", "PER" | "PE" => "ペルー",
         "MNG" | "MN" => "モンゴル", "KAZ" | "KZ" => "カザフスタン",
+        "日本国" => "日本",
         _ => code.trim(),
     }
 }
@@ -1168,7 +1169,7 @@ fn flag_commons_file(input: &str) -> Option<&'static str> {
         "CUB" | "CU" | "CUBA" => "Flag_of_Cuba.svg",
         "PAN" | "PA" | "PANAMA" => "Flag_of_Panama.svg",
         _ => match key {
-            "日本" => "Flag_of_Japan.svg",
+            "日本" | "日本国" => "Flag_of_Japan.svg",
             "アメリカ合衆国" | "アメリカ" | "米国" => "Flag_of_the_United_States.svg",
             "イギリス" | "英国" => "Flag_of_the_United_Kingdom.svg",
             "フランス" => "Flag_of_France.svg",
@@ -1275,6 +1276,7 @@ fn flag_local_candidates(input: &str) -> Vec<String> {
 /// 無ければWikimedia Commonsの公式Special:FilePath（安定URL）を使う。
 fn flagicon_html(ctx: &RenderCtx, args: &TArgs, link_country: bool) -> String {
     let code = args.pos(0).unwrap_or("");
+    if code.trim().is_empty() { return String::new(); }
     let ja = country_name(code);
     let alt = args.get(&["name"]).map(|s| s.to_string())
         .unwrap_or_else(|| if ctx.lang == "ja" { format!("{ja}の旗") } else { format!("Flag of {ja}") });
@@ -8782,6 +8784,14 @@ mod render_tests {
         let names = wanted_file_names("{{flagicon|KOR}}{{flagcountry|日本}}");
         assert!(names.iter().any(|n| n == "韓国国旗.png"), "{names:?}");
         assert!(names.iter().any(|n| n == "日本国旗.png"), "{names:?}");
+        // 都道府県Infoboxは自動入力の国行用に日本国旗候補を拾う
+        let names = wanted_file_names("{{Infobox都道府県|都道府県名=北海道}}");
+        assert!(names.iter().any(|n| n == "日本国旗.png"), "{names:?}");
+        // 日本国別名・空引数は空枠を出さない
+        let html = render_blocks(&ctx(), "{{flagicon|日本国}}");
+        assert!(html.contains("Flag_of_Japan.svg"), "{html}");
+        let html = render_blocks(&ctx(), "{{flagicon}}本文。");
+        assert!(!html.contains("flagicon"), "{html}");
     }
 
     #[test]
@@ -8963,6 +8973,14 @@ fn wanted_file_names(body: &str) -> Vec<String> {
                 push(&cand, &mut out);
             }
             from = at;
+        }
+    }
+    // 都道府県Infoboxの国行は自動入力で {{flagicon|日本}} が注入されるため、
+    // 本文に無くても日本国旗のローカル資産候補を読み込む（外部Commons依存回避）
+    if body.contains("Infobox都道府県") || body.contains("基礎情報 都道府県")
+        || body.contains("基礎情報都道府県") {
+        for cand in flag_local_candidates("日本") {
+            push(&cand, &mut out);
         }
     }
     for key in ["|画像=", "|image=", "|国旗=", "|image_flag=", "|画像2=", "|image2="] {
