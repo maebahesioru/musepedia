@@ -279,6 +279,17 @@ mark {
   overflow-wrap: anywhere;
 }
 .reference-popup[hidden] { display: none; }
+/* ポップアップは .ssr-body の外（body直下）なので、出典リンクの色を明示する。
+   無いとTailwind preflightの color:inherit で本文色に同化し、リンクに見えない */
+.reference-popup a, .page-preview a { color: var(--accent); text-decoration: none; }
+.reference-popup a:visited, .page-preview a:visited { color: var(--accent-visited); }
+.reference-popup a:hover, .page-preview a:hover { text-decoration: underline; }
+.reference-popup a.external::after {
+  content: ""; display: inline-block; width: 0.72em; height: 0.72em;
+  margin-left: 0.15em; vertical-align: baseline; background: currentColor; opacity: 0.75;
+  clip-path: polygon(45% 0, 100% 0, 100% 55%, 85% 55%, 85% 25%, 30% 80%, 20% 70%, 75% 15%, 45% 15%);
+}
+.mw-parser-output.ssr-body .references a.external { color: var(--accent); }
 
 /* ---- Page preview (記事リンクホバー時のポップアップ) ---- */
 .page-preview {
