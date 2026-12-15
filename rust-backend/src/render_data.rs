@@ -230,6 +230,7 @@ const INFOBOX_COLORS: &[(&str, &str)] = &[
 // 告知テンプレート表（client/src/App.tsx の AMBOX から生成。原典: ja.wikipedia.org 各テンプレート、CC BY-SA）
 // (名前, tone, アイコン種別, 日本語告知文, 英語告知文)
 const AMBOX_TEMPLATES: &[(&str, &str, &str, &str, &str)] = &[
+    ("嘘記事", "humor", "laugh", "この記事は嘘（パロディ）です。内容はすべて架空であり、事実ではありません。真面目な記事とは区分されています。詳しくは[[ポータル:ユーモア]]をご覧ください。", "This article is a parody. Its contents are fictional and not factual. See [[Portal:Humor]]."),
     ("曖昧さ回避", "content", "talk", "この項目は曖昧さ回避のためのページです。同名の項目を一覧しています。", "This disambiguation page lists articles associated with the same title."),
     ("孤立", "content", "talk", "この記事は他の記事からリンクされていません。関連記事からのリンク追加にご協力ください。", "This article is an orphan, as no other articles link to it."),
     ("行き止まり", "content", "talk", "この記事には他の記事へのリンクがありません。リンクの追加にご協力ください。", "This article is a dead end and contains no links to other articles."),

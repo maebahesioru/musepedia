@@ -110,6 +110,7 @@ fn canonical_template(name: &str) -> String {
         "年表" => Some("Timeline"),
         "座標" => Some("coord"),
         "ambox" => Some("告知"),
+        "アンサイクロペディア" | "嘘ペディア" | "ユーモア記事" | "パロディ記事" | "uncyclopedia" | "humor" | "parody" => Some("嘘記事"),
         "スタブ" | "書きかけ" | "stub" => Some("Stub"),
         "other uses" => Some("otheruses"),
         "further" | "broader" => Some("see also"),
@@ -184,7 +185,7 @@ const HATNOTE_TEMPLATES: &[&str] = &[
 fn is_block_template(name: &str) -> bool {
     is_infobox(name)
         || HATNOTE_TEMPLATES.contains(&name)
-        || ["告知", "要出典", "reflist", "notelist", "Navbox", "Timeline", "Graph", "Location map",
+        || ["告知", "嘘記事", "ユーモア格付け", "要出典", "reflist", "notelist", "Navbox", "Timeline", "Graph", "Location map",
             "quote", "cquote", "Multiple issues", "clear", "coord", "succession box",
             "sister project", "Authority control", "hidden begin", "election box candidate",
             "harvard citation"]
@@ -883,6 +884,20 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
                 wiki_link_html(ctx, to, to))
         }
         "告知" => ambox_html(ctx, "warn", args.pos(0).unwrap_or("")),
+        "ユーモア格付け" => {
+            let rank = args.pos(0).unwrap_or("未格付け");
+            let note = args.pos(1).unwrap_or("");
+            let text = if ctx.lang == "ja" {
+                if note.is_empty() {
+                    format!("ユーモア格付け：'''{rank}'''（嘘記事としての格付けであり、記事の信頼性を示すものではありません）")
+                } else {
+                    format!("ユーモア格付け：'''{rank}''' — {note}（嘘記事としての格付けであり、記事の信頼性を示すものではありません）")
+                }
+            } else {
+                format!("Humor rating: '''{rank}''' (a parody rating, not a reliability rating)")
+            };
+            ambox_html_icon(ctx, "humor", "laugh", &text)
+        }
         "要出典" => {
             if block {
                 ambox_html(ctx, "content",
@@ -1384,6 +1399,7 @@ fn ambox_html_icon(ctx: &RenderCtx, tone: &str, icon_kind: &str, text: &str) -> 
         "clock" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 6v6l4 2\"/></svg>",
         "shield" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/></svg>",
         "book" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20\"/></svg>",
+        "laugh" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M18.5 15a7 7 0 0 1-13 0\"/><path d=\"M8 9h.01\"/><path d=\"M16 9h.01\"/></svg>",
         "talk" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M7.9 20A9 9 0 1 0 4 16.1L2 22Z\"/></svg>",
         "x" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m15 9-6 6\"/><path d=\"m9 9 6 6\"/></svg>",
         "list" => "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01\"/></svg>",
@@ -2930,6 +2946,16 @@ mod render_tests {
         assert!(html.contains("<h2"), "{html}");
         assert!(html.contains("<strong>テスト</strong>"), "{html}");
         assert!(html.contains("class=\"new\""), "{html}");
+    }
+
+    #[test]
+    fn humor_templates() {
+        let html = render_blocks(&ctx(),
+            "{{嘘記事}}\n\n{{ユーモア格付け|A|よくできている}}\n\n'''架空の何か'''は存在しない。");
+        assert!(html.contains("ambox-humor"), "{html}");
+        assert!(html.contains("この記事は嘘（パロディ）です"), "{html}");
+        assert!(html.contains("ユーモア格付け"), "{html}");
+        assert!(!html.contains("{{嘘記事}}"), "{html}");
     }
 
     #[test]
