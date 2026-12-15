@@ -2396,169 +2396,616 @@ fn ambox_html_icon(ctx: &RenderCtx, tone: &str, icon_kind: &str, text: &str) -> 
 }
 
 /// Convert単位表（code, 次元, 基準単位への係数, 記号, 日本語名, 英語名単数, 英語名複数）。
-struct ConvertUnit {
+/// recip=true は燃費等の逆数単位（基準値 = factor / 値）。
+/// prefix_symbol は通貨等で値の前に付く記号（symbol は値の後ろに付く部分）。
+struct ConvertUnitDef {
     code: &'static str, dim: &'static str, factor: f64,
     symbol: &'static str, ja: &'static str,
     en: &'static str, en_pl: &'static str,
+    recip: bool, prefix_symbol: &'static str,
 }
-const CONVERT_UNITS: &[ConvertUnit] = &[
+const CU: ConvertUnitDef = ConvertUnitDef {
+    code: "", dim: "", factor: 1.0, symbol: "", ja: "", en: "", en_pl: "",
+    recip: false, prefix_symbol: "",
+};
+/// 実行時単位（接頭辞生成・per単位・通貨/面積等の合成単位を含む）。
+#[derive(Clone)]
+struct ConvertUnit {
+    code: String, dim: String, factor: f64,
+    symbol: String, ja: String, en: String, en_pl: String,
+    recip: bool, prefix_symbol: String,
+}
+impl From<&ConvertUnitDef> for ConvertUnit {
+    fn from(d: &ConvertUnitDef) -> Self {
+        ConvertUnit {
+            code: d.code.into(), dim: d.dim.into(), factor: d.factor,
+            symbol: d.symbol.into(), ja: d.ja.into(), en: d.en.into(),
+            en_pl: d.en_pl.into(), recip: d.recip,
+            prefix_symbol: d.prefix_symbol.into(),
+        }
+    }
+}
+const CONVERT_UNITS: &[ConvertUnitDef] = &[
     // 長さ（基準 m）
-    ConvertUnit { code: "nm", dim: "length", factor: 1e-9, symbol: "nm", ja: "ナノメートル", en: "nanometre", en_pl: "nanometres" },
-    ConvertUnit { code: "um", dim: "length", factor: 1e-6, symbol: "µm", ja: "マイクロメートル", en: "micrometre", en_pl: "micrometres" },
-    ConvertUnit { code: "mm", dim: "length", factor: 0.001, symbol: "mm", ja: "ミリメートル", en: "millimetre", en_pl: "millimetres" },
-    ConvertUnit { code: "cm", dim: "length", factor: 0.01, symbol: "cm", ja: "センチメートル", en: "centimetre", en_pl: "centimetres" },
-    ConvertUnit { code: "m", dim: "length", factor: 1.0, symbol: "m", ja: "メートル", en: "metre", en_pl: "metres" },
-    ConvertUnit { code: "km", dim: "length", factor: 1000.0, symbol: "km", ja: "キロメートル", en: "kilometre", en_pl: "kilometres" },
-    ConvertUnit { code: "in", dim: "length", factor: 0.0254, symbol: "in", ja: "インチ", en: "inch", en_pl: "inches" },
-    ConvertUnit { code: "ft", dim: "length", factor: 0.3048, symbol: "ft", ja: "フィート", en: "foot", en_pl: "feet" },
-    ConvertUnit { code: "yd", dim: "length", factor: 0.9144, symbol: "yd", ja: "ヤード", en: "yard", en_pl: "yards" },
-    ConvertUnit { code: "mi", dim: "length", factor: 1609.344, symbol: "mi", ja: "マイル", en: "mile", en_pl: "miles" },
-    ConvertUnit { code: "nmi", dim: "length", factor: 1852.0, symbol: "nmi", ja: "海里", en: "nautical mile", en_pl: "nautical miles" },
-    ConvertUnit { code: "寸", dim: "length", factor: 0.030303, symbol: "寸", ja: "寸", en: "sun", en_pl: "sun" },
-    ConvertUnit { code: "尺", dim: "length", factor: 0.30303, symbol: "尺", ja: "尺", en: "shaku", en_pl: "shaku" },
-    ConvertUnit { code: "間", dim: "length", factor: 1.81818, symbol: "間", ja: "間", en: "ken", en_pl: "ken" },
-    ConvertUnit { code: "町", dim: "length", factor: 109.0909, symbol: "町", ja: "町", en: "chō", en_pl: "chō" },
-    ConvertUnit { code: "里", dim: "length", factor: 3927.2727, symbol: "里", ja: "里", en: "ri", en_pl: "ri" },
+    ConvertUnitDef { code: "nm", dim: "length", factor: 1e-9, symbol: "nm", ja: "ナノメートル", en: "nanometre", en_pl: "nanometres", ..CU },
+    ConvertUnitDef { code: "um", dim: "length", factor: 1e-6, symbol: "µm", ja: "マイクロメートル", en: "micrometre", en_pl: "micrometres", ..CU },
+    ConvertUnitDef { code: "mm", dim: "length", factor: 0.001, symbol: "mm", ja: "ミリメートル", en: "millimetre", en_pl: "millimetres", ..CU },
+    ConvertUnitDef { code: "cm", dim: "length", factor: 0.01, symbol: "cm", ja: "センチメートル", en: "centimetre", en_pl: "centimetres", ..CU },
+    ConvertUnitDef { code: "m", dim: "length", factor: 1.0, symbol: "m", ja: "メートル", en: "metre", en_pl: "metres", ..CU },
+    ConvertUnitDef { code: "km", dim: "length", factor: 1000.0, symbol: "km", ja: "キロメートル", en: "kilometre", en_pl: "kilometres", ..CU },
+    ConvertUnitDef { code: "in", dim: "length", factor: 0.0254, symbol: "in", ja: "インチ", en: "inch", en_pl: "inches", ..CU },
+    ConvertUnitDef { code: "ft", dim: "length", factor: 0.3048, symbol: "ft", ja: "フィート", en: "foot", en_pl: "feet", ..CU },
+    ConvertUnitDef { code: "yd", dim: "length", factor: 0.9144, symbol: "yd", ja: "ヤード", en: "yard", en_pl: "yards", ..CU },
+    ConvertUnitDef { code: "mi", dim: "length", factor: 1609.344, symbol: "mi", ja: "マイル", en: "mile", en_pl: "miles", ..CU },
+    ConvertUnitDef { code: "nmi", dim: "length", factor: 1852.0, symbol: "nmi", ja: "海里", en: "nautical mile", en_pl: "nautical miles", ..CU },
+    ConvertUnitDef { code: "寸", dim: "length", factor: 0.030303, symbol: "寸", ja: "寸", en: "sun", en_pl: "sun", ..CU },
+    ConvertUnitDef { code: "尺", dim: "length", factor: 0.30303, symbol: "尺", ja: "尺", en: "shaku", en_pl: "shaku", ..CU },
+    ConvertUnitDef { code: "間", dim: "length", factor: 1.81818, symbol: "間", ja: "間", en: "ken", en_pl: "ken", ..CU },
+    ConvertUnitDef { code: "町", dim: "length", factor: 109.0909, symbol: "町", ja: "町", en: "chō", en_pl: "chō", ..CU },
+    ConvertUnitDef { code: "里", dim: "length", factor: 3927.2727, symbol: "里", ja: "里", en: "ri", en_pl: "ri", ..CU },
     // 質量（基準 kg）
-    ConvertUnit { code: "mg", dim: "mass", factor: 1e-6, symbol: "mg", ja: "ミリグラム", en: "milligram", en_pl: "milligrams" },
-    ConvertUnit { code: "g", dim: "mass", factor: 0.001, symbol: "g", ja: "グラム", en: "gram", en_pl: "grams" },
-    ConvertUnit { code: "kg", dim: "mass", factor: 1.0, symbol: "kg", ja: "キログラム", en: "kilogram", en_pl: "kilograms" },
-    ConvertUnit { code: "t", dim: "mass", factor: 1000.0, symbol: "t", ja: "トン", en: "tonne", en_pl: "tonnes" },
-    ConvertUnit { code: "ton", dim: "mass", factor: 907.18474, symbol: "ton", ja: "ショートトン", en: "short ton", en_pl: "short tons" },
-    ConvertUnit { code: "oz", dim: "mass", factor: 0.028349523125, symbol: "oz", ja: "オンス", en: "ounce", en_pl: "ounces" },
-    ConvertUnit { code: "lb", dim: "mass", factor: 0.45359237, symbol: "lb", ja: "ポンド", en: "pound", en_pl: "pounds" },
-    ConvertUnit { code: "st", dim: "mass", factor: 6.35029318, symbol: "st", ja: "ストーン", en: "stone", en_pl: "stone" },
-    ConvertUnit { code: "gr", dim: "mass", factor: 0.00006479891, symbol: "gr", ja: "グレーン", en: "grain", en_pl: "grains" },
-    ConvertUnit { code: "貫", dim: "mass", factor: 3.75, symbol: "貫", ja: "貫", en: "kan", en_pl: "kan" },
-    ConvertUnit { code: "斤", dim: "mass", factor: 0.6, symbol: "斤", ja: "斤", en: "kin", en_pl: "kin" },
+    ConvertUnitDef { code: "mg", dim: "mass", factor: 1e-6, symbol: "mg", ja: "ミリグラム", en: "milligram", en_pl: "milligrams", ..CU },
+    ConvertUnitDef { code: "g", dim: "mass", factor: 0.001, symbol: "g", ja: "グラム", en: "gram", en_pl: "grams", ..CU },
+    ConvertUnitDef { code: "kg", dim: "mass", factor: 1.0, symbol: "kg", ja: "キログラム", en: "kilogram", en_pl: "kilograms", ..CU },
+    ConvertUnitDef { code: "t", dim: "mass", factor: 1000.0, symbol: "t", ja: "トン", en: "tonne", en_pl: "tonnes", ..CU },
+    ConvertUnitDef { code: "ton", dim: "mass", factor: 907.18474, symbol: "ton", ja: "ショートトン", en: "short ton", en_pl: "short tons", ..CU },
+    ConvertUnitDef { code: "oz", dim: "mass", factor: 0.028349523125, symbol: "oz", ja: "オンス", en: "ounce", en_pl: "ounces", ..CU },
+    ConvertUnitDef { code: "lb", dim: "mass", factor: 0.45359237, symbol: "lb", ja: "ポンド", en: "pound", en_pl: "pounds", ..CU },
+    ConvertUnitDef { code: "st", dim: "mass", factor: 6.35029318, symbol: "st", ja: "ストーン", en: "stone", en_pl: "stone", ..CU },
+    ConvertUnitDef { code: "gr", dim: "mass", factor: 0.00006479891, symbol: "gr", ja: "グレーン", en: "grain", en_pl: "grains", ..CU },
+    ConvertUnitDef { code: "貫", dim: "mass", factor: 3.75, symbol: "貫", ja: "貫", en: "kan", en_pl: "kan", ..CU },
+    ConvertUnitDef { code: "斤", dim: "mass", factor: 0.6, symbol: "斤", ja: "斤", en: "kin", en_pl: "kin", ..CU },
     // 面積（基準 m2）
-    ConvertUnit { code: "mm2", dim: "area", factor: 1e-6, symbol: "mm²", ja: "平方ミリメートル", en: "square millimetre", en_pl: "square millimetres" },
-    ConvertUnit { code: "cm2", dim: "area", factor: 0.0001, symbol: "cm²", ja: "平方センチメートル", en: "square centimetre", en_pl: "square centimetres" },
-    ConvertUnit { code: "m2", dim: "area", factor: 1.0, symbol: "m²", ja: "平方メートル", en: "square metre", en_pl: "square metres" },
-    ConvertUnit { code: "km2", dim: "area", factor: 1e6, symbol: "km²", ja: "平方キロメートル", en: "square kilometre", en_pl: "square kilometres" },
-    ConvertUnit { code: "ha", dim: "area", factor: 10000.0, symbol: "ha", ja: "ヘクタール", en: "hectare", en_pl: "hectares" },
-    ConvertUnit { code: "sqin", dim: "area", factor: 0.00064516, symbol: "sq in", ja: "平方インチ", en: "square inch", en_pl: "square inches" },
-    ConvertUnit { code: "sqft", dim: "area", factor: 0.09290304, symbol: "sq ft", ja: "平方フィート", en: "square foot", en_pl: "square feet" },
-    ConvertUnit { code: "sqyd", dim: "area", factor: 0.83612736, symbol: "sq yd", ja: "平方ヤード", en: "square yard", en_pl: "square yards" },
-    ConvertUnit { code: "acre", dim: "area", factor: 4046.8564224, symbol: "acre", ja: "エーカー", en: "acre", en_pl: "acres" },
-    ConvertUnit { code: "sqmi", dim: "area", factor: 2589988.110336, symbol: "sq mi", ja: "平方マイル", en: "square mile", en_pl: "square miles" },
-    ConvertUnit { code: "坪", dim: "area", factor: 3.305785, symbol: "坪", ja: "坪", en: "tsubo", en_pl: "tsubo" },
-    ConvertUnit { code: "畝", dim: "area", factor: 99.17355, symbol: "畝", ja: "畝", en: "se", en_pl: "se" },
-    ConvertUnit { code: "反", dim: "area", factor: 991.7355, symbol: "反", ja: "反", en: "tan", en_pl: "tan" },
+    ConvertUnitDef { code: "mm2", dim: "area", factor: 1e-6, symbol: "mm²", ja: "平方ミリメートル", en: "square millimetre", en_pl: "square millimetres", ..CU },
+    ConvertUnitDef { code: "cm2", dim: "area", factor: 0.0001, symbol: "cm²", ja: "平方センチメートル", en: "square centimetre", en_pl: "square centimetres", ..CU },
+    ConvertUnitDef { code: "m2", dim: "area", factor: 1.0, symbol: "m²", ja: "平方メートル", en: "square metre", en_pl: "square metres", ..CU },
+    ConvertUnitDef { code: "km2", dim: "area", factor: 1e6, symbol: "km²", ja: "平方キロメートル", en: "square kilometre", en_pl: "square kilometres", ..CU },
+    ConvertUnitDef { code: "ha", dim: "area", factor: 10000.0, symbol: "ha", ja: "ヘクタール", en: "hectare", en_pl: "hectares", ..CU },
+    ConvertUnitDef { code: "sqin", dim: "area", factor: 0.00064516, symbol: "sq in", ja: "平方インチ", en: "square inch", en_pl: "square inches", ..CU },
+    ConvertUnitDef { code: "sqft", dim: "area", factor: 0.09290304, symbol: "sq ft", ja: "平方フィート", en: "square foot", en_pl: "square feet", ..CU },
+    ConvertUnitDef { code: "sqyd", dim: "area", factor: 0.83612736, symbol: "sq yd", ja: "平方ヤード", en: "square yard", en_pl: "square yards", ..CU },
+    ConvertUnitDef { code: "acre", dim: "area", factor: 4046.8564224, symbol: "acre", ja: "エーカー", en: "acre", en_pl: "acres", ..CU },
+    ConvertUnitDef { code: "sqmi", dim: "area", factor: 2589988.110336, symbol: "sq mi", ja: "平方マイル", en: "square mile", en_pl: "square miles", ..CU },
+    ConvertUnitDef { code: "坪", dim: "area", factor: 3.305785, symbol: "坪", ja: "坪", en: "tsubo", en_pl: "tsubo", ..CU },
+    ConvertUnitDef { code: "畝", dim: "area", factor: 99.17355, symbol: "畝", ja: "畝", en: "se", en_pl: "se", ..CU },
+    ConvertUnitDef { code: "反", dim: "area", factor: 991.7355, symbol: "反", ja: "反", en: "tan", en_pl: "tan", ..CU },
     // 体積（基準 L）
-    ConvertUnit { code: "ml", dim: "volume", factor: 0.001, symbol: "ml", ja: "ミリリットル", en: "millilitre", en_pl: "millilitres" },
-    ConvertUnit { code: "cl", dim: "volume", factor: 0.01, symbol: "cl", ja: "センチリットル", en: "centilitre", en_pl: "centilitres" },
-    ConvertUnit { code: "dl", dim: "volume", factor: 0.1, symbol: "dl", ja: "デシリットル", en: "decilitre", en_pl: "decilitres" },
-    ConvertUnit { code: "L", dim: "volume", factor: 1.0, symbol: "L", ja: "リットル", en: "litre", en_pl: "litres" },
-    ConvertUnit { code: "m3", dim: "volume", factor: 1000.0, symbol: "m³", ja: "立方メートル", en: "cubic metre", en_pl: "cubic metres" },
-    ConvertUnit { code: "cm3", dim: "volume", factor: 0.001, symbol: "cm³", ja: "立方センチメートル", en: "cubic centimetre", en_pl: "cubic centimetres" },
-    ConvertUnit { code: "mm3", dim: "volume", factor: 1e-6, symbol: "mm³", ja: "立方ミリメートル", en: "cubic millimetre", en_pl: "cubic millimetres" },
-    ConvertUnit { code: "gal", dim: "volume", factor: 3.785411784, symbol: "gal", ja: "ガロン", en: "gallon", en_pl: "gallons" },
-    ConvertUnit { code: "impgal", dim: "volume", factor: 4.54609, symbol: "imp gal", ja: "英ガロン", en: "imperial gallon", en_pl: "imperial gallons" },
-    ConvertUnit { code: "floz", dim: "volume", factor: 0.0295735295625, symbol: "fl oz", ja: "液量オンス", en: "fluid ounce", en_pl: "fluid ounces" },
-    ConvertUnit { code: "pt", dim: "volume", factor: 0.473176473, symbol: "pt", ja: "パイント", en: "pint", en_pl: "pints" },
-    ConvertUnit { code: "qt", dim: "volume", factor: 0.946352946, symbol: "qt", ja: "クォート", en: "quart", en_pl: "quarts" },
-    ConvertUnit { code: "cuin", dim: "volume", factor: 0.016387064, symbol: "cu in", ja: "立方インチ", en: "cubic inch", en_pl: "cubic inches" },
-    ConvertUnit { code: "cuft", dim: "volume", factor: 28.316846592, symbol: "cu ft", ja: "立方フィート", en: "cubic foot", en_pl: "cubic feet" },
-    ConvertUnit { code: "cuyd", dim: "volume", factor: 764.554857984, symbol: "cu yd", ja: "立方ヤード", en: "cubic yard", en_pl: "cubic yards" },
-    ConvertUnit { code: "合", dim: "volume", factor: 0.18039, symbol: "合", ja: "合", en: "gō", en_pl: "gō" },
-    ConvertUnit { code: "升", dim: "volume", factor: 1.8039, symbol: "升", ja: "升", en: "shō", en_pl: "shō" },
-    ConvertUnit { code: "斗", dim: "volume", factor: 18.039, symbol: "斗", ja: "斗", en: "to", en_pl: "to" },
+    ConvertUnitDef { code: "ml", dim: "volume", factor: 0.001, symbol: "ml", ja: "ミリリットル", en: "millilitre", en_pl: "millilitres", ..CU },
+    ConvertUnitDef { code: "cl", dim: "volume", factor: 0.01, symbol: "cl", ja: "センチリットル", en: "centilitre", en_pl: "centilitres", ..CU },
+    ConvertUnitDef { code: "dl", dim: "volume", factor: 0.1, symbol: "dl", ja: "デシリットル", en: "decilitre", en_pl: "decilitres", ..CU },
+    ConvertUnitDef { code: "L", dim: "volume", factor: 1.0, symbol: "L", ja: "リットル", en: "litre", en_pl: "litres", ..CU },
+    ConvertUnitDef { code: "m3", dim: "volume", factor: 1000.0, symbol: "m³", ja: "立方メートル", en: "cubic metre", en_pl: "cubic metres", ..CU },
+    ConvertUnitDef { code: "cm3", dim: "volume", factor: 0.001, symbol: "cm³", ja: "立方センチメートル", en: "cubic centimetre", en_pl: "cubic centimetres", ..CU },
+    ConvertUnitDef { code: "mm3", dim: "volume", factor: 1e-6, symbol: "mm³", ja: "立方ミリメートル", en: "cubic millimetre", en_pl: "cubic millimetres", ..CU },
+    ConvertUnitDef { code: "gal", dim: "volume", factor: 3.785411784, symbol: "gal", ja: "ガロン", en: "gallon", en_pl: "gallons", ..CU },
+    ConvertUnitDef { code: "impgal", dim: "volume", factor: 4.54609, symbol: "imp gal", ja: "英ガロン", en: "imperial gallon", en_pl: "imperial gallons", ..CU },
+    ConvertUnitDef { code: "floz", dim: "volume", factor: 0.0295735295625, symbol: "fl oz", ja: "液量オンス", en: "fluid ounce", en_pl: "fluid ounces", ..CU },
+    ConvertUnitDef { code: "pt", dim: "volume", factor: 0.473176473, symbol: "pt", ja: "パイント", en: "pint", en_pl: "pints", ..CU },
+    ConvertUnitDef { code: "qt", dim: "volume", factor: 0.946352946, symbol: "qt", ja: "クォート", en: "quart", en_pl: "quarts", ..CU },
+    ConvertUnitDef { code: "cuin", dim: "volume", factor: 0.016387064, symbol: "cu in", ja: "立方インチ", en: "cubic inch", en_pl: "cubic inches", ..CU },
+    ConvertUnitDef { code: "cuft", dim: "volume", factor: 28.316846592, symbol: "cu ft", ja: "立方フィート", en: "cubic foot", en_pl: "cubic feet", ..CU },
+    ConvertUnitDef { code: "cuyd", dim: "volume", factor: 764.554857984, symbol: "cu yd", ja: "立方ヤード", en: "cubic yard", en_pl: "cubic yards", ..CU },
+    ConvertUnitDef { code: "合", dim: "volume", factor: 0.18039, symbol: "合", ja: "合", en: "gō", en_pl: "gō", ..CU },
+    ConvertUnitDef { code: "升", dim: "volume", factor: 1.8039, symbol: "升", ja: "升", en: "shō", en_pl: "shō", ..CU },
+    ConvertUnitDef { code: "斗", dim: "volume", factor: 18.039, symbol: "斗", ja: "斗", en: "to", en_pl: "to", ..CU },
     // 速度（基準 km/h）
-    ConvertUnit { code: "km/h", dim: "speed", factor: 1.0, symbol: "km/h", ja: "キロメートル毎時", en: "kilometre per hour", en_pl: "kilometres per hour" },
-    ConvertUnit { code: "mph", dim: "speed", factor: 1.609344, symbol: "mph", ja: "マイル毎時", en: "mile per hour", en_pl: "miles per hour" },
-    ConvertUnit { code: "m/s", dim: "speed", factor: 3.6, symbol: "m/s", ja: "メートル毎秒", en: "metre per second", en_pl: "metres per second" },
-    ConvertUnit { code: "kn", dim: "speed", factor: 1.852, symbol: "kn", ja: "ノット", en: "knot", en_pl: "knots" },
-    ConvertUnit { code: "ft/s", dim: "speed", factor: 1.09728, symbol: "ft/s", ja: "フィート毎秒", en: "foot per second", en_pl: "feet per second" },
+    ConvertUnitDef { code: "km/h", dim: "speed", factor: 1.0, symbol: "km/h", ja: "キロメートル毎時", en: "kilometre per hour", en_pl: "kilometres per hour", ..CU },
+    ConvertUnitDef { code: "mph", dim: "speed", factor: 1.609344, symbol: "mph", ja: "マイル毎時", en: "mile per hour", en_pl: "miles per hour", ..CU },
+    ConvertUnitDef { code: "m/s", dim: "speed", factor: 3.6, symbol: "m/s", ja: "メートル毎秒", en: "metre per second", en_pl: "metres per second", ..CU },
+    ConvertUnitDef { code: "kn", dim: "speed", factor: 1.852, symbol: "kn", ja: "ノット", en: "knot", en_pl: "knots", ..CU },
+    ConvertUnitDef { code: "ft/s", dim: "speed", factor: 1.09728, symbol: "ft/s", ja: "フィート毎秒", en: "foot per second", en_pl: "feet per second", ..CU },
     // 圧力（基準 Pa）
-    ConvertUnit { code: "Pa", dim: "pressure", factor: 1.0, symbol: "Pa", ja: "パスカル", en: "pascal", en_pl: "pascals" },
-    ConvertUnit { code: "hPa", dim: "pressure", factor: 100.0, symbol: "hPa", ja: "ヘクトパスカル", en: "hectopascal", en_pl: "hectopascals" },
-    ConvertUnit { code: "kPa", dim: "pressure", factor: 1000.0, symbol: "kPa", ja: "キロパスカル", en: "kilopascal", en_pl: "kilopascals" },
-    ConvertUnit { code: "MPa", dim: "pressure", factor: 1e6, symbol: "MPa", ja: "メガパスカル", en: "megapascal", en_pl: "megapascals" },
-    ConvertUnit { code: "GPa", dim: "pressure", factor: 1e9, symbol: "GPa", ja: "ギガパスカル", en: "gigapascal", en_pl: "gigapascals" },
-    ConvertUnit { code: "bar", dim: "pressure", factor: 100000.0, symbol: "bar", ja: "バール", en: "bar", en_pl: "bars" },
-    ConvertUnit { code: "mbar", dim: "pressure", factor: 100.0, symbol: "mbar", ja: "ミリバール", en: "millibar", en_pl: "millibars" },
-    ConvertUnit { code: "atm", dim: "pressure", factor: 101325.0, symbol: "atm", ja: "気圧", en: "atmosphere", en_pl: "atmospheres" },
-    ConvertUnit { code: "psi", dim: "pressure", factor: 6894.757, symbol: "psi", ja: "psi", en: "pound per square inch", en_pl: "pounds per square inch" },
-    ConvertUnit { code: "mmHg", dim: "pressure", factor: 133.322, symbol: "mmHg", ja: "水銀柱ミリメートル", en: "millimetre of mercury", en_pl: "millimetres of mercury" },
-    ConvertUnit { code: "inHg", dim: "pressure", factor: 3386.389, symbol: "inHg", ja: "水銀柱インチ", en: "inch of mercury", en_pl: "inches of mercury" },
+    ConvertUnitDef { code: "Pa", dim: "pressure", factor: 1.0, symbol: "Pa", ja: "パスカル", en: "pascal", en_pl: "pascals", ..CU },
+    ConvertUnitDef { code: "hPa", dim: "pressure", factor: 100.0, symbol: "hPa", ja: "ヘクトパスカル", en: "hectopascal", en_pl: "hectopascals", ..CU },
+    ConvertUnitDef { code: "kPa", dim: "pressure", factor: 1000.0, symbol: "kPa", ja: "キロパスカル", en: "kilopascal", en_pl: "kilopascals", ..CU },
+    ConvertUnitDef { code: "MPa", dim: "pressure", factor: 1e6, symbol: "MPa", ja: "メガパスカル", en: "megapascal", en_pl: "megapascals", ..CU },
+    ConvertUnitDef { code: "GPa", dim: "pressure", factor: 1e9, symbol: "GPa", ja: "ギガパスカル", en: "gigapascal", en_pl: "gigapascals", ..CU },
+    ConvertUnitDef { code: "bar", dim: "pressure", factor: 100000.0, symbol: "bar", ja: "バール", en: "bar", en_pl: "bars", ..CU },
+    ConvertUnitDef { code: "mbar", dim: "pressure", factor: 100.0, symbol: "mbar", ja: "ミリバール", en: "millibar", en_pl: "millibars", ..CU },
+    ConvertUnitDef { code: "atm", dim: "pressure", factor: 101325.0, symbol: "atm", ja: "気圧", en: "atmosphere", en_pl: "atmospheres", ..CU },
+    ConvertUnitDef { code: "psi", dim: "pressure", factor: 6894.757, symbol: "psi", ja: "psi", en: "pound per square inch", en_pl: "pounds per square inch", ..CU },
+    ConvertUnitDef { code: "mmHg", dim: "pressure", factor: 133.322, symbol: "mmHg", ja: "水銀柱ミリメートル", en: "millimetre of mercury", en_pl: "millimetres of mercury", ..CU },
+    ConvertUnitDef { code: "inHg", dim: "pressure", factor: 3386.389, symbol: "inHg", ja: "水銀柱インチ", en: "inch of mercury", en_pl: "inches of mercury", ..CU },
     // エネルギー（基準 J）・電力（基準 W）・力（基準 N）・トルク（基準 N·m）
-    ConvertUnit { code: "J", dim: "energy", factor: 1.0, symbol: "J", ja: "ジュール", en: "joule", en_pl: "joules" },
-    ConvertUnit { code: "kJ", dim: "energy", factor: 1000.0, symbol: "kJ", ja: "キロジュール", en: "kilojoule", en_pl: "kilojoules" },
-    ConvertUnit { code: "MJ", dim: "energy", factor: 1e6, symbol: "MJ", ja: "メガジュール", en: "megajoule", en_pl: "megajoules" },
-    ConvertUnit { code: "cal", dim: "energy", factor: 4.184, symbol: "cal", ja: "カロリー", en: "calorie", en_pl: "calories" },
-    ConvertUnit { code: "kcal", dim: "energy", factor: 4184.0, symbol: "kcal", ja: "キロカロリー", en: "kilocalorie", en_pl: "kilocalories" },
-    ConvertUnit { code: "Wh", dim: "energy", factor: 3600.0, symbol: "Wh", ja: "ワット時", en: "watt-hour", en_pl: "watt-hours" },
-    ConvertUnit { code: "kWh", dim: "energy", factor: 3.6e6, symbol: "kWh", ja: "キロワット時", en: "kilowatt-hour", en_pl: "kilowatt-hours" },
-    ConvertUnit { code: "BTU", dim: "energy", factor: 1055.056, symbol: "BTU", ja: "英国熱量単位", en: "British thermal unit", en_pl: "British thermal units" },
-    ConvertUnit { code: "W", dim: "power", factor: 1.0, symbol: "W", ja: "ワット", en: "watt", en_pl: "watts" },
-    ConvertUnit { code: "kW", dim: "power", factor: 1000.0, symbol: "kW", ja: "キロワット", en: "kilowatt", en_pl: "kilowatts" },
-    ConvertUnit { code: "MW", dim: "power", factor: 1e6, symbol: "MW", ja: "メガワット", en: "megawatt", en_pl: "megawatts" },
-    ConvertUnit { code: "hp", dim: "power", factor: 745.699872, symbol: "hp", ja: "馬力", en: "horsepower", en_pl: "horsepower" },
-    ConvertUnit { code: "PS", dim: "power", factor: 735.49875, symbol: "PS", ja: "仏馬力", en: "metric horsepower", en_pl: "metric horsepower" },
-    ConvertUnit { code: "N", dim: "force", factor: 1.0, symbol: "N", ja: "ニュートン", en: "newton", en_pl: "newtons" },
-    ConvertUnit { code: "kN", dim: "force", factor: 1000.0, symbol: "kN", ja: "キロニュートン", en: "kilonewton", en_pl: "kilonewtons" },
-    ConvertUnit { code: "lbf", dim: "force", factor: 4.448222, symbol: "lbf", ja: "重量ポンド", en: "pound-force", en_pl: "pounds-force" },
-    ConvertUnit { code: "kgf", dim: "force", factor: 9.80665, symbol: "kgf", ja: "重量キログラム", en: "kilogram-force", en_pl: "kilograms-force" },
-    ConvertUnit { code: "Nm", dim: "torque", factor: 1.0, symbol: "N·m", ja: "ニュートンメートル", en: "newton-metre", en_pl: "newton-metres" },
-    ConvertUnit { code: "lbft", dim: "torque", factor: 1.355818, symbol: "lb·ft", ja: "重量ポンドフィート", en: "pound-foot", en_pl: "pound-feet" },
-    ConvertUnit { code: "kgfm", dim: "torque", factor: 9.80665, symbol: "kgf·m", ja: "重量キログラムメートル", en: "kilogram-force metre", en_pl: "kilogram-force metres" },
+    ConvertUnitDef { code: "J", dim: "energy", factor: 1.0, symbol: "J", ja: "ジュール", en: "joule", en_pl: "joules", ..CU },
+    ConvertUnitDef { code: "kJ", dim: "energy", factor: 1000.0, symbol: "kJ", ja: "キロジュール", en: "kilojoule", en_pl: "kilojoules", ..CU },
+    ConvertUnitDef { code: "MJ", dim: "energy", factor: 1e6, symbol: "MJ", ja: "メガジュール", en: "megajoule", en_pl: "megajoules", ..CU },
+    ConvertUnitDef { code: "cal", dim: "energy", factor: 4.184, symbol: "cal", ja: "カロリー", en: "calorie", en_pl: "calories", ..CU },
+    ConvertUnitDef { code: "kcal", dim: "energy", factor: 4184.0, symbol: "kcal", ja: "キロカロリー", en: "kilocalorie", en_pl: "kilocalories", ..CU },
+    ConvertUnitDef { code: "Wh", dim: "energy", factor: 3600.0, symbol: "Wh", ja: "ワット時", en: "watt-hour", en_pl: "watt-hours", ..CU },
+    ConvertUnitDef { code: "kWh", dim: "energy", factor: 3.6e6, symbol: "kWh", ja: "キロワット時", en: "kilowatt-hour", en_pl: "kilowatt-hours", ..CU },
+    ConvertUnitDef { code: "BTU", dim: "energy", factor: 1055.056, symbol: "BTU", ja: "英国熱量単位", en: "British thermal unit", en_pl: "British thermal units", ..CU },
+    ConvertUnitDef { code: "W", dim: "power", factor: 1.0, symbol: "W", ja: "ワット", en: "watt", en_pl: "watts", ..CU },
+    ConvertUnitDef { code: "kW", dim: "power", factor: 1000.0, symbol: "kW", ja: "キロワット", en: "kilowatt", en_pl: "kilowatts", ..CU },
+    ConvertUnitDef { code: "MW", dim: "power", factor: 1e6, symbol: "MW", ja: "メガワット", en: "megawatt", en_pl: "megawatts", ..CU },
+    ConvertUnitDef { code: "hp", dim: "power", factor: 745.699872, symbol: "hp", ja: "馬力", en: "horsepower", en_pl: "horsepower", ..CU },
+    ConvertUnitDef { code: "PS", dim: "power", factor: 735.49875, symbol: "PS", ja: "仏馬力", en: "metric horsepower", en_pl: "metric horsepower", ..CU },
+    ConvertUnitDef { code: "N", dim: "force", factor: 1.0, symbol: "N", ja: "ニュートン", en: "newton", en_pl: "newtons", ..CU },
+    ConvertUnitDef { code: "kN", dim: "force", factor: 1000.0, symbol: "kN", ja: "キロニュートン", en: "kilonewton", en_pl: "kilonewtons", ..CU },
+    ConvertUnitDef { code: "lbf", dim: "force", factor: 4.448222, symbol: "lbf", ja: "重量ポンド", en: "pound-force", en_pl: "pounds-force", ..CU },
+    ConvertUnitDef { code: "kgf", dim: "force", factor: 9.80665, symbol: "kgf", ja: "重量キログラム", en: "kilogram-force", en_pl: "kilograms-force", ..CU },
+    ConvertUnitDef { code: "Nm", dim: "torque", factor: 1.0, symbol: "N·m", ja: "ニュートンメートル", en: "newton-metre", en_pl: "newton-metres", ..CU },
+    ConvertUnitDef { code: "lbft", dim: "torque", factor: 1.355818, symbol: "lb·ft", ja: "重量ポンドフィート", en: "pound-foot", en_pl: "pound-feet", ..CU },
+    ConvertUnitDef { code: "kgfm", dim: "torque", factor: 9.80665, symbol: "kgf·m", ja: "重量キログラムメートル", en: "kilogram-force metre", en_pl: "kilogram-force metres", ..CU },
     // 時間・周波数・データ量・密度
-    ConvertUnit { code: "ms", dim: "time", factor: 0.001, symbol: "ms", ja: "ミリ秒", en: "millisecond", en_pl: "milliseconds" },
-    ConvertUnit { code: "s", dim: "time", factor: 1.0, symbol: "s", ja: "秒", en: "second", en_pl: "seconds" },
-    ConvertUnit { code: "min", dim: "time", factor: 60.0, symbol: "min", ja: "分", en: "minute", en_pl: "minutes" },
-    ConvertUnit { code: "h", dim: "time", factor: 3600.0, symbol: "h", ja: "時間", en: "hour", en_pl: "hours" },
-    ConvertUnit { code: "day", dim: "time", factor: 86400.0, symbol: "day", ja: "日", en: "day", en_pl: "days" },
-    ConvertUnit { code: "Hz", dim: "frequency", factor: 1.0, symbol: "Hz", ja: "ヘルツ", en: "hertz", en_pl: "hertz" },
-    ConvertUnit { code: "kHz", dim: "frequency", factor: 1000.0, symbol: "kHz", ja: "キロヘルツ", en: "kilohertz", en_pl: "kilohertz" },
-    ConvertUnit { code: "MHz", dim: "frequency", factor: 1e6, symbol: "MHz", ja: "メガヘルツ", en: "megahertz", en_pl: "megahertz" },
-    ConvertUnit { code: "GHz", dim: "frequency", factor: 1e9, symbol: "GHz", ja: "ギガヘルツ", en: "gigahertz", en_pl: "gigahertz" },
-    ConvertUnit { code: "bit", dim: "data", factor: 1.0, symbol: "bit", ja: "ビット", en: "bit", en_pl: "bits" },
-    ConvertUnit { code: "B", dim: "data", factor: 8.0, symbol: "B", ja: "バイト", en: "byte", en_pl: "bytes" },
-    ConvertUnit { code: "KB", dim: "data", factor: 8000.0, symbol: "KB", ja: "キロバイト", en: "kilobyte", en_pl: "kilobytes" },
-    ConvertUnit { code: "MB", dim: "data", factor: 8e6, symbol: "MB", ja: "メガバイト", en: "megabyte", en_pl: "megabytes" },
-    ConvertUnit { code: "GB", dim: "data", factor: 8e9, symbol: "GB", ja: "ギガバイト", en: "gigabyte", en_pl: "gigabytes" },
-    ConvertUnit { code: "TB", dim: "data", factor: 8e12, symbol: "TB", ja: "テラバイト", en: "terabyte", en_pl: "terabytes" },
-    ConvertUnit { code: "KiB", dim: "data", factor: 8192.0, symbol: "KiB", ja: "キビバイト", en: "kibibyte", en_pl: "kibibytes" },
-    ConvertUnit { code: "MiB", dim: "data", factor: 8388608.0, symbol: "MiB", ja: "メビバイト", en: "mebibyte", en_pl: "mebibytes" },
-    ConvertUnit { code: "GiB", dim: "data", factor: 8589934592.0, symbol: "GiB", ja: "ギビバイト", en: "gibibyte", en_pl: "gibibytes" },
-    ConvertUnit { code: "kg/m3", dim: "density", factor: 1.0, symbol: "kg/m³", ja: "キログラム毎立方メートル", en: "kilogram per cubic metre", en_pl: "kilograms per cubic metre" },
-    ConvertUnit { code: "g/cm3", dim: "density", factor: 1000.0, symbol: "g/cm³", ja: "グラム毎立方センチメートル", en: "gram per cubic centimetre", en_pl: "grams per cubic centimetre" },
-    ConvertUnit { code: "lb/cuft", dim: "density", factor: 16.018463, symbol: "lb/cu ft", ja: "ポンド毎立方フィート", en: "pound per cubic foot", en_pl: "pounds per cubic foot" },
+    ConvertUnitDef { code: "ms", dim: "time", factor: 0.001, symbol: "ms", ja: "ミリ秒", en: "millisecond", en_pl: "milliseconds", ..CU },
+    ConvertUnitDef { code: "s", dim: "time", factor: 1.0, symbol: "s", ja: "秒", en: "second", en_pl: "seconds", ..CU },
+    ConvertUnitDef { code: "min", dim: "time", factor: 60.0, symbol: "min", ja: "分", en: "minute", en_pl: "minutes", ..CU },
+    ConvertUnitDef { code: "h", dim: "time", factor: 3600.0, symbol: "h", ja: "時間", en: "hour", en_pl: "hours", ..CU },
+    ConvertUnitDef { code: "day", dim: "time", factor: 86400.0, symbol: "day", ja: "日", en: "day", en_pl: "days", ..CU },
+    ConvertUnitDef { code: "Hz", dim: "frequency", factor: 1.0, symbol: "Hz", ja: "ヘルツ", en: "hertz", en_pl: "hertz", ..CU },
+    ConvertUnitDef { code: "kHz", dim: "frequency", factor: 1000.0, symbol: "kHz", ja: "キロヘルツ", en: "kilohertz", en_pl: "kilohertz", ..CU },
+    ConvertUnitDef { code: "MHz", dim: "frequency", factor: 1e6, symbol: "MHz", ja: "メガヘルツ", en: "megahertz", en_pl: "megahertz", ..CU },
+    ConvertUnitDef { code: "GHz", dim: "frequency", factor: 1e9, symbol: "GHz", ja: "ギガヘルツ", en: "gigahertz", en_pl: "gigahertz", ..CU },
+    ConvertUnitDef { code: "bit", dim: "data", factor: 1.0, symbol: "bit", ja: "ビット", en: "bit", en_pl: "bits", ..CU },
+    ConvertUnitDef { code: "B", dim: "data", factor: 8.0, symbol: "B", ja: "バイト", en: "byte", en_pl: "bytes", ..CU },
+    ConvertUnitDef { code: "KB", dim: "data", factor: 8000.0, symbol: "KB", ja: "キロバイト", en: "kilobyte", en_pl: "kilobytes", ..CU },
+    ConvertUnitDef { code: "MB", dim: "data", factor: 8e6, symbol: "MB", ja: "メガバイト", en: "megabyte", en_pl: "megabytes", ..CU },
+    ConvertUnitDef { code: "GB", dim: "data", factor: 8e9, symbol: "GB", ja: "ギガバイト", en: "gigabyte", en_pl: "gigabytes", ..CU },
+    ConvertUnitDef { code: "TB", dim: "data", factor: 8e12, symbol: "TB", ja: "テラバイト", en: "terabyte", en_pl: "terabytes", ..CU },
+    ConvertUnitDef { code: "KiB", dim: "data", factor: 8192.0, symbol: "KiB", ja: "キビバイト", en: "kibibyte", en_pl: "kibibytes", ..CU },
+    ConvertUnitDef { code: "MiB", dim: "data", factor: 8388608.0, symbol: "MiB", ja: "メビバイト", en: "mebibyte", en_pl: "mebibytes", ..CU },
+    ConvertUnitDef { code: "GiB", dim: "data", factor: 8589934592.0, symbol: "GiB", ja: "ギビバイト", en: "gibibyte", en_pl: "gibibytes", ..CU },
+    ConvertUnitDef { code: "kg/m3", dim: "density", factor: 1.0, symbol: "kg/m³", ja: "キログラム毎立方メートル", en: "kilogram per cubic metre", en_pl: "kilograms per cubic metre", ..CU },
+    ConvertUnitDef { code: "g/cm3", dim: "density", factor: 1000.0, symbol: "g/cm³", ja: "グラム毎立方センチメートル", en: "gram per cubic centimetre", en_pl: "grams per cubic centimetre", ..CU },
+    ConvertUnitDef { code: "lb/cuft", dim: "density", factor: 16.018463, symbol: "lb/cu ft", ja: "ポンド毎立方フィート", en: "pound per cubic foot", en_pl: "pounds per cubic foot", ..CU },
+    // 追加単位（電気・角度・放射線・流量・データ速度・伝統単位等）
+    ConvertUnitDef { code: "pm", dim: "length", factor: 1e-12, symbol: "pm", ja: "ピコメートル", en: "picometre", en_pl: "picometres", ..CU },
+    ConvertUnitDef { code: "Å", dim: "length", factor: 1e-10, symbol: "Å", ja: "オングストローム", en: "angstrom", en_pl: "angstroms", ..CU },
+    ConvertUnitDef { code: "dam", dim: "length", factor: 10.0, symbol: "dam", ja: "デカメートル", en: "decametre", en_pl: "decametres", ..CU },
+    ConvertUnitDef { code: "hm", dim: "length", factor: 100.0, symbol: "hm", ja: "ヘクトメートル", en: "hectometre", en_pl: "hectometres", ..CU },
+    ConvertUnitDef { code: "dm", dim: "length", factor: 0.1, symbol: "dm", ja: "デシメートル", en: "decimetre", en_pl: "decimetres", ..CU },
+    ConvertUnitDef { code: "AU", dim: "length", factor: 149597870700.0, symbol: "AU", ja: "天文単位", en: "astronomical unit", en_pl: "astronomical units", ..CU },
+    ConvertUnitDef { code: "ly", dim: "length", factor: 9460730472580800.0, symbol: "ly", ja: "光年", en: "light-year", en_pl: "light-years", ..CU },
+    ConvertUnitDef { code: "pc", dim: "length", factor: 3.08567758149137e+16, symbol: "pc", ja: "パーセク", en: "parsec", en_pl: "parsecs", ..CU },
+    ConvertUnitDef { code: "hand", dim: "length", factor: 0.1016, symbol: "hand", ja: "ハンド", en: "hand", en_pl: "hands", ..CU },
+    ConvertUnitDef { code: "fathom", dim: "length", factor: 1.8288, symbol: "fathom", ja: "ファゾム", en: "fathom", en_pl: "fathoms", ..CU },
+    ConvertUnitDef { code: "chain", dim: "length", factor: 20.1168, symbol: "ch", ja: "チェーン", en: "chain", en_pl: "chains", ..CU },
+    ConvertUnitDef { code: "furlong", dim: "length", factor: 201.168, symbol: "fur", ja: "ハロン", en: "furlong", en_pl: "furlongs", ..CU },
+    ConvertUnitDef { code: "league", dim: "length", factor: 4828.032, symbol: "lea", ja: "リーグ", en: "league", en_pl: "leagues", ..CU },
+    ConvertUnitDef { code: "thou", dim: "length", factor: 2.54e-05, symbol: "thou", ja: "サウ", en: "thou", en_pl: "thou", ..CU },
+    ConvertUnitDef { code: "point", dim: "length", factor: 0.0003527778, symbol: "pt", ja: "ポイント", en: "point", en_pl: "points", ..CU },
+    ConvertUnitDef { code: "pica", dim: "length", factor: 0.0042333333, symbol: "pica", ja: "パイカ", en: "pica", en_pl: "picas", ..CU },
+    ConvertUnitDef { code: "cubit", dim: "length", factor: 0.4572, symbol: "cubit", ja: "キュビット", en: "cubit", en_pl: "cubits", ..CU },
+    ConvertUnitDef { code: "分", dim: "length", factor: 0.0030303, symbol: "分", ja: "分", en: "bu", en_pl: "bu", ..CU },
+    ConvertUnitDef { code: "厘", dim: "length", factor: 0.00030303, symbol: "厘", ja: "厘", en: "rin", en_pl: "rin", ..CU },
+    ConvertUnitDef { code: "尋", dim: "length", factor: 1.51515, symbol: "尋", ja: "尋", en: "hiro", en_pl: "hiro", ..CU },
+    ConvertUnitDef { code: "ug", dim: "mass", factor: 1e-09, symbol: "µg", ja: "マイクログラム", en: "microgram", en_pl: "micrograms", ..CU },
+    ConvertUnitDef { code: "ct", dim: "mass", factor: 0.0002, symbol: "ct", ja: "カラット", en: "carat", en_pl: "carats", ..CU },
+    ConvertUnitDef { code: "ozt", dim: "mass", factor: 0.0311034768, symbol: "ozt", ja: "トロイオンス", en: "troy ounce", en_pl: "troy ounces", ..CU },
+    ConvertUnitDef { code: "dwt", dim: "mass", factor: 0.00155517384, symbol: "dwt", ja: "ペニーウェイト", en: "pennyweight", en_pl: "pennyweights", ..CU },
+    ConvertUnitDef { code: "dr", dim: "mass", factor: 0.0017718451953125, symbol: "dr", ja: "ドラム", en: "dram", en_pl: "drams", ..CU },
+    ConvertUnitDef { code: "cwt", dim: "mass", factor: 50.80234544, symbol: "cwt", ja: "英ハンドレッドウェイト", en: "long hundredweight", en_pl: "long hundredweights", ..CU },
+    ConvertUnitDef { code: "LT", dim: "mass", factor: 1016.0469088, symbol: "LT", ja: "ロングトン", en: "long ton", en_pl: "long tons", ..CU },
+    ConvertUnitDef { code: "slug", dim: "mass", factor: 14.59390294, symbol: "slug", ja: "スラグ", en: "slug", en_pl: "slugs", ..CU },
+    ConvertUnitDef { code: "匁", dim: "mass", factor: 0.00375, symbol: "匁", ja: "匁", en: "momme", en_pl: "momme", ..CU },
+    ConvertUnitDef { code: "石-mass", dim: "mass", factor: 180.0, symbol: "石", ja: "石", en: "koku", en_pl: "koku", ..CU },
+    ConvertUnitDef { code: "a", dim: "area", factor: 100.0, symbol: "a", ja: "アール", en: "are", en_pl: "ares", ..CU },
+    ConvertUnitDef { code: "rood", dim: "area", factor: 1011.7141056, symbol: "rood", ja: "ルード", en: "rood", en_pl: "roods", ..CU },
+    ConvertUnitDef { code: "dunam", dim: "area", factor: 1000.0, symbol: "dunam", ja: "ドゥナム", en: "dunam", en_pl: "dunams", ..CU },
+    ConvertUnitDef { code: "歩", dim: "area", factor: 3.305785, symbol: "歩", ja: "歩", en: "bu", en_pl: "bu", ..CU },
+    ConvertUnitDef { code: "町歩", dim: "area", factor: 9917.355, symbol: "町歩", ja: "町歩", en: "chōbu", en_pl: "chōbu", ..CU },
+    ConvertUnitDef { code: "ul", dim: "volume", factor: 1e-06, symbol: "µl", ja: "マイクロリットル", en: "microlitre", en_pl: "microlitres", ..CU },
+    ConvertUnitDef { code: "hl", dim: "volume", factor: 100.0, symbol: "hl", ja: "ヘクトリットル", en: "hectolitre", en_pl: "hectolitres", ..CU },
+    ConvertUnitDef { code: "USgal", dim: "volume", factor: 3.785411784, symbol: "US gal", ja: "米ガロン", en: "US gallon", en_pl: "US gallons", ..CU },
+    ConvertUnitDef { code: "impfloz", dim: "volume", factor: 0.0284130625, symbol: "imp fl oz", ja: "英液量オンス", en: "imperial fluid ounce", en_pl: "imperial fluid ounces", ..CU },
+    ConvertUnitDef { code: "imppt", dim: "volume", factor: 0.56826125, symbol: "imp pt", ja: "英パイント", en: "imperial pint", en_pl: "imperial pints", ..CU },
+    ConvertUnitDef { code: "impqt", dim: "volume", factor: 1.1365225, symbol: "imp qt", ja: "英クォート", en: "imperial quart", en_pl: "imperial quarts", ..CU },
+    ConvertUnitDef { code: "gi", dim: "volume", factor: 0.11829411825, symbol: "gi", ja: "ジル", en: "gill", en_pl: "gills", ..CU },
+    ConvertUnitDef { code: "bbl", dim: "volume", factor: 158.987294928, symbol: "bbl", ja: "バレル", en: "barrel", en_pl: "barrels", ..CU },
+    ConvertUnitDef { code: "bu", dim: "volume", factor: 35.23907016688, symbol: "bu", ja: "ブッシェル", en: "bushel", en_pl: "bushels", ..CU },
+    ConvertUnitDef { code: "cup", dim: "volume", factor: 0.2365882365, symbol: "cup", ja: "カップ", en: "cup", en_pl: "cups", ..CU },
+    ConvertUnitDef { code: "tbsp", dim: "volume", factor: 0.01478676478125, symbol: "tbsp", ja: "大さじ", en: "tablespoon", en_pl: "tablespoons", ..CU },
+    ConvertUnitDef { code: "tsp", dim: "volume", factor: 0.00492892159375, symbol: "tsp", ja: "小さじ", en: "teaspoon", en_pl: "teaspoons", ..CU },
+    ConvertUnitDef { code: "石", dim: "volume", factor: 180.39, symbol: "石", ja: "石", en: "koku", en_pl: "koku", ..CU },
+    ConvertUnitDef { code: "Mach", dim: "speed", factor: 1225.044, symbol: "Mach", ja: "マッハ", en: "Mach", en_pl: "Mach", ..CU },
+    ConvertUnitDef { code: "c", dim: "speed", factor: 1079252848.8, symbol: "c", ja: "光速", en: "speed of light", en_pl: "speed of light", ..CU },
+    ConvertUnitDef { code: "km/s", dim: "speed", factor: 3600.0, symbol: "km/s", ja: "キロメートル毎秒", en: "kilometre per second", en_pl: "kilometres per second", ..CU },
+    ConvertUnitDef { code: "cm/s", dim: "speed", factor: 0.036, symbol: "cm/s", ja: "センチメートル毎秒", en: "centimetre per second", en_pl: "centimetres per second", ..CU },
+    ConvertUnitDef { code: "m/s2", dim: "acceleration", factor: 1.0, symbol: "m/s²", ja: "メートル毎秒毎秒", en: "metre per second squared", en_pl: "metres per second squared", ..CU },
+    ConvertUnitDef { code: "ft/s2", dim: "acceleration", factor: 0.3048, symbol: "ft/s²", ja: "フィート毎秒毎秒", en: "foot per second squared", en_pl: "feet per second squared", ..CU },
+    ConvertUnitDef { code: "cm/s2", dim: "acceleration", factor: 0.01, symbol: "cm/s²", ja: "センチメートル毎秒毎秒", en: "centimetre per second squared", en_pl: "centimetres per second squared", ..CU },
+    ConvertUnitDef { code: "Gal", dim: "acceleration", factor: 0.01, symbol: "Gal", ja: "ガル", en: "gal", en_pl: "gals", ..CU },
+    ConvertUnitDef { code: "cmHg", dim: "pressure", factor: 1333.22, symbol: "cmHg", ja: "水銀柱センチメートル", en: "centimetre of mercury", en_pl: "centimetres of mercury", ..CU },
+    ConvertUnitDef { code: "cmH2O", dim: "pressure", factor: 98.0665, symbol: "cmH₂O", ja: "水柱センチメートル", en: "centimetre of water", en_pl: "centimetres of water", ..CU },
+    ConvertUnitDef { code: "mmH2O", dim: "pressure", factor: 9.80665, symbol: "mmH₂O", ja: "水柱ミリメートル", en: "millimetre of water", en_pl: "millimetres of water", ..CU },
+    ConvertUnitDef { code: "Ba", dim: "pressure", factor: 0.1, symbol: "Ba", ja: "バリ", en: "barye", en_pl: "baryes", ..CU },
+    ConvertUnitDef { code: "GJ", dim: "energy", factor: 1000000000.0, symbol: "GJ", ja: "ギガジュール", en: "gigajoule", en_pl: "gigajoules", ..CU },
+    ConvertUnitDef { code: "TJ", dim: "energy", factor: 1000000000000.0, symbol: "TJ", ja: "テラジュール", en: "terajoule", en_pl: "terajoules", ..CU },
+    ConvertUnitDef { code: "MWh", dim: "energy", factor: 3600000000.0, symbol: "MWh", ja: "メガワット時", en: "megawatt-hour", en_pl: "megawatt-hours", ..CU },
+    ConvertUnitDef { code: "GWh", dim: "energy", factor: 3600000000000.0, symbol: "GWh", ja: "ギガワット時", en: "gigawatt-hour", en_pl: "gigawatt-hours", ..CU },
+    ConvertUnitDef { code: "eV", dim: "energy", factor: 1.602176634e-19, symbol: "eV", ja: "電子ボルト", en: "electronvolt", en_pl: "electronvolts", ..CU },
+    ConvertUnitDef { code: "erg", dim: "energy", factor: 1e-07, symbol: "erg", ja: "エルグ", en: "erg", en_pl: "ergs", ..CU },
+    ConvertUnitDef { code: "ftlbf", dim: "energy", factor: 1.3558179483314, symbol: "ft·lbf", ja: "フィート重量ポンド", en: "foot-pound force", en_pl: "foot-pounds force", ..CU },
+    ConvertUnitDef { code: "therm", dim: "energy", factor: 105505600.0, symbol: "thm", ja: "サーム", en: "therm", en_pl: "therms", ..CU },
+    ConvertUnitDef { code: "toe", dim: "energy", factor: 41868000000.0, symbol: "toe", ja: "石油換算トン", en: "tonne of oil equivalent", en_pl: "tonnes of oil equivalent", ..CU },
+    ConvertUnitDef { code: "GW", dim: "power", factor: 1000000000.0, symbol: "GW", ja: "ギガワット", en: "gigawatt", en_pl: "gigawatts", ..CU },
+    ConvertUnitDef { code: "TW", dim: "power", factor: 1000000000000.0, symbol: "TW", ja: "テラワット", en: "terawatt", en_pl: "terawatts", ..CU },
+    ConvertUnitDef { code: "mW", dim: "power", factor: 0.001, symbol: "mW", ja: "ミリワット", en: "milliwatt", en_pl: "milliwatts", ..CU },
+    ConvertUnitDef { code: "dyn", dim: "force", factor: 1e-05, symbol: "dyn", ja: "ダイン", en: "dyne", en_pl: "dynes", ..CU },
+    ConvertUnitDef { code: "MN", dim: "force", factor: 1000000.0, symbol: "MN", ja: "メガニュートン", en: "meganewton", en_pl: "meganewtons", ..CU },
+    ConvertUnitDef { code: "ozf", dim: "force", factor: 0.2780139, symbol: "ozf", ja: "重量オンス", en: "ounce-force", en_pl: "ounces-force", ..CU },
+    ConvertUnitDef { code: "inlb", dim: "torque", factor: 0.1129848, symbol: "in·lb", ja: "重量ポンドインチ", en: "pound-inch", en_pl: "pound-inches", ..CU },
+    ConvertUnitDef { code: "kNm", dim: "torque", factor: 1000.0, symbol: "kN·m", ja: "キロニュートンメートル", en: "kilonewton-metre", en_pl: "kilonewton-metres", ..CU },
+    ConvertUnitDef { code: "us", dim: "time", factor: 1e-06, symbol: "µs", ja: "マイクロ秒", en: "microsecond", en_pl: "microseconds", ..CU },
+    ConvertUnitDef { code: "ns", dim: "time", factor: 1e-09, symbol: "ns", ja: "ナノ秒", en: "nanosecond", en_pl: "nanoseconds", ..CU },
+    ConvertUnitDef { code: "ps", dim: "time", factor: 1e-12, symbol: "ps", ja: "ピコ秒", en: "picosecond", en_pl: "picoseconds", ..CU },
+    ConvertUnitDef { code: "wk", dim: "time", factor: 604800.0, symbol: "wk", ja: "週", en: "week", en_pl: "weeks", ..CU },
+    ConvertUnitDef { code: "yr", dim: "time", factor: 31557600.0, symbol: "yr", ja: "年", en: "year", en_pl: "years", ..CU },
+    ConvertUnitDef { code: "fortnight", dim: "time", factor: 1209600.0, symbol: "fortnight", ja: "2週間", en: "fortnight", en_pl: "fortnights", ..CU },
+    ConvertUnitDef { code: "THz", dim: "frequency", factor: 1000000000000.0, symbol: "THz", ja: "テラヘルツ", en: "terahertz", en_pl: "terahertz", ..CU },
+    ConvertUnitDef { code: "rpm", dim: "frequency", factor: 0.016666666666666666, symbol: "rpm", ja: "回転毎分", en: "revolution per minute", en_pl: "revolutions per minute", ..CU },
+    ConvertUnitDef { code: "PB", dim: "data", factor: 8000000000000000.0, symbol: "PB", ja: "ペタバイト", en: "petabyte", en_pl: "petabytes", ..CU },
+    ConvertUnitDef { code: "EB", dim: "data", factor: 8e+18, symbol: "EB", ja: "エクサバイト", en: "exabyte", en_pl: "exabytes", ..CU },
+    ConvertUnitDef { code: "TiB", dim: "data", factor: 8796093022208.0, symbol: "TiB", ja: "テビバイト", en: "tebibyte", en_pl: "tebibytes", ..CU },
+    ConvertUnitDef { code: "PiB", dim: "data", factor: 9007199254740992.0, symbol: "PiB", ja: "ペビバイト", en: "pebibyte", en_pl: "pebibytes", ..CU },
+    ConvertUnitDef { code: "kbit", dim: "data", factor: 1000.0, symbol: "kbit", ja: "キロビット", en: "kilobit", en_pl: "kilobits", ..CU },
+    ConvertUnitDef { code: "Mbit", dim: "data", factor: 1000000.0, symbol: "Mbit", ja: "メガビット", en: "megabit", en_pl: "megabits", ..CU },
+    ConvertUnitDef { code: "Gbit", dim: "data", factor: 1000000000.0, symbol: "Gbit", ja: "ギガビット", en: "gigabit", en_pl: "gigabits", ..CU },
+    ConvertUnitDef { code: "bit/s", dim: "datarate", factor: 1.0, symbol: "bit/s", ja: "ビット毎秒", en: "bit per second", en_pl: "bits per second", ..CU },
+    ConvertUnitDef { code: "kbit/s", dim: "datarate", factor: 1000.0, symbol: "kbit/s", ja: "キロビット毎秒", en: "kilobit per second", en_pl: "kilobits per second", ..CU },
+    ConvertUnitDef { code: "Mbit/s", dim: "datarate", factor: 1000000.0, symbol: "Mbit/s", ja: "メガビット毎秒", en: "megabit per second", en_pl: "megabits per second", ..CU },
+    ConvertUnitDef { code: "Gbit/s", dim: "datarate", factor: 1000000000.0, symbol: "Gbit/s", ja: "ギガビット毎秒", en: "gigabit per second", en_pl: "gigabits per second", ..CU },
+    ConvertUnitDef { code: "MB/s", dim: "datarate", factor: 8000000.0, symbol: "MB/s", ja: "メガバイト毎秒", en: "megabyte per second", en_pl: "megabytes per second", ..CU },
+    ConvertUnitDef { code: "GB/s", dim: "datarate", factor: 8000000000.0, symbol: "GB/s", ja: "ギガバイト毎秒", en: "gigabyte per second", en_pl: "gigabytes per second", ..CU },
+    ConvertUnitDef { code: "kg/L", dim: "density", factor: 1000.0, symbol: "kg/L", ja: "キログラム毎リットル", en: "kilogram per litre", en_pl: "kilograms per litre", ..CU },
+    ConvertUnitDef { code: "g/L", dim: "density", factor: 1.0, symbol: "g/L", ja: "グラム毎リットル", en: "gram per litre", en_pl: "grams per litre", ..CU },
+    ConvertUnitDef { code: "g/ml", dim: "density", factor: 1000.0, symbol: "g/ml", ja: "グラム毎ミリリットル", en: "gram per millilitre", en_pl: "grams per millilitre", ..CU },
+    ConvertUnitDef { code: "lb/gal", dim: "density", factor: 119.826427, symbol: "lb/gal", ja: "ポンド毎ガロン", en: "pound per gallon", en_pl: "pounds per gallon", ..CU },
+    ConvertUnitDef { code: "V", dim: "voltage", factor: 1.0, symbol: "V", ja: "ボルト", en: "volt", en_pl: "volts", ..CU },
+    ConvertUnitDef { code: "mV", dim: "voltage", factor: 0.001, symbol: "mV", ja: "ミリボルト", en: "millivolt", en_pl: "millivolts", ..CU },
+    ConvertUnitDef { code: "kV", dim: "voltage", factor: 1000.0, symbol: "kV", ja: "キロボルト", en: "kilovolt", en_pl: "kilovolts", ..CU },
+    ConvertUnitDef { code: "MV", dim: "voltage", factor: 1000000.0, symbol: "MV", ja: "メガボルト", en: "megavolt", en_pl: "megavolts", ..CU },
+    ConvertUnitDef { code: "A", dim: "current", factor: 1.0, symbol: "A", ja: "アンペア", en: "ampere", en_pl: "amperes", ..CU },
+    ConvertUnitDef { code: "mA", dim: "current", factor: 0.001, symbol: "mA", ja: "ミリアンペア", en: "milliampere", en_pl: "milliamperes", ..CU },
+    ConvertUnitDef { code: "kA", dim: "current", factor: 1000.0, symbol: "kA", ja: "キロアンペア", en: "kiloampere", en_pl: "kiloamperes", ..CU },
+    ConvertUnitDef { code: "ohm", dim: "resistance", factor: 1.0, symbol: "Ω", ja: "オーム", en: "ohm", en_pl: "ohms", ..CU },
+    ConvertUnitDef { code: "kohm", dim: "resistance", factor: 1000.0, symbol: "kΩ", ja: "キロオーム", en: "kiloohm", en_pl: "kiloohms", ..CU },
+    ConvertUnitDef { code: "Mohm", dim: "resistance", factor: 1000000.0, symbol: "MΩ", ja: "メガオーム", en: "megaohm", en_pl: "megaohms", ..CU },
+    ConvertUnitDef { code: "farad", dim: "capacitance", factor: 1.0, symbol: "F", ja: "ファラド", en: "farad", en_pl: "farads", ..CU },
+    ConvertUnitDef { code: "uF", dim: "capacitance", factor: 1e-06, symbol: "µF", ja: "マイクロファラド", en: "microfarad", en_pl: "microfarads", ..CU },
+    ConvertUnitDef { code: "nF", dim: "capacitance", factor: 1e-09, symbol: "nF", ja: "ナノファラド", en: "nanofarad", en_pl: "nanofarads", ..CU },
+    ConvertUnitDef { code: "pF", dim: "capacitance", factor: 1e-12, symbol: "pF", ja: "ピコファラド", en: "picofarad", en_pl: "picofarads", ..CU },
+    ConvertUnitDef { code: "H", dim: "inductance", factor: 1.0, symbol: "H", ja: "ヘンリー", en: "henry", en_pl: "henries", ..CU },
+    ConvertUnitDef { code: "mH", dim: "inductance", factor: 0.001, symbol: "mH", ja: "ミリヘンリー", en: "millihenry", en_pl: "millihenries", ..CU },
+    ConvertUnitDef { code: "C-charge", dim: "charge", factor: 1.0, symbol: "C", ja: "クーロン", en: "coulomb", en_pl: "coulombs", ..CU },
+    ConvertUnitDef { code: "Ah", dim: "charge", factor: 3600.0, symbol: "Ah", ja: "アンペア時", en: "ampere-hour", en_pl: "ampere-hours", ..CU },
+    ConvertUnitDef { code: "mAh", dim: "charge", factor: 3.6, symbol: "mAh", ja: "ミリアンペア時", en: "milliampere-hour", en_pl: "milliampere-hours", ..CU },
+    ConvertUnitDef { code: "S", dim: "conductance", factor: 1.0, symbol: "S", ja: "ジーメンス", en: "siemens", en_pl: "siemens", ..CU },
+    ConvertUnitDef { code: "Wb", dim: "magneticflux", factor: 1.0, symbol: "Wb", ja: "ウェーバ", en: "weber", en_pl: "webers", ..CU },
+    ConvertUnitDef { code: "T", dim: "fluxdensity", factor: 1.0, symbol: "T", ja: "テスラ", en: "tesla", en_pl: "teslas", ..CU },
+    ConvertUnitDef { code: "mT", dim: "fluxdensity", factor: 0.001, symbol: "mT", ja: "ミリテスラ", en: "millitesla", en_pl: "milliteslas", ..CU },
+    ConvertUnitDef { code: "G", dim: "fluxdensity", factor: 0.0001, symbol: "G", ja: "ガウス", en: "gauss", en_pl: "gauss", ..CU },
+    ConvertUnitDef { code: "cd", dim: "luminous", factor: 1.0, symbol: "cd", ja: "カンデラ", en: "candela", en_pl: "candelas", ..CU },
+    ConvertUnitDef { code: "lm", dim: "luminousflux", factor: 1.0, symbol: "lm", ja: "ルーメン", en: "lumen", en_pl: "lumens", ..CU },
+    ConvertUnitDef { code: "lx", dim: "illuminance", factor: 1.0, symbol: "lx", ja: "ルクス", en: "lux", en_pl: "lux", ..CU },
+    ConvertUnitDef { code: "Bq", dim: "activity", factor: 1.0, symbol: "Bq", ja: "ベクレル", en: "becquerel", en_pl: "becquerels", ..CU },
+    ConvertUnitDef { code: "Ci", dim: "activity", factor: 37000000000.0, symbol: "Ci", ja: "キュリー", en: "curie", en_pl: "curies", ..CU },
+    ConvertUnitDef { code: "Gy", dim: "dose", factor: 1.0, symbol: "Gy", ja: "グレイ", en: "gray", en_pl: "grays", ..CU },
+    ConvertUnitDef { code: "rad", dim: "dose", factor: 0.01, symbol: "rad", ja: "ラド", en: "rad", en_pl: "rads", ..CU },
+    ConvertUnitDef { code: "Sv", dim: "doseequiv", factor: 1.0, symbol: "Sv", ja: "シーベルト", en: "sievert", en_pl: "sieverts", ..CU },
+    ConvertUnitDef { code: "rem", dim: "doseequiv", factor: 0.01, symbol: "rem", ja: "レム", en: "rem", en_pl: "rems", ..CU },
+    ConvertUnitDef { code: "mol", dim: "amount", factor: 1.0, symbol: "mol", ja: "モル", en: "mole", en_pl: "moles", ..CU },
+    ConvertUnitDef { code: "mmol", dim: "amount", factor: 0.001, symbol: "mmol", ja: "ミリモル", en: "millimole", en_pl: "millimoles", ..CU },
+    ConvertUnitDef { code: "kmol", dim: "amount", factor: 1000.0, symbol: "kmol", ja: "キロモル", en: "kilomole", en_pl: "kilomoles", ..CU },
+    ConvertUnitDef { code: "kat", dim: "catalytic", factor: 1.0, symbol: "kat", ja: "カタール", en: "katal", en_pl: "katals", ..CU },
+    ConvertUnitDef { code: "deg", dim: "angle", factor: 1.0, symbol: "°", ja: "度", en: "degree", en_pl: "degrees", ..CU },
+    ConvertUnitDef { code: "rad-angle", dim: "angle", factor: 57.29577951308232, symbol: "rad", ja: "ラジアン", en: "radian", en_pl: "radians", ..CU },
+    ConvertUnitDef { code: "grad", dim: "angle", factor: 0.9, symbol: "gon", ja: "グラード", en: "gradian", en_pl: "gradians", ..CU },
+    ConvertUnitDef { code: "arcmin", dim: "angle", factor: 0.016666666666666666, symbol: "′", ja: "分", en: "arcminute", en_pl: "arcminutes", ..CU },
+    ConvertUnitDef { code: "arcsec", dim: "angle", factor: 0.0002777777777777778, symbol: "″", ja: "秒", en: "arcsecond", en_pl: "arcseconds", ..CU },
+    ConvertUnitDef { code: "sr", dim: "solidangle", factor: 1.0, symbol: "sr", ja: "ステラジアン", en: "steradian", en_pl: "steradians", ..CU },
+    ConvertUnitDef { code: "%", dim: "ratio", factor: 0.01, symbol: "%", ja: "パーセント", en: "percent", en_pl: "percent", ..CU },
+    ConvertUnitDef { code: "permille", dim: "ratio", factor: 0.001, symbol: "‰", ja: "パーミル", en: "per mille", en_pl: "per mille", ..CU },
+    ConvertUnitDef { code: "ppm", dim: "ratio", factor: 1e-06, symbol: "ppm", ja: "ppm", en: "part per million", en_pl: "parts per million", ..CU },
+    ConvertUnitDef { code: "ppb", dim: "ratio", factor: 1e-09, symbol: "ppb", ja: "ppb", en: "part per billion", en_pl: "parts per billion", ..CU },
+    ConvertUnitDef { code: "ppt", dim: "ratio", factor: 1e-12, symbol: "ppt", ja: "ppt", en: "part per trillion", en_pl: "parts per trillion", ..CU },
+    ConvertUnitDef { code: "L/s", dim: "flow", factor: 1.0, symbol: "L/s", ja: "リットル毎秒", en: "litre per second", en_pl: "litres per second", ..CU },
+    ConvertUnitDef { code: "L/min", dim: "flow", factor: 0.016666666666666666, symbol: "L/min", ja: "リットル毎分", en: "litre per minute", en_pl: "litres per minute", ..CU },
+    ConvertUnitDef { code: "m3/s", dim: "flow", factor: 1000.0, symbol: "m³/s", ja: "立方メートル毎秒", en: "cubic metre per second", en_pl: "cubic metres per second", ..CU },
+    ConvertUnitDef { code: "m3/h", dim: "flow", factor: 0.2777777777777778, symbol: "m³/h", ja: "立方メートル毎時", en: "cubic metre per hour", en_pl: "cubic metres per hour", ..CU },
+    ConvertUnitDef { code: "gal/min", dim: "flow", factor: 0.06309019639999999, symbol: "gal/min", ja: "ガロン毎分", en: "gallon per minute", en_pl: "gallons per minute", ..CU },
+    ConvertUnitDef { code: "cuft/s", dim: "flow", factor: 28.316846592, symbol: "cu ft/s", ja: "立方フィート毎秒", en: "cubic foot per second", en_pl: "cubic feet per second", ..CU },
+    ConvertUnitDef { code: "C-change", dim: "tempdiff", factor: 1.0, symbol: "°C", ja: "°C", en: "°C", en_pl: "°C", ..CU },
+    ConvertUnitDef { code: "F-change", dim: "tempdiff", factor: 0.5555555555555556, symbol: "°F", ja: "°F", en: "°F", en_pl: "°F", ..CU },
+    ConvertUnitDef { code: "K-change", dim: "tempdiff", factor: 1.0, symbol: "K", ja: "ケルビン", en: "kelvin", en_pl: "kelvins", ..CU },
+    // 燃費（基準 L/km、mpg/km/L は逆数単位）
+    ConvertUnitDef { code: "L/100km", dim: "fuel", factor: 0.01, symbol: "L/100 km", ja: "リットル毎100キロメートル", en: "litre per 100 kilometres", en_pl: "litres per 100 kilometres", recip: false, prefix_symbol: "" },
+    ConvertUnitDef { code: "L/km", dim: "fuel", factor: 1.0, symbol: "L/km", ja: "リットル毎キロメートル", en: "litre per kilometre", en_pl: "litres per kilometre", recip: false, prefix_symbol: "" },
+    ConvertUnitDef { code: "mpgus", dim: "fuel", factor: 2.352145833333333, symbol: "mpg‑US", ja: "マイル毎米ガロン", en: "mile per US gallon", en_pl: "miles per US gallon", recip: true, prefix_symbol: "" },
+    ConvertUnitDef { code: "mpgimp", dim: "fuel", factor: 2.824809363318222, symbol: "mpg‑imp", ja: "マイル毎英ガロン", en: "mile per imperial gallon", en_pl: "miles per imperial gallon", recip: true, prefix_symbol: "" },
+    ConvertUnitDef { code: "km/L", dim: "fuel", factor: 1.0, symbol: "km/L", ja: "キロメートル毎リットル", en: "kilometre per litre", en_pl: "kilometres per litre", recip: true, prefix_symbol: "" },
+    ConvertUnitDef { code: "mi/USqt", dim: "fuel", factor: 0.5880364583333333, symbol: "mi/US qt", ja: "マイル毎米クォート", en: "mile per US quart", en_pl: "miles per US quart", recip: true, prefix_symbol: "" },
+    ConvertUnitDef { code: "mi/impqt", dim: "fuel", factor: 0.7062023408295555, symbol: "mi/imp qt", ja: "マイル毎英クォート", en: "mile per imperial quart", en_pl: "miles per imperial quart", recip: true, prefix_symbol: "" },
+    ConvertUnitDef { code: "USgal/mi", dim: "fuel", factor: 2.352145833333333, symbol: "US gal/mi", ja: "米ガロン毎マイル", en: "US gallon per mile", en_pl: "US gallons per mile", recip: false, prefix_symbol: "" },
+    ConvertUnitDef { code: "impgal/mi", dim: "fuel", factor: 2.824809363318222, symbol: "imp gal/mi", ja: "英ガロン毎マイル", en: "imperial gallon per mile", en_pl: "imperial gallons per mile", recip: false, prefix_symbol: "" },
+    // 通貨（次元は通貨ごと。為替レート換算は本家Convert同様行わない）
+    ConvertUnitDef { code: "$", dim: "currency:USD", factor: 1.0, symbol: "", ja: "ドル", en: "dollar", en_pl: "dollars", recip: false, prefix_symbol: "$" },
+    ConvertUnitDef { code: "USD", dim: "currency:USD", factor: 1.0, symbol: "", ja: "米ドル", en: "US dollar", en_pl: "US dollars", recip: false, prefix_symbol: "$" },
+    ConvertUnitDef { code: "¢", dim: "currency:USD", factor: 0.01, symbol: "¢", ja: "セント", en: "cent", en_pl: "cents", recip: false, prefix_symbol: "" },
+    ConvertUnitDef { code: "cent", dim: "currency:USD", factor: 0.01, symbol: "¢", ja: "セント", en: "cent", en_pl: "cents", recip: false, prefix_symbol: "" },
+    ConvertUnitDef { code: "€", dim: "currency:EUR", factor: 1.0, symbol: "", ja: "ユーロ", en: "euro", en_pl: "euros", recip: false, prefix_symbol: "€" },
+    ConvertUnitDef { code: "EUR", dim: "currency:EUR", factor: 1.0, symbol: "", ja: "ユーロ", en: "euro", en_pl: "euros", recip: false, prefix_symbol: "€" },
+    ConvertUnitDef { code: "£", dim: "currency:GBP", factor: 1.0, symbol: "", ja: "ポンド", en: "pound sterling", en_pl: "pounds sterling", recip: false, prefix_symbol: "£" },
+    ConvertUnitDef { code: "GBP", dim: "currency:GBP", factor: 1.0, symbol: "", ja: "英ポンド", en: "pound sterling", en_pl: "pounds sterling", recip: false, prefix_symbol: "£" },
+    ConvertUnitDef { code: "¥", dim: "currency:JPY", factor: 1.0, symbol: "", ja: "円", en: "yen", en_pl: "yen", recip: false, prefix_symbol: "¥" },
+    ConvertUnitDef { code: "JPY", dim: "currency:JPY", factor: 1.0, symbol: "", ja: "円", en: "yen", en_pl: "yen", recip: false, prefix_symbol: "¥" },
+    ConvertUnitDef { code: "銭", dim: "currency:JPY", factor: 0.01, symbol: "銭", ja: "銭", en: "sen", en_pl: "sen", recip: false, prefix_symbol: "" },
+    ConvertUnitDef { code: "CNY", dim: "currency:CNY", factor: 1.0, symbol: "", ja: "人民元", en: "Chinese yuan", en_pl: "Chinese yuan", recip: false, prefix_symbol: "¥" },
+    ConvertUnitDef { code: "KRW", dim: "currency:KRW", factor: 1.0, symbol: "", ja: "ウォン", en: "South Korean won", en_pl: "South Korean won", recip: false, prefix_symbol: "₩" },
+    ConvertUnitDef { code: "INR", dim: "currency:INR", factor: 1.0, symbol: "", ja: "ルピー", en: "Indian rupee", en_pl: "Indian rupees", recip: false, prefix_symbol: "₹" },
+    ConvertUnitDef { code: "RUB", dim: "currency:RUB", factor: 1.0, symbol: "", ja: "ルーブル", en: "Russian ruble", en_pl: "Russian rubles", recip: false, prefix_symbol: "₽" },
+    ConvertUnitDef { code: "AUD", dim: "currency:AUD", factor: 1.0, symbol: "", ja: "豪ドル", en: "Australian dollar", en_pl: "Australian dollars", recip: false, prefix_symbol: "A$" },
+    ConvertUnitDef { code: "CAD", dim: "currency:CAD", factor: 1.0, symbol: "", ja: "加ドル", en: "Canadian dollar", en_pl: "Canadian dollars", recip: false, prefix_symbol: "C$" },
+    ConvertUnitDef { code: "CHF", dim: "currency:CHF", factor: 1.0, symbol: "", ja: "スイスフラン", en: "Swiss franc", en_pl: "Swiss francs", recip: false, prefix_symbol: "CHF " },
+    ConvertUnitDef { code: "HKD", dim: "currency:HKD", factor: 1.0, symbol: "", ja: "香港ドル", en: "Hong Kong dollar", en_pl: "Hong Kong dollars", recip: false, prefix_symbol: "HK$" },
+    ConvertUnitDef { code: "TWD", dim: "currency:TWD", factor: 1.0, symbol: "", ja: "台湾ドル", en: "New Taiwan dollar", en_pl: "New Taiwan dollars", recip: false, prefix_symbol: "NT$" },
+    ConvertUnitDef { code: "NZD", dim: "currency:NZD", factor: 1.0, symbol: "", ja: "NZドル", en: "New Zealand dollar", en_pl: "New Zealand dollars", recip: false, prefix_symbol: "NZ$" },
+    ConvertUnitDef { code: "SGD", dim: "currency:SGD", factor: 1.0, symbol: "", ja: "シンガポールドル", en: "Singapore dollar", en_pl: "Singapore dollars", recip: false, prefix_symbol: "S$" },
+    ConvertUnitDef { code: "THB", dim: "currency:THB", factor: 1.0, symbol: "", ja: "バーツ", en: "Thai baht", en_pl: "Thai baht", recip: false, prefix_symbol: "฿" },
+    ConvertUnitDef { code: "BRL", dim: "currency:BRL", factor: 1.0, symbol: "", ja: "レアル", en: "Brazilian real", en_pl: "Brazilian reais", recip: false, prefix_symbol: "R$" },
+    ConvertUnitDef { code: "MXN", dim: "currency:MXN", factor: 1.0, symbol: "", ja: "ペソ", en: "Mexican peso", en_pl: "Mexican pesos", recip: false, prefix_symbol: "MX$" },
+    ConvertUnitDef { code: "ZAR", dim: "currency:ZAR", factor: 1.0, symbol: "", ja: "ランド", en: "South African rand", en_pl: "South African rand", recip: false, prefix_symbol: "R" },
+    ConvertUnitDef { code: "SEK", dim: "currency:SEK", factor: 1.0, symbol: "", ja: "クローナ", en: "Swedish krona", en_pl: "Swedish kronor", recip: false, prefix_symbol: "kr " },
+    ConvertUnitDef { code: "PLN", dim: "currency:PLN", factor: 1.0, symbol: "", ja: "ズウォティ", en: "Polish złoty", en_pl: "Polish złoty", recip: false, prefix_symbol: "zł " },
+    ConvertUnitDef { code: "TRY", dim: "currency:TRY", factor: 1.0, symbol: "", ja: "リラ", en: "Turkish lira", en_pl: "Turkish lira", recip: false, prefix_symbol: "₺" },
     // 温度（アフィン変換、factorは摂氏への微分係数）
-    ConvertUnit { code: "C", dim: "temp", factor: 1.0, symbol: "°C", ja: "°C", en: "°C", en_pl: "°C" },
-    ConvertUnit { code: "F", dim: "temp", factor: 0.5555555556, symbol: "°F", ja: "°F", en: "°F", en_pl: "°F" },
-    ConvertUnit { code: "K", dim: "temp", factor: 1.0, symbol: "K", ja: "ケルビン", en: "kelvin", en_pl: "kelvins" },
-    ConvertUnit { code: "R", dim: "temp", factor: 0.5555555556, symbol: "°R", ja: "°R", en: "°R", en_pl: "°R" },
+    ConvertUnitDef { code: "C", dim: "temp", factor: 1.0, symbol: "°C", ja: "°C", en: "°C", en_pl: "°C", ..CU },
+    ConvertUnitDef { code: "F", dim: "temp", factor: 0.5555555556, symbol: "°F", ja: "°F", en: "°F", en_pl: "°F", ..CU },
+    ConvertUnitDef { code: "K", dim: "temp", factor: 1.0, symbol: "K", ja: "ケルビン", en: "kelvin", en_pl: "kelvins", ..CU },
+    ConvertUnitDef { code: "R", dim: "temp", factor: 0.5555555556, symbol: "°R", ja: "°R", en: "°R", en_pl: "°R", ..CU },
 ];
 
-fn convert_unit(code: &str) -> Option<&'static ConvertUnit> {
-    let code = match code.trim() {
+/// 単位コードの別名（英語名・日本語名・表記揺れ）を正規コードへ。
+fn convert_alias(code: &str) -> &str {
+    match code {
         "µm" => "um", "mL" => "ml", "l" => "L",
-        "°C" => "C", "°F" => "F", "°R" => "R",
+        "°C" | "degC" | "Celsius" => "C", "°F" | "degF" => "F", "°R" => "R",
         "mi2" => "sqmi", "ft2" => "sqft", "in2" => "sqin", "yd2" => "sqyd",
         "ft3" => "cuft", "in3" => "cuin", "yd3" => "cuyd",
         "kmh" | "kph" => "km/h", "mps" => "m/s",
-        "Torr" => "mmHg", "N.m" | "N·m" => "Nm",
+        "Torr" | "torr" => "mmHg", "N.m" | "N·m" | "N-m" => "Nm",
+        "mpgUS" | "mpgU.S." | "mpg-US" | "mpg-U.S." => "mpgus",
+        "mpg-imp" | "mpgUK" | "mpg-UK" => "mpgimp",
+        "l/100km" | "L/100 km" | "l/100 km" => "L/100km",
+        "km/l" | "kmpl" => "km/L",
+        "USgal/mi" | "U.S.gal/mi" => "USgal/mi",
+        "angstrom" => "Å", "au" => "AU", "lightyear" | "light-year" => "ly",
+        "parsec" => "pc", "carat" => "ct", "mach" => "Mach",
+        "radian" | "radians" => "rad-angle",
+        "coulomb" => "C-charge", "farad" | "farads" => "farad",
+        "ohm" | "ohms" | "Ω" => "ohm", "kΩ" => "kohm", "MΩ" => "Mohm",
+        "µF" => "uF", "µl" | "µL" => "ul", "µg" => "ug", "µs" => "us",
+        "metre" | "metres" | "meter" | "meters" => "m",
+        "kilometre" | "kilometres" | "kilometer" | "kilometers" => "km",
+        "centimetre" | "centimetres" | "centimeter" | "centimeters" => "cm",
+        "millimetre" | "millimetres" | "millimeter" | "millimeters" => "mm",
+        "gram" | "grams" => "g", "kilogram" | "kilograms" => "kg",
+        "litre" | "litres" | "liter" | "liters" => "L",
+        "second" | "seconds" => "s", "minute" | "minutes" => "min",
+        "hour" | "hours" => "h", "day" | "days" => "day",
+        "week" | "weeks" => "wk", "year" | "years" => "yr",
+        "inch" | "inches" => "in", "foot" | "feet" => "ft",
+        "yard" | "yards" => "yd", "mile" | "miles" => "mi",
+        "pound" | "pounds" => "lb", "ounce" | "ounces" => "oz",
+        "gallon" | "gallons" => "gal", "acre" | "acres" => "acre",
+        "hectare" | "hectares" => "ha", "tonne" | "tonnes" => "t",
+        "watt" | "watts" => "W", "kilowatt" | "kilowatts" => "kW",
+        "volt" | "volts" => "V", "ampere" | "amperes" | "amp" | "amps" => "A",
+        "hertz" => "Hz", "byte" | "bytes" => "B", "bit" | "bits" => "bit",
+        "joule" | "joules" => "J", "newton" | "newtons" => "N",
+        "pascal" | "pascals" => "Pa", "kelvin" | "kelvins" => "K",
+        // 日本語名
+        "メートル" => "m", "キロメートル" => "km", "センチメートル" => "cm",
+        "ミリメートル" => "mm", "グラム" => "g", "キログラム" => "kg",
+        "ミリグラム" => "mg", "リットル" => "L", "ミリリットル" => "ml",
+        "秒" => "s", "時間" => "h", "日" => "day", "週" => "wk", "年" => "yr",
+        "インチ" => "in", "フィート" => "ft", "ヤード" => "yd",
+        "マイル" => "mi", "海里" => "nmi", "ノット" => "kn",
+        "ポンド" => "lb", "オンス" => "oz", "ガロン" => "gal",
+        "トン" => "t", "ヘクタール" => "ha", "エーカー" => "acre",
+        "アール" => "a", "平方メートル" => "m2", "平方キロメートル" => "km2",
+        "立方メートル" => "m3", "ワット" => "W", "キロワット" => "kW",
+        "馬力" => "PS", "気圧" => "atm", "ヘクトパスカル" => "hPa",
+        "カロリー" => "cal", "キロカロリー" => "kcal", "ジュール" => "J",
+        "ニュートン" => "N", "ボルト" => "V", "アンペア" => "A",
+        "オーム" => "ohm", "ヘルツ" => "Hz", "バイト" => "B",
+        "キロバイト" => "KB", "メガバイト" => "MB", "ギガバイト" => "GB",
+        "光年" => "ly", "天文単位" => "AU", "パーセク" => "pc",
+        "カラット" => "ct", "ドル" => "USD", "ユーロ" => "EUR",
+        "ポンド-sterling" => "GBP", "円" => "JPY", "元" => "CNY",
+        "ウォン" => "KRW", "ルピー" => "INR", "ルーブル" => "RUB",
+        "キロメートル毎時" => "km/h", "メートル毎秒" => "m/s",
+        "キロメートル毎リットル" => "km/L",
         other => other,
-    };
-    CONVERT_UNITS.iter().find(|u| u.code == code)
+    }
 }
 
-fn convert_default_to(from: &str) -> Option<&'static str> {
-    Some(match from {
+/// SI接頭辞表（記号, 係数, 日本語, 英語）。
+const SI_PREFIXES: &[(&str, f64, &str, &str)] = &[
+    ("Q", 1e30, "クエタ", "quetta"), ("R", 1e27, "ロナ", "ronna"),
+    ("Y", 1e24, "ヨタ", "yotta"), ("Z", 1e21, "ゼタ", "zetta"),
+    ("E", 1e18, "エクサ", "exa"), ("P", 1e15, "ペタ", "peta"),
+    ("T", 1e12, "テラ", "tera"), ("G", 1e9, "ギガ", "giga"),
+    ("M", 1e6, "メガ", "mega"), ("k", 1e3, "キロ", "kilo"),
+    ("h", 1e2, "ヘクト", "hecto"), ("da", 1e1, "デカ", "deca"),
+    ("d", 1e-1, "デシ", "deci"), ("c", 1e-2, "センチ", "centi"),
+    ("m", 1e-3, "ミリ", "milli"), ("µ", 1e-6, "マイクロ", "micro"),
+    ("n", 1e-9, "ナノ", "nano"), ("p", 1e-12, "ピコ", "pico"),
+    ("f", 1e-15, "フェムト", "femto"), ("a", 1e-18, "アト", "atto"),
+    ("z", 1e-21, "ゼプト", "zepto"), ("y", 1e-24, "ヨクト", "yocto"),
+    ("r", 1e-27, "ロント", "ronto"), ("q", 1e-30, "クエクト", "quecto"),
+];
+
+/// 接頭辞を付けられる基本単位コード（m2/m3 は二乗・三乗で係数が冪になる）。
+const PREFIXABLE: &[&str] = &[
+    "m", "g", "L", "s", "Hz", "W", "J", "Pa", "N", "V", "A", "ohm",
+    "farad", "H", "mol", "cd", "B", "bit", "eV", "cal", "bar", "Wh",
+    "pc", "Gy", "Sv", "Bq", "lm", "lx", "Wb", "T", "S", "kat",
+    "m2", "m3", "sr", "t", "yr", "AU", "ly",
+];
+
+fn convert_unit_static(code: &str) -> Option<ConvertUnit> {
+    CONVERT_UNITS.iter().find(|u| u.code == code).map(ConvertUnit::from)
+}
+
+/// 接頭辞付き単位（km2 の二乗・cm3 の三乗・KiB 等の二進接頭辞含む）を生成する。
+fn convert_unit_prefixed(code: &str) -> Option<ConvertUnit> {
+    // 二進接頭辞 Ki/Mi/Gi/Ti/Pi/Ei + B/bit
+    for (sym, factor, ja, en) in [
+        ("Ki", 1024f64, "キビ", "kibi"), ("Mi", 1024f64.powi(2), "メビ", "mebi"),
+        ("Gi", 1024f64.powi(3), "ギビ", "gibi"), ("Ti", 1024f64.powi(4), "テビ", "tebi"),
+        ("Pi", 1024f64.powi(5), "ペビ", "pebi"), ("Ei", 1024f64.powi(6), "エクスビ", "exbi"),
+    ] {
+        if let Some(base_code) = code.strip_prefix(sym) {
+            if base_code == "B" || base_code == "bit" {
+                let base = convert_unit_static(base_code)?;
+                return Some(ConvertUnit {
+                    code: code.to_string(), dim: base.dim,
+                    factor: base.factor * factor,
+                    symbol: format!("{sym}{}", base.symbol),
+                    ja: format!("{ja}{}", base.ja),
+                    en: format!("{en}{}", base.en),
+                    en_pl: format!("{en}{}", base.en_pl),
+                    recip: false, prefix_symbol: String::new(),
+                });
+            }
+        }
+    }
+    // SI接頭辞（da を先に試すため長い順、µ/u 両対応）
+    let mut prefixes: Vec<(&str, f64, &str, &str)> = SI_PREFIXES.to_vec();
+    prefixes.sort_by_key(|(sym, ..)| std::cmp::Reverse(sym.len()));
+    for (sym, factor, ja_pre, en_pre) in prefixes {
+        for code_sym in [sym, if sym == "µ" { "u" } else { sym }] {
+            let Some(base_code) = code.strip_prefix(code_sym) else { continue };
+            if !PREFIXABLE.contains(&base_code) { continue; }
+            let base = convert_unit_static(base_code)?;
+            // 面積・体積は接頭辞の冪（km2 = (km)²、cm3 = (cm)³）
+            let (power, ja, en, en_pl) = match base_code {
+                "m2" => (2, format!("平方{ja_pre}メートル"),
+                         format!("square {en_pre}metre"),
+                         format!("square {en_pre}metres")),
+                "m3" => (3, format!("立方{ja_pre}メートル"),
+                         format!("cubic {en_pre}metre"),
+                         format!("cubic {en_pre}metres")),
+                _ => (1, format!("{ja_pre}{}", base.ja),
+                      format!("{en_pre}{}", base.en),
+                      format!("{en_pre}{}", base.en_pl)),
+            };
+            return Some(ConvertUnit {
+                code: code.to_string(), dim: base.dim,
+                factor: base.factor * factor.powi(power),
+                symbol: format!("{sym}{}", base.symbol),
+                ja, en, en_pl, recip: false, prefix_symbol: String::new(),
+            });
+        }
+    }
+    None
+}
+
+/// per単位（$/acre、kg/m2、/km2 等）を分子・分母の合成で生成する。
+/// 通貨/面積・質量/面積・人口密度など本家の per 単位全般に対応する。
+fn convert_unit_per(code: &str) -> Option<ConvertUnit> {
+    let (num_code, den_code) = code.split_once('/')?;
+    let den = convert_unit_basic(den_code.trim())?;
+    if den.recip || den.dim == "temp" { return None; }
+    if num_code.trim().is_empty() {
+        // /km2 等（人口密度）
+        return Some(ConvertUnit {
+            code: code.to_string(), dim: format!("1/{}", den.dim),
+            factor: 1.0 / den.factor,
+            symbol: format!("/{}", den.symbol),
+            ja: format!("/{}", den.ja),
+            en: format!("per {}", den.en),
+            en_pl: format!("per {}", den.en_pl),
+            recip: false, prefix_symbol: String::new(),
+        });
+    }
+    let num = convert_unit_basic(num_code.trim())?;
+    if num.recip || num.dim == "temp" { return None; }
+    // 通貨が分子なら記号は値の前（$120/acre）、名前は「ドル/エーカー」
+    let (symbol, prefix_symbol) = if !num.prefix_symbol.is_empty() {
+        (format!("/{}", den.symbol), num.prefix_symbol.clone())
+    } else {
+        (format!("{}/{}", num.symbol, den.symbol), String::new())
+    };
+    Some(ConvertUnit {
+        code: code.to_string(),
+        dim: format!("{}/{}", num.dim, den.dim),
+        factor: num.factor / den.factor,
+        symbol, prefix_symbol,
+        ja: format!("{}/{}", num.ja, den.ja),
+        en: format!("{} per {}", num.en, den.en),
+        en_pl: format!("{} per {}", num.en_pl, den.en_pl),
+        recip: false,
+    })
+}
+
+/// 静的表・接頭辞生成のみ（per単位の分子分母用。再帰しない）。
+fn convert_unit_basic(code: &str) -> Option<ConvertUnit> {
+    let code = convert_alias(code.trim());
+    convert_unit_static(code).or_else(|| convert_unit_prefixed(code))
+}
+
+fn convert_unit(code: &str) -> Option<ConvertUnit> {
+    let code = convert_alias(code.trim());
+    convert_unit_static(code)
+        .or_else(|| convert_unit_prefixed(code))
+        .or_else(|| convert_unit_per(code))
+}
+
+fn convert_default_to(from: &ConvertUnit) -> Option<String> {
+    let fixed = match from.code.as_str() {
         "km" => "mi", "mi" => "km", "m" => "ft", "ft" => "m",
         "cm" => "in", "in" => "cm", "mm" => "in", "yd" => "m",
         "nmi" => "km", "kg" => "lb", "lb" => "kg", "g" => "oz",
-        "oz" => "g", "t" => "ton", "ha" => "acre", "acre" => "ha",
+        "oz" => "g", "t" => "LT", "LT" => "t", "ton" => "t",
+        "ha" => "acre", "acre" => "ha",
         "km2" => "sqmi", "sqmi" => "km2", "m2" => "sqft", "sqft" => "m2",
         "L" => "gal", "gal" => "L", "ml" => "floz", "m3" => "cuft",
         "cuft" => "m3", "km/h" => "mph", "mph" => "km/h",
         "m/s" => "ft/s", "kn" => "km/h", "C" => "F", "F" => "C",
         "K" => "C", "kPa" => "psi", "psi" => "kPa", "bar" => "psi",
         "kW" => "hp", "hp" => "kW", "坪" => "m2",
-        _ => return None,
-    })
+        // 燃費は本家同様 L/100km と mpg の併記が既定
+        "mpgus" => "L/100km mpgimp", "mpgimp" => "L/100km mpgus",
+        "km/L" => "mpgimp mpgus", "L/100km" => "mpgimp mpgus",
+        "L/km" => "mpgimp mpgus",
+        "AU" => "km", "ly" => "pc", "pc" => "ly",
+        "ct" => "g", "ozt" => "g", "bbl" => "L",
+        "Mach" => "km/h", "eV" => "J", "kWh" => "MJ",
+        "rpm" => "Hz", "deg" => "rad-angle", "rad-angle" => "deg",
+        _ => "",
+    };
+    if !fixed.is_empty() { return Some(fixed.to_string()); }
+    // per単位は分子・分母を英米⇔メートルで入れ替える（$/acre→$/ha、lb/sqft→kg/m2）
+    if let Some((num, den)) = from.code.split_once('/') {
+        fn swap(code: &str) -> Option<&str> {
+            Some(match code {
+                "acre" => "ha", "ha" => "acre", "sqmi" => "km2",
+                "km2" => "sqmi", "sqft" => "m2", "m2" => "sqft",
+                "lb" => "kg", "kg" => "lb", "oz" => "g", "g" => "oz",
+                "mi" => "km", "km" => "mi", "ft" => "m", "m" => "ft",
+                "in" => "cm", "cm" => "in", "gal" => "L", "L" => "gal",
+                "ton" => "t", "t" => "ton", "cuft" => "m3", "m3" => "cuft",
+                _ => return None,
+            })
+        }
+        let new_num = if num.is_empty() { Some("") } else { swap(num).or(Some(num)) };
+        let new_den = swap(den).or(Some(den));
+        if let (Some(n), Some(d)) = (new_num, new_den) {
+            if n != num || d != den {
+                return Some(format!("{n}/{d}"));
+            }
+        }
+    }
+    // 接頭辞付き電力・エネルギー等は次元既定へ
+    match from.dim.as_str() {
+        "power" => Some("hp".to_string()),
+        "voltage" => Some("V".to_string()),
+        "current" => Some("A".to_string()),
+        _ => None,
+    }
 }
 
 /// 数値トークン解析。返り値: (値, 表示文字列, 入力小数桁)。
@@ -2771,7 +3218,7 @@ fn convert_html(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool) -> String 
     // 値・区切り・単位の切り分け
     let mut values: Vec<(f64, String, i32)> = Vec::new();
     let mut seps: Vec<String> = Vec::new();
-    let mut compound: Option<Vec<(f64, String, &'static ConvertUnit)>> = None;
+    let mut compound: Option<Vec<(f64, String, ConvertUnit)>> = None;
     let mut rest: &[String] = &tokens;
     // 帯分数 1|1/2|in|cm
     if tokens.len() >= 3
@@ -2802,8 +3249,8 @@ fn convert_html(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool) -> String 
             let (v2, d2, dp2) = convert_parse_value(&tokens[2]).unwrap();
             let u1 = convert_unit(&tokens[1]).unwrap();
             let u2 = convert_unit(&tokens[3]).unwrap();
-            compound = Some(vec![(v1, d1, u1), (v2, d2, u2)]);
             values.push((v1 + v2 * u2.factor / u1.factor, String::new(), dp2));
+            compound = Some(vec![(v1, d1, u1.clone()), (v2, d2, u2)]);
             rest = &tokens[4..];
             // from単位は複合の先頭単位として扱う（rest先頭はto単位）
             let to_tokens: Vec<String> = rest.to_vec();
@@ -2837,8 +3284,8 @@ fn convert_html(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool) -> String 
 #[allow(clippy::too_many_arguments)]
 fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
                   values: Vec<(f64, String, i32)>, seps: Vec<String>,
-                  compound: Option<Vec<(f64, String, &'static ConvertUnit)>>,
-                  from: &'static ConvertUnit, mut to_tokens: Vec<String>,
+                  compound: Option<Vec<(f64, String, ConvertUnit)>>,
+                  from: ConvertUnit, mut to_tokens: Vec<String>,
                   fail: &dyn Fn(String) -> String) -> String {
     let lang = ctx.lang.as_str();
     // 精度指定（位置引数）を取り出す
@@ -2846,7 +3293,7 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
         .and_then(|v| v.parse().ok());
     // to単位は to_tokens[0]、その次が整数なら精度、残りはdisp/adj用追加引数
     let to_spec = if to_tokens.is_empty() {
-        convert_default_to(from.code).map(|s| s.to_string())
+        convert_default_to(&from)
     } else {
         Some(to_tokens.remove(0))
     };
@@ -2863,10 +3310,10 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     let extra = to_tokens;
     let Some(to_spec) = to_spec else {
         let v = &values[0];
-        return fail(format!("{} {}", esc_html(&v.1), esc_html(from.symbol)));
+        return fail(format!("{} {}", esc_html(&v.1), esc_html(&from.symbol)));
     };
     // 出力単位（空白区切りで複数、ftinは複合出力）
-    let mut outputs: Vec<Option<&'static ConvertUnit>> = Vec::new();
+    let mut outputs: Vec<Option<ConvertUnit>> = Vec::new();
     let mut ftin = false;
     for code in to_spec.split_whitespace() {
         if code == "ftin" {
@@ -2878,17 +3325,17 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     }
     if outputs.is_empty() || outputs.iter().any(|o| o.is_none()) {
         let v = &values[0];
-        return fail(format!("{} {}", esc_html(&v.1), esc_html(from.symbol)));
+        return fail(format!("{} {}", esc_html(&v.1), esc_html(&from.symbol)));
     }
-    let mut out_units: Vec<&'static ConvertUnit> =
+    let mut out_units: Vec<ConvertUnit> =
         outputs.into_iter().map(|o| o.unwrap()).collect();
     if args.get(&["order"]) == Some("out") {
         out_units.retain(|u| u.code != from.code);
-        if out_units.is_empty() { out_units.push(from); }
+        if out_units.is_empty() { out_units.push(from.clone()); }
     }
     if out_units.iter().any(|u| u.dim != from.dim) {
         let v = &values[0];
-        return fail(format!("{} {}", esc_html(&v.1), esc_html(from.symbol)));
+        return fail(format!("{} {}", esc_html(&v.1), esc_html(&from.symbol)));
     }
 
     let abbr = args.get(&["abbr"])
@@ -2926,7 +3373,7 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
         } else if lang == "ja" {
             unit.ja.to_string()
         } else {
-            let name = if plural && !adj_on { unit.en_pl } else { unit.en };
+            let name = if plural && !adj_on { &unit.en_pl } else { &unit.en };
             if sp_us {
                 name.replace("metres", "meters").replace("metre", "meter")
                     .replace("litres", "liters").replace("litre", "liter")
@@ -2937,7 +3384,7 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
             }
         };
         if link {
-            let article = if lang == "ja" { unit.ja } else { unit.en };
+            let article = if lang == "ja" { &unit.ja } else { &unit.en };
             wiki_link_html(ctx, article, &text)
         } else {
             esc_html(&text)
@@ -2946,7 +3393,14 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     // 値と単位の結合（日本語名は空白なし、adjはハイフン）
     let join_unit = |value: &str, unit_html: &str, symbol: bool,
                      unit: &ConvertUnit, hyphen: bool| -> String {
-        if unit_html.is_empty() {
+        if symbol && !unit.prefix_symbol.is_empty() {
+            // 通貨等は記号が値の前（$120、$120/acre）
+            format!("{}{value}{unit_html}", esc_html(&unit.prefix_symbol))
+        } else if symbol && (["¢", "%", "‰", "°"].contains(&unit.symbol.as_str())
+            || unit.symbol.starts_with('/')) {
+            // セント・パーセント・人口密度等は値に密着させる（本家形式）
+            format!("{value}{unit_html}")
+        } else if unit_html.is_empty() {
             value.to_string()
         } else if hyphen {
             format!("{value}-{unit_html}")
@@ -3019,7 +3473,7 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
         let unit_html = if both_in && input {
             format!("{} ({})",
                 unit_text(unit, false, plural, link),
-                esc_html(unit.symbol))
+                esc_html(&unit.symbol))
         } else {
             unit_text(unit, symbol, plural, link)
         };
@@ -3063,7 +3517,7 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
             if values_only { vs } else { join_unit(&vs, &uh, symbol_in, u, adj_on) }
         }).collect::<Vec<_>>().join(" ")
     } else {
-        build_side(&input_values, from, symbol_in, plural_in,
+        build_side(&input_values, &from, symbol_in, plural_in,
             lk == "on" || lk == "in", true,
             preunit.as_ref().map(|(a, _)| a.as_str()))
     };
@@ -3074,20 +3528,36 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
             if uncertainty {
                 v * from.factor / to.factor
             } else {
-                let celsius = match from.code {
+                let celsius = match from.code.as_str() {
                     "C" => v,
                     "F" => (v - 32.0) * 5.0 / 9.0,
                     "K" => v - 273.15,
                     "R" => (v - 491.67) * 5.0 / 9.0,
                     _ => v,
                 };
-                match to.code {
+                match to.code.as_str() {
                     "C" => celsius,
                     "F" => celsius * 9.0 / 5.0 + 32.0,
                     "K" => celsius + 273.15,
                     "R" => (celsius + 273.15) * 9.0 / 5.0,
                     _ => celsius,
                 }
+            }
+        } else if from.recip || to.recip {
+            // 燃費等の逆数単位: 基準値 = factor / 値（mpg ⇔ L/100km）
+            if uncertainty {
+                // ± は主値まわりの微分で換算する
+                let main = values[0].0;
+                let f = |x: f64| {
+                    let base = if from.recip { from.factor / x }
+                               else { x * from.factor };
+                    if to.recip { to.factor / base } else { base / to.factor }
+                };
+                (f(main + v) - f(main)).abs()
+            } else {
+                let base = if from.recip { from.factor / v }
+                           else { v * from.factor };
+                if to.recip { to.factor / base } else { base / to.factor }
             }
         } else {
             v * from.factor / to.factor
@@ -3122,7 +3592,15 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     };
     // 既定精度: 入力精度に見合う桁、ただし最低2有効数字
     let default_dp = |to: &ConvertUnit, outs: &[f64]| -> i32 {
-        let factor = from.factor / to.factor;
+        let factor = if from.recip || to.recip {
+            let main = values[0].0;
+            if main != 0.0 {
+                ((convert_value(main * 1.001, to, false)
+                    - convert_value(main, to, false)) / (main * 0.001)).abs()
+            } else { from.factor / to.factor }
+        } else {
+            from.factor / to.factor
+        };
         let min_input_dp = values.iter().map(|(_, _, dp)| *dp).min().unwrap_or(0);
         let uncertainty = factor.abs() * 10f64.powi(-min_input_dp);
         let unc_dp = if uncertainty > 0.0 {
@@ -3173,14 +3651,14 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
                 };
                 let ft_unit = convert_unit("ft").unwrap();
                 let in_unit = convert_unit("in").unwrap();
-                let ft_html = unit_text(ft_unit, symbol_out, whole_ft != 1.0,
+                let ft_html = unit_text(&ft_unit, symbol_out, whole_ft != 1.0,
                     lk == "on" || lk == "out");
-                let in_html = unit_text(in_unit, symbol_out, inches != 1.0,
+                let in_html = unit_text(&in_unit, symbol_out, inches != 1.0,
                     lk == "on" || lk == "out");
                 let _ = i;
                 parts_out.push(format!("{} {}",
-                    join_unit(&ft_str, &ft_html, symbol_out, ft_unit, false),
-                    join_unit(&in_str, &in_html, symbol_out, in_unit, false)));
+                    join_unit(&ft_str, &ft_html, symbol_out, &ft_unit, false),
+                    join_unit(&in_str, &in_html, symbol_out, &in_unit, false)));
             }
             let mut s = parts_out[0].clone();
             for (i, sep) in seps.iter().enumerate() {
@@ -3225,8 +3703,8 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     let result = match disp {
         "out" | "output only" => output_joined.clone(),
         "number" | "output number only" => output_numbers.join("; "),
-        "unit" => unit_text(from, symbol_in, plural_in, lk == "on" || lk == "in"),
-        "unit2" => unit_text(out_units[0], symbol_out, true,
+        "unit" => unit_text(&from, symbol_in, plural_in, lk == "on" || lk == "in"),
+        "unit2" => unit_text(&out_units[0], symbol_out, true,
             lk == "on" || lk == "out"),
         "sqbr" => format!("{left} [{right}]"),
         "br" => format!("{left}<br />{right}"),
@@ -6840,6 +7318,37 @@ mod render_tests {
         let html = render_body_only(&en,
             "{{convert|10|mi|km|spell=in}}");
         assert!(html.contains("ten miles (16 km)"), "{html}");
+    }
+
+    #[test]
+    fn convert_currency_fuel_prefix_per_units() {
+        let cases: &[(&str, &str)] = &[
+            ("{{convert|30|mpgus|L/100km|abbr=on}}", "30 mpg‑US (7.8 L/100 km)"),
+            ("{{convert|7.8|L/100km|mpgus|abbr=on}}", "7.8 L/100 km (30 mpg‑US)"),
+            ("{{convert|20|km/L|mpgus|abbr=on}}", "20 km/L (47 mpg‑US)"),
+            ("{{convert|30|mpgimp|L/100km|abbr=on}}", "30 mpg‑imp (9.4 L/100 km)"),
+            ("{{convert|100|cent|USD|abbr=on}}", "100¢ ($1)"),
+            ("{{convert|120|$/acre|$/ha|abbr=on}}", "$120/acre ($300/ha)"),
+            ("{{convert|120|$/acre|$/ha}}", "120ドル/エーカー ($300/ha)"),
+            ("{{convert|5|€/kg|€/lb|abbr=on}}", "€5/kg (€2.3/lb)"),
+            ("{{convert|5|MW|kW|abbr=on}}", "5 MW (5,000 kW)"),
+            ("{{convert|2|Mm|km|abbr=on}}", "2 Mm (2,000 km)"),
+            ("{{convert|3|km2|ha|abbr=on}}", "3 km² (300 ha)"),
+            ("{{convert|1|cm3|ml|abbr=on}}", "1 cm³ (1 ml)"),
+            ("{{convert|1|GiB|MB|abbr=on}}", "1 GiB (1,100 MB)"),
+            ("{{convert|500|keV|MeV|abbr=on}}", "500 keV (0.5 MeV)"),
+            ("{{convert|2|THz|GHz|abbr=on}}", "2 THz (2,000 GHz)"),
+            ("{{convert|10|kg/m2|lb/sqft|abbr=on}}", "10 kg/m² (2 lb/sq ft)"),
+            ("{{convert|100|/km2|/sqmi|abbr=on}}", "100/km² (260/sq mi)"),
+            ("{{convert|230|V|kV|abbr=on}}", "230 V (0.23 kV)"),
+            ("{{convert|180|deg|radian|abbr=on}}", "180° (3.1 rad)"),
+            ("{{convert|60|rpm|Hz|abbr=on}}", "60 rpm (1 Hz)"),
+            ("{{convert|10|C-change|F-change|abbr=on}}", "10 °C (18 °F)"),
+        ];
+        for (body, expect) in cases {
+            let html = render_body_only(&ctx(), &format!("値{body}。"));
+            assert!(html.contains(expect), "{body}: {html}");
+        }
     }
 
     #[test]
