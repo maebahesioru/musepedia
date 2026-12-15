@@ -2871,9 +2871,13 @@ async fn act_get_user_page(app: &Shared, args: &Value) -> R<Value> {
     let users = load_users(app).await?;
     let user = users.iter().find(|u| u["name"].as_str() == Some(name.as_str()));
     let blocked = active_block(app, &name).await?;
+    let (talk_limit, talk_offset) = page_params(args, 100, 1000);
+    let talk_total = app.one(
+        "SELECT count(*) AS n FROM user_talk WHERE target_name=$1", &[&name]).await?
+        .map(|r| r.get::<_, i64>("n")).unwrap_or(0);
     let talk = app.query(
-        "SELECT * FROM user_talk WHERE target_name=$1 ORDER BY created_at DESC LIMIT 100",
-        &[&name]).await?;
+        "SELECT * FROM user_talk WHERE target_name=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+        &[&name, &(talk_limit as i64), &(talk_offset as i64)]).await?;
     let edits = user.and_then(|u| u["edits"].as_i64()).unwrap_or(0);
     let first = user.and_then(|u| u["first_active"].as_str()).map(|v| v.to_string());
     Ok(json!({
@@ -2899,6 +2903,7 @@ async fn act_get_user_page(app: &Shared, args: &Value) -> R<Value> {
             "id": t.get::<_, i64>("id"), "author": s(t, "author"), "body": s(t, "body"),
             "thread_title": s(t, "thread_title"), "created_at": iso(t.get("created_at")),
         })).collect::<Vec<_>>(),
+        "talk_total": talk_total, "talk_limit": talk_limit, "talk_offset": talk_offset,
     }))
 }
 async fn act_set_user_page(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
@@ -3131,7 +3136,7 @@ async fn act_list_concepts(app: &Shared, args: &Value) -> R<Value> {
     concepts.sort_by(|a, b| a["concept_key"].as_str().cmp(&b["concept_key"].as_str()));
     let total = concepts.len();
     let page: Vec<Value> = concepts.into_iter().skip(offset).take(limit).collect();
-    Ok(json!({ "concepts": page, "total": total }))
+    Ok(json!({ "concepts": page, "total": total, "limit": limit, "offset": offset }))
 }
 async fn act_get_concept(app: &Shared, args: &Value) -> R<Value> {
     let key = arg_str(args, "concept_key").or_else(|| arg_str(args, "key"))
@@ -3241,7 +3246,7 @@ async fn act_list_thanks(app: &Shared, args: &Value) -> R<Value> {
     }
     let total = out.len();
     let page: Vec<Value> = out.into_iter().skip(offset as usize).take(limit as usize).collect();
-    Ok(json!({ "thanks": page, "total": total }))
+    Ok(json!({ "thanks": page, "total": total, "limit": limit, "offset": offset }))
 }
 async fn act_list_notifications(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
     let actor = id.actor();
@@ -3265,7 +3270,7 @@ async fn act_list_notifications(app: &Shared, args: &Value, id: &Identity) -> R<
         "read": r.get::<_, Option<DateTime<Utc>>>("read_at").is_some(),
         "read_at": iso_opt(r.get("read_at")), "created_at": iso(r.get("created_at")),
     })).collect();
-    Ok(json!({ "notifications": page, "unread_count": unread_count, "total": total }))
+    Ok(json!({ "notifications": page, "unread_count": unread_count, "total": total, "limit": limit, "offset": offset }))
 }
 async fn act_mark_notifications_read(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
     let actor = id.actor();

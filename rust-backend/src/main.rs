@@ -2704,25 +2704,35 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
                 "SELECT article_id, placement FROM article_files WHERE file_id=$1",
                 &[&row.get::<_, i64>("id")]).await?;
             let by_id: HashMap<i64, &Art> = arts.iter().map(|a| (a.id, a)).collect();
+            let (file_limit, file_offset) = page_params(args, 100, 1000);
+            let history_total = app.one(
+                "SELECT count(*) AS n FROM file_events WHERE file_id=$1",
+                &[&row.get::<_, i64>("id")]).await?
+                .map(|r| r.get::<_, i64>("n")).unwrap_or(0);
             let evts = app.query(
-                "SELECT * FROM file_events WHERE file_id=$1 ORDER BY created_at DESC",
-                &[&row.get::<_, i64>("id")]).await?;
+                "SELECT * FROM file_events WHERE file_id=$1 ORDER BY created_at DESC LIMIT $2 OFFSET $3",
+                &[&row.get::<_, i64>("id"), &(file_limit as i64), &(file_offset as i64)]).await?;
             let mut file = file_json(app, &row).await;
             let mut langs: Vec<String> = joins.iter()
                 .filter_map(|j| by_id.get(&j.get::<_, i64>("article_id"))
                     .map(|a| a.language.clone())).collect();
             langs.sort(); langs.dedup();
             file["used_in_languages"] = json!(langs);
-            Ok(json!({
-                "file": file,
-                "used_in": joins.iter().filter_map(|j| by_id.get(&j.get::<_, i64>("article_id")).map(|a| json!({
+            let used_in_all: Vec<Value> = joins.iter()
+                .filter_map(|j| by_id.get(&j.get::<_, i64>("article_id")).map(|a| json!({
                     "title": a.title, "slug": a.slug, "placement": s(j, "placement"),
                     "language": a.language,
-                }))).collect::<Vec<_>>(),
+                }))).collect();
+            let (used_in, used_in_total) = paginate(used_in_all, file_limit, file_offset);
+            Ok(json!({
+                "file": file,
+                "used_in": used_in, "used_in_total": used_in_total,
                 "history": evts.iter().map(|e| json!({
                     "actor": s(e, "actor"), "action": s(e, "action"), "note": s(e, "note"),
                     "created_at": iso(e.get("created_at")),
                 })).collect::<Vec<_>>(),
+                "history_total": history_total,
+                "limit": file_limit, "offset": file_offset,
             }))
         }
         "listModules" => act_list_modules(app, args).await,
@@ -6286,8 +6296,12 @@ async fn main() {
             rest_action(&app, &headers, addr, "uploadImage", body).await
         }))
         .route("/api/files/{filename}", get(
-            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(filename): Path<String>| async move {
-                rest_action(&app, &headers, addr, "getFile", json!({ "filename": filename })).await
+            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(filename): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
+                rest_action(&app, &headers, addr, "getFile", json!({
+                    "filename": filename,
+                    "limit": q_i64(&q, "limit")?,
+                    "offset": q_i64(&q, "offset")?,
+                })).await
             }))
         .route("/api/on-this-day", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {

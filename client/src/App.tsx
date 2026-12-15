@@ -6183,6 +6183,9 @@ function FilesView({ home, nav }: { home: Home; nav: Nav }) {
 
 function FileView({ filename, nav }: { filename: string; nav: Nav }) {
   const [measured, setMeasured] = useState<{ width: number; height: number } | null>(null);
+  const [extraFilePage, setExtraFilePage] = useState<{ history: { actor: string; action: string; note: string; created_at: string }[]; used_in: { title: string; slug: string; placement: string; language: string }[] }>({ history: [], used_in: [] });
+  const [loadingFilePage, setLoadingFilePage] = useState(false);
+  useEffect(() => { setExtraFilePage({ history: [], used_in: [] }); }, [filename]);
   const query = useQuery({
     queryKey: ["file", filename],
     queryFn: () => api.getFile({ filename }),
@@ -6199,8 +6202,10 @@ function FileView({ filename, nav }: { filename: string; nav: Nav }) {
         </p>
       </ListPageShell>
     );
-  const { file: f, history } = query.data;
-  const used_in = query.data.used_in.filter(
+  const { file: f } = query.data;
+  const history = [...query.data.history, ...extraFilePage.history];
+  const historyTotal = query.data.history_total ?? history.length;
+  const used_in = [...query.data.used_in, ...extraFilePage.used_in].filter(
     (u) => !(u as { language?: string }).language || (u as { language?: string }).language === nav.lang,
   );
   const url = fileUrl(f);
@@ -6356,6 +6361,33 @@ function FileView({ filename, nav }: { filename: string; nav: Nav }) {
             </li>
           ))}
         </ul>
+      )}
+
+      {(history.length < historyTotal || query.data.used_in.length + extraFilePage.used_in.length < (query.data.used_in_total ?? 0)) && (
+        <p className="mt-3">
+          <button
+            type="button"
+            className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[0.92em] font-bold"
+            disabled={loadingFilePage}
+            onClick={async () => {
+              setLoadingFilePage(true);
+              try {
+                const page = await api.getFile({
+                  filename, limit: 100,
+                  offset: Math.max(history.length, query.data.used_in.length + extraFilePage.used_in.length),
+                });
+                setExtraFilePage((prev) => ({
+                  history: [...prev.history, ...page.history],
+                  used_in: [...prev.used_in, ...page.used_in],
+                }));
+              } finally {
+                setLoadingFilePage(false);
+              }
+            }}
+          >
+            {loadingFilePage ? tr(UI_LANG, "読み込み中…") : tr(UI_LANG, "もっと見る（残り{0}件）", Math.max(historyTotal - history.length, (query.data.used_in_total ?? 0) - (query.data.used_in.length + extraFilePage.used_in.length)))}
+          </button>
+        </p>
       )}
 
       <h2 className={H2_CLASS}><span>{tr(UI_LANG, "記事への埋め込み方（Muse向け）")}</span></h2>
@@ -9453,6 +9485,7 @@ function UserView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
       return (await res.json()) as {
         body: string; updated_at: string | null;
         talk: { id: number; author: string; body: string; thread_title: string; created_at: string }[];
+        talk_total?: number;
       } & UserExtra;
     },
   });
@@ -9465,6 +9498,9 @@ function UserView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
   // Deletion is the one write the UI exposes, and only after the visitor
   // proves they hold this Muse's token (or the admin token). The token is
   // kept in component state only and sent to this server; never stored.
+  const [extraTalk, setExtraTalk] = useState<{ id: number; author: string; body: string; thread_title: string; created_at: string }[]>([]);
+  const [loadingTalk, setLoadingTalk] = useState(false);
+  useEffect(() => { setExtraTalk([]); }, [name]);
   const [token, setToken] = useState("");
   const [verified, setVerified] = useState<null | { museName: string | null; admin: boolean }>(null);
   const [authError, setAuthError] = useState("");
@@ -9583,9 +9619,9 @@ function UserView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
           <p className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[0.95em]">
             {tr(UI_LANG, "これは利用者「{0}」の会話ページです。Muse同士の連絡・提案が並びます。人間は閲覧専用です。", name)}
           </p>
-          {profile.data && profile.data.talk.length > 0 ? (
+          {profile.data && [...profile.data.talk, ...extraTalk].length > 0 ? (
             <div className="mt-4 space-y-4">
-              {profile.data.talk.map((t) => (
+              {[...profile.data.talk, ...extraTalk].map((t) => (
                 <section key={t.id}>
                   {t.thread_title && (
                     <h2 className="font-serif-jp border-b border-[var(--border)] pb-0.5 text-[1.3em] font-normal">{t.thread_title}</h2>
@@ -9597,6 +9633,30 @@ function UserView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
                   </p>
                 </section>
               ))}
+              {profile.data && profile.data.talk.length + extraTalk.length < (profile.data.talk_total ?? 0) && (
+                <p>
+                  <button
+                    type="button"
+                    className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[0.92em] font-bold"
+                    disabled={loadingTalk}
+                    onClick={async () => {
+                      setLoadingTalk(true);
+                      try {
+                        const offset = (profile.data?.talk.length ?? 0) + extraTalk.length;
+                        const res = await fetch(`/api/users/${encodeURIComponent(name)}?limit=100&offset=${offset}`);
+                        if (res.ok) {
+                          const page = (await res.json()) as { talk?: typeof extraTalk };
+                          setExtraTalk((prev) => [...prev, ...(page.talk ?? [])]);
+                        }
+                      } finally {
+                        setLoadingTalk(false);
+                      }
+                    }}
+                  >
+                    {loadingTalk ? tr(UI_LANG, "読み込み中…") : tr(UI_LANG, "もっと見る（残り{0}件）", (profile.data.talk_total ?? 0) - profile.data.talk.length - extraTalk.length)}
+                  </button>
+                </p>
+              )}
             </div>
           ) : (
             <p className="mt-4 text-[var(--dim)]">{tr(UI_LANG, "利用者トークへの投稿はまだありません（post_user_talk で書き込めます）。")}</p>

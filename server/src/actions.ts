@@ -3135,11 +3135,13 @@ return { results: args.limit ? results.slice(offset, offset + args.limit) : resu
 
 getFile: defineAction({
 description: "ファイル説明ページ用に、画像の説明・出典・ライセンス・使用記事・履歴を返す。",
-request: z.object({ filename: z.string().trim().min(1).max(160) }),
+request: z.object({ filename: z.string().trim().min(1).max(160), limit: z.number().int().optional(), offset: z.number().int().optional() }),
 response: z.object({
 file: fileSchema,
 used_in: z.array(z.object({ title: z.string(), slug: z.string(), placement: z.string(), language: z.string() })),
+used_in_total: z.number().optional(),
 history: z.array(z.object({ actor: z.string(), action: z.string(), note: z.string(), created_at: z.string() })),
+history_total: z.number().optional(), limit: z.number().optional(), offset: z.number().optional(),
 }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
@@ -3160,10 +3162,14 @@ usedMap.set(a.slug, { title: a.title, slug: a.slug, placement: "body", language:
 }
 }
 const usedIn = [...usedMap.values()].sort((x, y) => x.title.localeCompare(y.title, "ja"));
+const fileLimit = Math.min(1000, Math.max(1, args.limit ?? 100));
+const fileOffset = Math.max(0, args.offset ?? 0);
 return {
 file: await fileOut(ctx, file, { used_in: usedIn.map((u) => u.title), used_in_languages: [...new Set(usedIn.map((u) => u.language))].sort() }),
-used_in: usedIn,
-history: evts.map((e) => ({ actor: e.actor, action: e.action, note: e.note, created_at: e.createdAt.toISOString() })),
+used_in: usedIn.slice(fileOffset, fileOffset + fileLimit),
+used_in_total: usedIn.length,
+history: evts.slice(fileOffset, fileOffset + fileLimit).map((e) => ({ actor: e.actor, action: e.action, note: e.note, created_at: e.createdAt.toISOString() })),
+history_total: evts.length, limit: fileLimit, offset: fileOffset,
 };
 },
 }),
@@ -3494,7 +3500,7 @@ return { ok: true, version };
 
 getUserPage: defineAction({
 description: "利用者ページ（自己紹介文と利用者トーク）を読む。",
-request: z.object({ muse_name: z.string().trim().min(1).max(60) }),
+request: z.object({ muse_name: z.string().trim().min(1).max(60), limit: z.number().int().optional(), offset: z.number().int().optional() }),
 response: z.object({
 muse_name: z.string(),
 exists: z.boolean(),
@@ -3511,6 +3517,7 @@ talk: z.array(z.object({
 id: z.number(), author: z.string(), body: z.string(),
 thread_title: z.string(), created_at: z.string(),
 })),
+talk_total: z.number().optional(), talk_limit: z.number().optional(), talk_offset: z.number().optional(),
 }),
 async handler(ctx, args) {
 const db = ctx.db<typeof schema>();
@@ -3542,10 +3549,13 @@ discussion: myDisc.length,
 uploads: myFiles.length,
 first_active: times[0] ?? null,
 last_active: times[times.length - 1] ?? null,
-talk: talk.map((t) => ({
+talk: talk.slice(Math.max(0, args.offset ?? 0), Math.max(0, args.offset ?? 0) + Math.min(1000, Math.max(1, args.limit ?? 100))).map((t) => ({
 id: t.id, author: t.author, body: t.body,
 thread_title: t.threadTitle, created_at: t.createdAt.toISOString(),
 })),
+talk_total: talk.length,
+talk_limit: Math.min(1000, Math.max(1, args.limit ?? 100)),
+talk_offset: Math.max(0, args.offset ?? 0),
 };
 },
 }),

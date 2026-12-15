@@ -393,14 +393,25 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
             run("writeSandbox", json_body.clone()).await
         }
         ("GET", "users") if segments.len() == 2 => {
-            run("getUserPage", json!({ "muse_name": seg(1) })).await
+            run("getUserPage", json!({
+                "muse_name": seg(1),
+                "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
+            })).await
         }
         ("PUT", "users") if segments.len() == 2 => {
             run("setUserPage", with_body(json!({ "target_name": seg(1) }))).await
         }
         ("GET", "users") if seg(2) == "talk" => {
-            match run_action(app, "getUserPage", &json!({ "muse_name": seg(1) }), &id, &ip).await {
-                Ok(v) => Json(json!({ "talk": v["talk"] })).into_response(),
+            match run_action(app, "getUserPage", &json!({
+                "muse_name": seg(1),
+                "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
+            }), &id, &ip).await {
+                Ok(v) => Json(json!({
+                    "talk": v["talk"], "total": v["talk_total"],
+                    "limit": v["talk_limit"], "offset": v["talk_offset"],
+                })).into_response(),
                 Err(e) => e.into_response(),
             }
         }
