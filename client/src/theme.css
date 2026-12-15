@@ -944,7 +944,7 @@ header {
 .mw-parser-output.ssr-body table.infobox-military { width: 315px; }
 .mw-parser-output.ssr-body table.infobox-military th,
 .mw-parser-output.ssr-body table.infobox-military td { border: none; }
-.mw-parser-output.ssr-body table.infobox-military .infobox-labelrow {
+.mw-parser-output.ssr-body table.infobox-military .infobox-labelrow-inner {
   display: grid; grid-template-columns: 4.2em 1fr; column-gap: 0.8em;
 }
 .mw-parser-output.ssr-body table.infobox-military .infobox-header {

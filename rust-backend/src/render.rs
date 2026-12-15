@@ -2141,7 +2141,7 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
             let label = if ja { ja_label } else { en_label };
             // 本家はラベル列が狭い（対比列の50%に引っ張られない）ため全幅セル内で並べる
             s.push_str(&format!(
-                "<tr><td colspan=\"{cols}\" class=\"infobox-labelrow\"><strong>{label}</strong><span>{}</span></td></tr>",
+                "<tr><td colspan=\"{cols}\" class=\"infobox-labelrow\"><div class=\"infobox-labelrow-inner\"><strong>{label}</strong><span>{}</span></div></td></tr>",
                 render_inline(ctx, v)));
         }
     }
@@ -2181,7 +2181,7 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
         if let InfoboxRow::Pair(label, value) = row {
             if MILITARY_KEYS.contains(&label.as_str()) { continue; }
             s.push_str(&format!(
-                "<tr><td colspan=\"{cols}\" class=\"infobox-labelrow\"><strong>{}</strong><span>{}</span></td></tr>",
+                "<tr><td colspan=\"{cols}\" class=\"infobox-labelrow\"><div class=\"infobox-labelrow-inner\"><strong>{}</strong><span>{}</span></div></td></tr>",
                 esc_html(label), render_inline(ctx, value)));
         }
     }
