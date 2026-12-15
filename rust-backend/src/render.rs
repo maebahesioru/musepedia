@@ -3371,7 +3371,8 @@ fn taxobox_color(name: &str, args: &TArgs) -> Option<&'static str> {
                  "上界", "superregnum", "門", "phylum"]
         .iter().filter_map(|k| args.get(&[k]))
         .map(plain_field_text).collect::<Vec<_>>().join(" ");
-    let p = probe.to_lowercase();
+    // 本家familycolorは "Niger–Congo" のようにenダッシュ表記もある
+    let p = probe.to_lowercase().replace(['\u{2013}', '\u{2014}'], "-");
     let has = |keys: &[&str]| keys.iter().any(|k| p.contains(&k.to_lowercase()));
     // 具体的な界を先に（真核生物ドメイン＋動物界なら動物界色）
     if has(&["動物界", "animalia", "後生動物"]) { return Some("rgb(235,235,210)"); }
@@ -3398,13 +3399,14 @@ fn taxobox_color(name: &str, args: &TArgs) -> Option<&'static str> {
     }
 }
 
-/// 言語Infoboxの語族色（本家 Infobox language/family-color 実測値）。
+/// 言語Infoboxの語族色（本家 Infobox language/family-color のキルト表全41件）。
 /// familycolor の英語名・日本語語族名の両方を受ける。
 fn language_family_color(args: &TArgs) -> Option<&'static str> {
     let probe = ["familycolor", "語族", "family", "fam1", "言語系統"]
         .iter().filter_map(|k| args.get(&[k]))
         .map(plain_field_text).collect::<Vec<_>>().join(" ");
-    let p = probe.to_lowercase();
+    // 本家familycolorは "Niger–Congo" のようにenダッシュ表記もある
+    let p = probe.to_lowercase().replace(['\u{2013}', '\u{2014}'], "-");
     let has = |keys: &[&str]| keys.iter().any(|k| p.contains(&k.to_lowercase()));
     // 長い名前・具体名を先に判定（ニジェール・コンゴ等）
     if has(&["indo-european", "インド・ヨーロッパ", "インド＝ヨーロッパ", "印欧"]) {
@@ -3446,6 +3448,16 @@ fn language_family_color(args: &TArgs) -> Option<&'static str> {
     if has(&["oto-manguean", "オト・マンゲ"]) { return Some("#3686cc"); }
     if has(&["quechuan", "ケチュア"]) { return Some("#c0e5e0"); }
     if has(&["tupian", "トゥピ"]) { return Some("#638ba8"); }
+    if has(&["hokan", "ホカン"]) { return Some("#66c0cf"); }
+    if has(&["macro-je", "macro-jê", "macro-ge", "マクロ・ジェ", "マクロジェ"]) {
+        return Some("#275379");
+    }
+    if has(&["tucanoan", "トゥカノ"]) { return Some("#5491a3"); }
+    if has(&["pano-tacanan", "パノ・タカナ", "パノ＝タカナ"]) {
+        return Some("#1f1780");
+    }
+    if has(&["penutian", "ペヌーティ"]) { return Some("#91d1e3"); }
+    if has(&["chibchan", "チブチャ"]) { return Some("#a0c7f9"); }
     if has(&["creole", "pidgin", "クレオール", "ピジン", "混合言語"]) {
         return Some("#d2b48c");
     }
@@ -3506,7 +3518,9 @@ fn infobox_title_color(name: &str, args: &TArgs)
             if let Some(fc) = args.get(&["fontcolor", "文字色"]).and_then(valid_css_color) {
                 return Some((c.to_string(), true, Some(fc)));
             }
-            if c == "#114057" {
+            // 濃色語族（人工言語・マクロ・ジェ・パノ・タカナ・カリブ・マヤ等）は
+            // 本家同様に実色帯＋白文字。淡色はダーク時に混ぜ直す。
+            if readable_text_color(c) == "#fff" {
                 return Some((c.to_string(), true, Some("#fff".to_string())));
             }
             return Some((c.to_string(), false, None));
@@ -6361,6 +6375,26 @@ mod render_tests {
         let html = render_blocks(&ctx(),
             "{{Infobox言語|名前=日本語|語族=孤立した言語|話者数=1億人}}\n\n本文。");
         assert!(html.contains("--infobox-tint:#dddddd"), "{html}");
+        // キルト表の残り（ホカン/マクロ・ジェ/トゥカノ/パノ・タカナ/
+        // ペヌーティ/チブチャ）＋enダッシュ表記＋濃色は白文字帯
+        for (family, color) in [
+            ("Hokan", "#66c0cf"),
+            ("Penutian", "#91d1e3"), ("Chibchan", "#a0c7f9"),
+            ("Niger\u{2013}Congo", "#ffddaa"),
+        ] {
+            let html = render_blocks(&ctx(), &format!(
+                "{{{{Infobox language|name=X|familycolor={family}}}}}\n\n本文。"));
+            assert!(html.contains(&format!("--infobox-tint:{color}")),
+                "{family}: {html}");
+        }
+        for (family, color) in [("Macro-Jê", "#275379"),
+                                ("Pano-Tacanan", "#1f1780"),
+                                ("Tucanoan", "#5491a3")] {
+            let html = render_blocks(&ctx(), &format!(
+                "{{{{Infobox language|name=X|familycolor={family}}}}}\n\n本文。"));
+            assert!(html.contains(&format!("background:{color};color:#fff")),
+                "{family}: {html}");
+        }
     }
 
     #[test]
