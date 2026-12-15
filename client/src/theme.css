@@ -904,6 +904,11 @@ header {
 .mw-parser-output.ssr-body .sqrt { border-top: 1px solid currentColor; padding: 0 0.15em; }
 .mw-parser-output.ssr-body .overline { text-decoration: overline; }
 /* カテゴリページ情報・表の横スクロール */
+.mw-parser-output.ssr-body .category-columns {
+  column-width: 15em;
+  column-gap: 2em;
+}
+.mw-parser-output.ssr-body .category-columns li { break-inside: avoid; }
 .mw-parser-output.ssr-body .category-info {
   border: 1px solid var(--border-light); background: var(--surface);
   padding: 0.2em 0.9em 0.6em; margin: 1em 0; font-size: 0.96em;

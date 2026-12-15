@@ -1257,10 +1257,11 @@ function NoticeBox({ icon, children, tone = "info" }: { icon: string; children: 
 }
 
 function Navbox({ title, articles, nav }: { title: string; articles: Summary[]; nav: Nav }) {
-  const [collapsed, setCollapsed] = useState(articles.length > 30);
+  const [collapsed, setCollapsed] = useState(articles.length > 20);
+  const shown = articles.slice(0, 40);
   if (articles.length === 0) return null;
   const groups = groupByInitial(
-    [...articles].sort((x, y) => (x.sort_key ?? x.title).localeCompare(y.sort_key ?? y.title, "ja")),
+    [...shown].sort((x, y) => (x.sort_key ?? x.title).localeCompare(y.sort_key ?? y.title, "ja")),
     (a) => a.sort_key ?? stripNamespacePrefix(a.title),
   );
   const useGroups = groups.length > 1;
@@ -1310,12 +1311,21 @@ function Navbox({ title, articles, nav }: { title: string; articles: Summary[]; 
             ) : (
               <tr>
                 <td className="px-3 py-2 text-center leading-[1.9]">
-                  {articles.map((a, i) => (
+                  {shown.map((a, i) => (
                     <span key={a.id}>
                       {i > 0 && <span className="mx-1.5 text-[var(--dim)]">・</span>}
                       <WLink title={a.title} nav={nav} />
                     </span>
                   ))}
+                </td>
+              </tr>
+            )}
+            {articles.length > shown.length && (
+              <tr className="border-t border-[var(--border-subtle)]">
+                <td colSpan={2} className="px-3 py-1.5 text-center">
+                  <ALink nav={nav} view={{ type: "category", name: title }} className="wiki-link">
+                    {tr(UI_LANG, "カテゴリ:{0}で全{1}件を見る", title, articles.length)}
+                  </ALink>
                 </td>
               </tr>
             )}
@@ -2667,7 +2677,7 @@ function enhanceNavboxes(root: HTMLElement, lang: string) {
     const table = nav.querySelector<HTMLElement>(":scope > table");
     if (!toggle || !table) continue;
     nav.dataset.enhanced = "1";
-    makeToggle(toggle, table, lang, false);
+    makeToggle(toggle, table, lang, nav.dataset.collapsed === "1");
   }
 }
 
@@ -5312,8 +5322,9 @@ function CategoryView({ home, name, nav }: { home: Home; name: string; nav: Nav 
         <>
           <h2 className={H2_CLASS}><span>{tr(UI_LANG, "「{0}」カテゴリにあるサブカテゴリ", name)}</span></h2>
           <p className="text-[0.95em]">{tr(UI_LANG, "全{0}件のサブカテゴリがあります。", subcategories.length)}</p>
+          <div className="sm:columns-2 lg:columns-3">
           {groupByInitial(subcategories, (c) => c).map(([initial, list]) => (
-            <section key={initial}>
+            <section key={initial} className="break-inside-avoid">
               {initialHeading(initial)}
               <ul className="list-disc space-y-1 pl-6">
                 {list.map((c) => (
@@ -5331,6 +5342,7 @@ function CategoryView({ home, name, nav }: { home: Home; name: string; nav: Nav 
               </ul>
             </section>
           ))}
+          </div>
         </>
       )}
 
@@ -5340,16 +5352,18 @@ function CategoryView({ home, name, nav }: { home: Home; name: string; nav: Nav 
       ) : (
         <>
           <p className="text-[0.95em]">{tr(UI_LANG, "以下の{0}ページがこのカテゴリに含まれています。", pages.length)}</p>
+          <div className="sm:columns-2 lg:columns-3">
           {groupByInitial(pages, sortKeyOf).map(([initial, list]) => (
-            <section key={initial}>
+            <section key={initial} className="break-inside-avoid">
               {initialHeading(initial)}
-              <ul className="list-disc space-y-1.5 pl-6">
+              <ul className="list-disc space-y-0.5 pl-6">
                 {list.map((a) => (
-                  <ArticleBullet key={a.id} article={a} nav={nav} />
+                  <li key={a.id}><WLink title={a.title} nav={nav} /></li>
                 ))}
               </ul>
             </section>
           ))}
+          </div>
         </>
       )}
 
@@ -5366,10 +5380,8 @@ function CategoryView({ home, name, nav }: { home: Home; name: string; nav: Nav 
         </>
       )}
 
-      <div className="mt-3">
-        <CategoryTree home={home} nav={nav} current={name} />
-      </div>
-      <Navbox title={name} articles={pages} nav={nav} />
+      {/* 全体ツリーとNavboxは上の一覧と重複して巨大化するので置かない。
+          階層は上部の「特別:カテゴリツリー」リンクから辿る。 */}
     </ListPageShell>
   );
 }

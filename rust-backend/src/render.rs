@@ -2740,7 +2740,7 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
         let label = if ctx.lang == "ja" {
             "この記事へリンクしている記事"
         } else { "Pages that link to this article" };
-        let links = footer.incoming.iter().take(200)
+        let links = footer.incoming.iter().take(30)
             .map(|t| ssr_wiki_link(t)).collect::<Vec<_>>().join(" ・ ");
         html.push_str(&format!("<p class=\"ssr-incoming\">{label}: {links}</p>"));
     }
@@ -2750,23 +2750,28 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
         let cat_url = format!("/wiki/{}", encode_uri_component(
             &format!("カテゴリ:{}", cat.replace(' ', "_"))));
         let join_url = format!("/wiki/{}", encode_uri_component("特別:参加方法"));
+        // 自動生成Navboxは巨大化しやすいので、表示は先頭40件まで・
+        // 20件超は初期折りたたみ（全件はカテゴリページで見る）。
+        let collapsed = members.len() > 20;
         html.push_str(&format!(
-            "<nav class=\"ssr-navbox\" aria-label=\"{}の関連記事\">\
+            "<nav class=\"ssr-navbox\"{} aria-label=\"{}の関連記事\">\
              <p class=\"ssr-navbox-head\"><span class=\"ssr-navbox-navbar\">\
              <a href=\"{cat_url}\">表</a>・<a href=\"{cat_url}\">話</a>・\
              <a href=\"{join_url}\">編</a>・<a href=\"{cat_url}\">歴</a></span>\
              <a class=\"ssr-navbox-title\" href=\"{cat_url}\">{}</a>\
-             <span class=\"ssr-navbox-toggle\">[隠す]</span></p>",
-            esc_html(cat), esc_html(cat)));
+             <span class=\"ssr-navbox-toggle\">{}</span></p>",
+            if collapsed { " data-collapsed=\"1\"" } else { "" },
+            esc_html(cat), esc_html(cat),
+            if collapsed { "[表示]" } else { "[隠す]" }));
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-        for (t, sk) in members.iter().take(500) {
+        for (t, sk) in members.iter().take(40) {
             let label = ssr_initial_label(if sk.trim().is_empty() { t } else { sk });
             match groups.iter_mut().find(|(l, _)| *l == label) {
                 Some((_, list)) => list.push(t.clone()),
                 None => groups.push((label, vec![t.clone()])),
             }
         }
-        html.push_str("<table><tbody>");
+        html.push_str(if collapsed { "<table hidden><tbody>" } else { "<table><tbody>" });
         if groups.len() > 1 {
             for (label, list) in &groups {
                 let links = list.iter().map(|t| ssr_wiki_link(t))
@@ -2780,13 +2785,21 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
                 .collect::<Vec<_>>().join("<span class=\"ssr-navbox-sep\">・</span>");
             html.push_str(&format!("<tr><td>{links}</td></tr>"));
         }
+        if members.len() > 40 {
+            let more = if ctx.lang == "ja" {
+                format!("カテゴリ:{}で全{}件を見る", cat, members.len())
+            } else { format!("See all {} pages in category:{}", members.len(), cat) };
+            html.push_str(&format!(
+                "<tr><td colspan=\"2\"><a href=\"{cat_url}\">{}</a></td></tr>",
+                esc_html(&more)));
+        }
         html.push_str("</tbody></table></nav>");
     }
     // 関連項目
     if !footer.related.is_empty() {
         let heading = if ctx.lang == "ja" { "関連項目" } else { "See also" };
         html.push_str(&format!("<h2>{heading}</h2><ul>"));
-        for t in footer.related.iter().take(100) {
+        for t in footer.related.iter().take(20) {
             html.push_str(&format!("<li>{}</li>", ssr_wiki_link(t)));
         }
         html.push_str("</ul>");
@@ -2828,7 +2841,7 @@ fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> Ss
         let mut members: Vec<(String, String)> = derived.cat_members
             .get(&(art.language.clone(), cat.to_lowercase()))
             .map(|list| list.iter()
-                .filter(|m| m.exact_cat == *cat && m.page_type != "redirect")
+                .filter(|m| m.exact_cat == *cat && m.page_type != "redirect" && !m.is_cat_page)
                 .map(|m| (m.title.clone(), m.art_sort_key.clone())).collect())
             .unwrap_or_default();
         members.sort();
@@ -2915,6 +2928,22 @@ mod render_tests {
     }
 
     #[test]
+    fn navbox_capped_and_collapsed() {
+        let members: Vec<(String, String)> = (0..60)
+            .map(|i| (format!("記事{i}"), format!("きじ{i}"))).collect();
+        let footer = SsrFooter {
+            navboxes: vec![("技術".into(), members)],
+            ..Default::default()
+        };
+        let html = render_article_fragment(&ctx(), "", "本文。", "article",
+            &["技術".into()], &footer, "");
+        assert!(html.contains("data-collapsed=\"1\""), "{html}");
+        assert!(html.contains("<table hidden>"), "{html}");
+        assert!(html.contains("カテゴリ:技術で全60件を見る"), "{html}");
+        assert!(!html.contains("記事59"), "{html}");
+    }
+
+    #[test]
     fn cite_and_reflist() {
         let html = render_body_only(&ctx(),
             "本文{{cite web|url=https://example.com/|title=例}}。\n\n{{reflist}}");
@@ -2978,7 +3007,7 @@ fn category_html_from_info(info: Option<&Value>, lang: &str) -> String {
         let heading = if lang == "ja" {
             format!("「{name}」カテゴリにあるサブカテゴリ")
         } else { format!("Subcategories of \"{name}\"") };
-        html.push_str(&format!("<h2>{}</h2><ul>", esc_html(&heading)));
+        html.push_str(&format!("<h2>{}（{}件）</h2><ul class=\"category-columns\">", esc_html(&heading), subs.len()));
         for sub in subs {
             html.push_str(&format!(
                 "<li><a href=\"/wiki/{}\">カテゴリ:{}</a></li>",
@@ -2993,7 +3022,7 @@ fn category_html_from_info(info: Option<&Value>, lang: &str) -> String {
         let heading = if lang == "ja" {
             format!("「{name}」カテゴリにあるページ")
         } else { format!("Pages in category \"{name}\"") };
-        html.push_str(&format!("<h2>{}</h2>", esc_html(&heading)));
+        html.push_str(&format!("<h2>{}（{}件）</h2>", esc_html(&heading), members.len()));
         // 読み（ソートキー）の頭文字で行グループ化（本家形式）
         let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
         for m in &members {
@@ -3007,7 +3036,7 @@ fn category_html_from_info(info: Option<&Value>, lang: &str) -> String {
         }
         if groups.len() > 1 {
             for (label, list) in &groups {
-                html.push_str(&format!("<h3>{}</h3><ul>", esc_html(label)));
+                html.push_str(&format!("<h3>{}</h3><ul class=\"category-columns\">", esc_html(label)));
                 for m in list {
                     html.push_str(&format!("<li>{}</li>",
                         ssr_wiki_link(m["title"].as_str().unwrap_or(""))));
@@ -3015,7 +3044,7 @@ fn category_html_from_info(info: Option<&Value>, lang: &str) -> String {
                 html.push_str("</ul>");
             }
         } else {
-            html.push_str("<ul>");
+            html.push_str("<ul class=\"category-columns\">");
             for m in &members {
                 html.push_str(&format!("<li>{}</li>",
                     ssr_wiki_link(m["title"].as_str().unwrap_or(""))));
