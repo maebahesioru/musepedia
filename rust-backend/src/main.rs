@@ -474,6 +474,16 @@ fn q_bool(q: &HashMap<String, String>, key: &str) -> R<Option<bool>> {
         Some(_) => Err(Err::bad(format!("{key} は true/false で指定してください"))),
     }
 }
+/// 一覧系の共通ページネーション。limit/offset/total を統一形式で返す。
+fn page_params(args: &Value, default_limit: i64, max_limit: i64) -> (usize, usize) {
+    let limit = arg_i64(args, "limit").unwrap_or(default_limit).clamp(1, max_limit) as usize;
+    let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
+    (limit, offset)
+}
+fn paginate<T>(items: Vec<T>, limit: usize, offset: usize) -> (Vec<T>, usize) {
+    let total = items.len();
+    (items.into_iter().skip(offset).take(limit).collect(), total)
+}
 fn short_code(id: i64) -> String {
     const B62: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let mut n = id + 1000;
@@ -2504,7 +2514,9 @@ async fn act_list_modules(app: &Shared, args: &Value) -> R<Value> {
                 "parse_error": parse_error,
             })
         }).collect();
-    Ok(json!({ "modules": modules }))
+    let (limit, offset) = page_params(args, 100, 1000);
+    let (modules, total) = paginate(modules, limit, offset);
+    Ok(json!({ "modules": modules, "total": total, "limit": limit, "offset": offset }))
 }
 async fn act_get_module(app: &Shared, args: &Value) -> R<Value> {
     let raw = req_str(args, "name", 1, 200)?;
@@ -2525,7 +2537,7 @@ async fn act_get_module(app: &Shared, args: &Value) -> R<Value> {
 }
 async fn act_list_geo(app: &Shared, args: &Value) -> R<Value> {
     let language = opt_language(args)?;
-    let limit = arg_i64(args, "limit").unwrap_or(500).clamp(1, 1000) as usize;
+    let (limit, offset) = page_params(args, 500, 1000);
     let arts = load_arts(app).await?;
     let mut out: Vec<Value> = Vec::new();
     for a in &arts {
@@ -2539,9 +2551,8 @@ async fn act_list_geo(app: &Shared, args: &Value) -> R<Value> {
             }));
         }
     }
-    let total = out.len();
-    out.truncate(limit);
-    Ok(json!({ "articles": out, "total": total }))
+    let (out, total) = paginate(out, limit, offset);
+    Ok(json!({ "articles": out, "total": total, "limit": limit, "offset": offset }))
 }
 
 const WRITE_ACTIONS: [&str; 34] = ["createArticle", "updateArticle", "rollbackArticle", "deleteArticle",
@@ -2598,7 +2609,9 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
                 .filter(|u| group.as_ref().map(|g| u["groups"].as_array()
                     .map(|gs| gs.iter().any(|x| x.as_str() == Some(g.as_str()))).unwrap_or(false)).unwrap_or(true))
                 .collect();
-            Ok(json!({ "users": users }))
+            let (limit, offset) = page_params(args, 100, 1000);
+            let (users, total) = paginate(users, limit, offset);
+            Ok(json!({ "users": users, "total": total, "limit": limit, "offset": offset }))
         }
         "listLogs" => act_list_logs(app, args).await,
         "listRecentChanges" => {
@@ -3169,8 +3182,13 @@ async fn mcp_handler(
                     if arg_str(&args, "filename").is_some() {
                         run_action(&app, "getFile", &args, &identity, &ip).await
                     } else {
+                        let (limit, offset) = page_params(&args, 100, 1000);
                         match load_arts_cached(&app).await {
-                            Ok(arts) => load_files(&app, &arts).await.map(|files| json!({ "files": files })),
+                            Ok(arts) => load_files(&app, &arts).await.map(|files| {
+                                let (files, total) = paginate(files, limit, offset);
+                                json!({ "files": files, "total": total,
+                                    "limit": limit, "offset": offset })
+                            }),
                             Err(e) => Err(e),
                         }
                     }
@@ -3187,7 +3205,7 @@ async fn mcp_handler(
                         unblock_muse(&app, args["muse_name"].as_str().unwrap_or(""),
                             args["reason"].as_str()).await
                     } else {
-                        list_active_blocks(&app).await
+                        list_active_blocks(&app, &args).await
                     }
                 }
                 "__me" => match me(State(app.clone()), headers.clone()).await {
@@ -3199,10 +3217,14 @@ async fn mcp_handler(
                     // 言語分離: 既定はja（language=allで全言語）。REST /api/categories と同内容。
                     let language = arg_str(&args, "language")
                         .map(|l| l.to_lowercase()).unwrap_or_else(|| "ja".to_string());
+                    let (limit, offset) = page_params(&args, 1000, 5000);
                     match load_snapshot(&app).await {
                         Ok(snap) => {
                             if language == "all" {
-                                Ok(json!({ "categories": snap.derived.categories,
+                                let (categories, total) =
+                                    paginate(snap.derived.categories.clone(), limit, offset);
+                                Ok(json!({ "categories": categories, "total": total,
+                                    "limit": limit, "offset": offset,
                                     "category_tree": snap.derived.category_tree,
                                     "language": language }))
                             } else {
@@ -3213,8 +3235,11 @@ async fn mcp_handler(
                                     .flat_map(|a| a.categories.iter().map(|c| c.0.clone()))
                                     .collect();
                                 categories.sort(); categories.dedup();
-                                Ok(json!({ "categories": categories,
-                                    "category_tree": category_tree(&arts),
+                                let tree = category_tree(&arts);
+                                let (categories, total) = paginate(categories, limit, offset);
+                                Ok(json!({ "categories": categories, "total": total,
+                                    "limit": limit, "offset": offset,
+                                    "category_tree": tree,
                                     "language": language }))
                             }
                         }
@@ -6158,10 +6183,14 @@ async fn main() {
             // 言語分離: 既定はja（language=allで全言語）
             let language = q.get("language").map(|l| l.to_lowercase())
                 .unwrap_or_else(|| "ja".to_string());
+            let limit = q_i64(&q, "limit")?.unwrap_or(1000).clamp(1, 5000) as usize;
+            let offset = q_i64(&q, "offset")?.unwrap_or(0).max(0) as usize;
             let snap = load_snapshot(&app).await?;
             if language == "all" {
+                let (categories, total) = paginate(snap.derived.categories.clone(), limit, offset);
                 return Ok::<_, Err>(Json(json!({
-                    "categories": snap.derived.categories,
+                    "categories": categories, "total": total,
+                    "limit": limit, "offset": offset,
                     "category_tree": snap.derived.category_tree,
                     "language": language })));
             }
@@ -6171,11 +6200,15 @@ async fn main() {
             let mut categories: Vec<String> = arts.iter()
                 .flat_map(|a| a.categories.iter().map(|c| c.0.clone())).collect();
             categories.sort(); categories.dedup();
-            Ok::<_, Err>(Json(json!({ "categories": categories, "category_tree": category_tree(&arts), "language": language })))
+            let tree = category_tree(&arts);
+            let (categories, total) = paginate(categories, limit, offset);
+            Ok::<_, Err>(Json(json!({ "categories": categories, "total": total,
+                "limit": limit, "offset": offset,
+                "category_tree": tree, "language": language })))
         }))
         .route("/api/users", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
-                rest_action(&app, &headers, addr, "listUsers", json!({ "group": q.get("group") })).await
+                rest_action(&app, &headers, addr, "listUsers", json!({ "group": q.get("group"), "limit": q_i64(&q, "limit")?, "offset": q_i64(&q, "offset")? })).await
             }))
         .route("/api/logs", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
@@ -6185,9 +6218,14 @@ async fn main() {
                     "offset": q_i64(&q, "offset")?,
                 })).await
             }))
-        .route("/api/files", get(|State(app): State<Shared>| async move {
+        .route("/api/files", get(|State(app): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
+            let limit = q_i64(&q, "limit")?.unwrap_or(100).clamp(1, 1000) as usize;
+            let offset = q_i64(&q, "offset")?.unwrap_or(0).max(0) as usize;
             let snap = load_snapshot(&app).await?;
-            Ok::<_, Err>(Json(json!({ "files": &*load_files_cached(&app, &snap).await? })))
+            let files = load_files_cached(&app, &snap).await?;
+            let (files, total) = paginate((*files).clone(), limit, offset);
+            Ok::<_, Err>(Json(json!({ "files": files, "total": total,
+                "limit": limit, "offset": offset })))
         }).post(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body)| async move {
             rest_action(&app, &headers, addr, "uploadImage", body).await
         }))
@@ -6216,7 +6254,7 @@ async fn main() {
             }))
         .route("/api/modules", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
-                rest_action(&app, &headers, addr, "listModules", json!({ "language": q.get("language") })).await
+                rest_action(&app, &headers, addr, "listModules", json!({ "language": q.get("language"), "limit": q_i64(&q, "limit")?, "offset": q_i64(&q, "offset")? })).await
             }))
         .fallback(|State(app): State<Shared>, headers: HeaderMap, method: Method,
             uri: Uri, ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -6317,6 +6355,14 @@ mod ssr_tests {
         let q: HashMap<String, String> =
             [("grouped".to_string(), "yes".to_string())].into_iter().collect();
         assert!(q_bool(&q, "grouped").is_err());
+        // 共通ページネーション
+        let (page, total) = paginate(vec![1, 2, 3, 4, 5], 2, 2);
+        assert_eq!((page, total), (vec![3, 4], 5));
+        let (page, total) = paginate(vec![1, 2], 100, 10);
+        assert_eq!((page, total), (Vec::<i32>::new(), 2));
+        assert_eq!(page_params(&json!({}), 100, 1000), (100, 0));
+        assert_eq!(page_params(&json!({ "limit": 99999, "offset": -1 }), 100, 1000),
+            (1000, 0));
     }
 
     #[test]

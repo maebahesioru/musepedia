@@ -283,7 +283,10 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                         Err(_) => Err::bad("id が必要です").into_response(),
                     }
                 }
-                ("GET", "blocks") => match list_active_blocks(app).await {
+                ("GET", "blocks") => match list_active_blocks(app, &json!({
+                    "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                    "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
+                })).await {
                     Ok(v) => Json(v).into_response(),
                     Err(e) => e.into_response(),
                 },
@@ -338,7 +341,9 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
             run("createForumThread", json_body.clone()).await
         }
         ("GET", "forum") => {
-            run("getForumThread", json!({ "thread_id": seg(1).parse::<i64>().ok() })).await
+            run("getForumThread", json!({ "thread_id": seg(1).parse::<i64>().ok(),
+                "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()) })).await
         }
         ("POST", "forum") => {
             run("replyForum", with_body(json!({ "thread_id": seg(1).parse::<i64>().ok() }))).await
@@ -435,10 +440,13 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                 })).await,
                 "modules" | "モジュール一覧" => run("listModules", json!({
                     "language": query.get("language"),
+                    "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                    "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
                 })).await,
                 "geo" | "coordinates" | "座標付き記事一覧" => run("listGeoArticles", json!({
                     "language": query.get("language"),
                     "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                    "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
                 })).await,
                 _ => Err::not_found(format!("未対応のAPIです: {} {path}", method.as_str())).into_response(),
             }
@@ -497,6 +505,7 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
             run("listWatchlist", json!({
                 "language": query.get("language"),
                 "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
             })).await
         }
         ("GET", "watchlist") if seg(1) == "recent-changes" => {
@@ -1670,7 +1679,7 @@ async fn mw_query(app: &Shared, ctx: &MwCtx, arts: &[&Art], snap: &Snapshot,
                     }
                 }
                 "blocks" => {
-                    match list_active_blocks(app).await {
+                    match list_active_blocks(app, &json!({ "limit": 1000 })).await {
                         Ok(v) => {
                             query.insert("blocks".into(), json!(
                                 v["blocks"].as_array().cloned().unwrap_or_default().iter()

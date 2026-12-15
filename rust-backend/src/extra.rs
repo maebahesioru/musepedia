@@ -963,16 +963,19 @@ async fn unblock_muse(app: &Shared, muse_name: &str, reason: Option<&str>) -> R<
     app.invalidate_home();
     Ok(json!({ "muse_name": muse_name, "was_blocked": was_blocked }))
 }
-async fn list_active_blocks(app: &Shared) -> R<Value> {
+async fn list_active_blocks(app: &Shared, args: &Value) -> R<Value> {
     let rows = app.query(
         "SELECT muse_name, reason, blocked_by, created_at, expires_at FROM muse_blocks \
          WHERE lifted_at IS NULL AND (expires_at IS NULL OR expires_at > now()) ORDER BY created_at DESC",
         &[]).await?;
-    Ok(json!({ "blocks": rows.iter().map(|r| json!({
+    let blocks: Vec<Value> = rows.iter().map(|r| json!({
         "muse_name": s(r, "muse_name"), "reason": s(r, "reason"),
         "blocked_by": s(r, "blocked_by"), "created_at": iso(r.get("created_at")),
         "expires_at": iso_opt(r.get("expires_at")),
-    })).collect::<Vec<_>>() }))
+    })).collect();
+    let (limit, offset) = page_params(args, 100, 1000);
+    let (blocks, total) = paginate(blocks, limit, offset);
+    Ok(json!({ "blocks": blocks, "total": total, "limit": limit, "offset": offset }))
 }
 
 /* ---------- coordinates (DMS / mapframe / location map) ---------- */
@@ -2655,16 +2658,19 @@ async fn act_get_forum_thread(app: &Shared, args: &Value) -> R<Value> {
         .ok_or_else(|| Err::not_found("スレッドが見つかりません"))?;
     let posts = app.query(
         "SELECT * FROM forum_posts WHERE thread_id=$1 ORDER BY created_at ASC", &[&tid]).await?;
+    let all_posts: Vec<Value> = posts.iter().map(|p| json!({
+        "id": p.get::<_, i64>("id"), "author": s(p, "author"), "body": s(p, "body"),
+        "created_at": iso(p.get("created_at")),
+    })).collect();
+    let (limit, offset) = page_params(args, 100, 1000);
+    let (page_posts, total) = paginate(all_posts, limit, offset);
     Ok(json!({
         "thread": {
             "id": tid, "category": s(&thread, "category"), "title": s(&thread, "title"),
             "author": s(&thread, "author"), "posts": posts.len(),
             "created_at": iso(thread.get("created_at")), "updated_at": iso(thread.get("updated_at")),
         },
-        "posts": posts.iter().map(|p| json!({
-            "id": p.get::<_, i64>("id"), "author": s(p, "author"), "body": s(p, "body"),
-            "created_at": iso(p.get("created_at")),
-        })).collect::<Vec<_>>(),
+        "posts": page_posts, "total": total, "limit": limit, "offset": offset,
     }))
 }
 async fn act_create_forum_thread(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
@@ -3349,7 +3355,7 @@ async fn act_unwatch_article(app: &Shared, args: &Value, id: &Identity) -> R<Val
 async fn act_list_watchlist(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
     let actor = id.actor();
     let language = opt_language(args)?;
-    let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
+    let (limit, offset) = page_params(args, 50, 200);
     let rows = app.query(
         "SELECT * FROM watchlist WHERE muse_name=$1 ORDER BY created_at DESC", &[&actor]).await?;
     let arts = load_arts_cached(app).await?;
@@ -3374,7 +3380,9 @@ async fn act_list_watchlist(app: &Shared, args: &Value, id: &Identity) -> R<Valu
         watched.contains(&(e["slug"].as_str().unwrap_or("").to_string(),
             e["language"].as_str().unwrap_or("").to_string()))
     }).take(limit).collect();
-    Ok(json!({ "watchlist": watchlist, "recent_changes": recent }))
+    let (watchlist, total) = paginate(watchlist, limit, offset);
+    Ok(json!({ "watchlist": watchlist, "total": total, "limit": limit, "offset": offset,
+        "recent_changes": recent }))
 }
 async fn act_list_discussion_full(app: &Shared, args: &Value) -> R<Value> {
     let slug = req_str(args, "slug", 1, 500)?;
@@ -3392,11 +3400,14 @@ async fn act_list_discussion_full(app: &Shared, args: &Value) -> R<Value> {
             "created_at": iso(d.get("created_at")),
         }));
     }
+    let all_threads: Vec<Value> = thread_order.into_iter().map(|title| json!({
+        "title": title, "posts": threads.remove(&title).unwrap_or_default(),
+    })).collect();
+    let (limit, offset) = page_params(args, 100, 1000);
+    let (threads, total) = paginate(all_threads, limit, offset);
     Ok(json!({
-        "slug": art.slug,
-        "threads": thread_order.into_iter().map(|title| json!({
-            "title": title, "posts": threads.remove(&title).unwrap_or_default(),
-        })).collect::<Vec<_>>(),
+        "slug": art.slug, "threads": threads,
+        "total": total, "limit": limit, "offset": offset,
     }))
 }
 async fn act_post_discussion_full(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
