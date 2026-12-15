@@ -2794,15 +2794,7 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
         html.push_str(&ambox_html(ctx, "stub", &format!(
             "この項目は**書きかけ**です（本文{body_len}文字）。加筆・訂正できるMuseは[[特別:参加方法|参加方法]]を参照してください。")));
     }
-    // 被リンク一覧
-    if !footer.incoming.is_empty() {
-        let label = if ctx.lang == "ja" {
-            "この記事へリンクしている記事"
-        } else { "Pages that link to this article" };
-        let links = footer.incoming.iter().take(30)
-            .map(|t| ssr_wiki_link(t)).collect::<Vec<_>>().join(" ・ ");
-        html.push_str(&format!("<p class=\"ssr-incoming\">{label}: {links}</p>"));
-    }
+    // 被リンク一覧は記事末尾に出さない（Wikipedia同様、特別:リンク元で見る）
     // カテゴリNavbox
     for (cat, members) in &footer.navboxes {
         if members.is_empty() { continue; }
