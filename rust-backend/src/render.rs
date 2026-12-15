@@ -6879,11 +6879,13 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
             toc_entries.push((b.level, plain.clone(), anchor.clone()));
             b.html = format!(
                 "<h{level} id=\"{anchor}\"><span class=\"mw-headline\">{text}</span>\
-                 <span class=\"mw-editsection\">[<a href=\"/wiki/{join}\" title=\"参加方法\">編集</a>]</span></h{level}>",
+                 <span class=\"mw-editsection\">[<a href=\"/wiki/{join}\" title=\"{join_title}\">{edit_label}</a>]</span></h{level}>",
                 level = b.level,
                 anchor = esc_html(&anchor),
                 text = render_inline(ctx, &b.heading_text),
-                join = encode_uri_component("特別:参加方法"));
+                join = encode_uri_component("特別:参加方法"),
+                join_title = if ctx.lang == "ja" { "参加方法" } else { "How to join" },
+                edit_label = if ctx.lang == "ja" { "編集" } else { "edit" });
         }
     }
     let show_toc = !no_toc && (force_toc || toc_marker || toc_entries.len() >= 4);
@@ -6964,8 +6966,10 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
                     tail.references.push_str(&format!(
                         "<h2 id=\"{heading}\"><span class=\"mw-headline\">{heading}</span>\
                          <span class=\"mw-editsection\">[<a href=\"/wiki/{}\" \
-                         title=\"参加方法\">編集</a>]</span></h2>",
-                        encode_uri_component("特別:参加方法")));
+                         title=\"{}\">{}</a>]</span></h2>",
+                        encode_uri_component("特別:参加方法"),
+                        if ctx.lang == "ja" { "参加方法" } else { "How to join" },
+                        if ctx.lang == "ja" { "編集" } else { "edit" }));
                 }
                 tail.references.push_str(&b.html);
                 continue;
@@ -7384,9 +7388,11 @@ fn render_body_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
             tail.references.push_str(&format!(
                 "<h{level} id=\"{}\"><span class=\"mw-headline\">{}</span>\
                  <span class=\"mw-editsection\">[<a href=\"/wiki/{}\" \
-                 title=\"参加方法\">編集</a>]</span></h{level}>",
+                 title=\"{}\">{}</a>]</span></h{level}>",
                 esc_html(heading), esc_html(heading),
-                encode_uri_component("特別:参加方法")));
+                encode_uri_component("特別:参加方法"),
+                if ctx.lang == "ja" { "参加方法" } else { "How to join" },
+                if ctx.lang == "ja" { "編集" } else { "edit" }));
         }
         tail.references.push_str(&list);
     }
