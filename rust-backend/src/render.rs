@@ -300,7 +300,7 @@ fn canonical_template(name: &str) -> String {
         "infobox landform" => Some("Infobox地形"),
         "infobox tunnel" => Some("Infoboxトンネル"),
         "infobox spacecraft" => Some("Infobox宇宙機"),
-        "infobox drug" => Some("Infobox医薬品"),
+        "infobox drug" | "drugbox" => Some("Infobox医薬品"),
         "infobox writing system" => Some("Infobox文字"),
         "infobox magazine" | "infobox newspaper" => Some("Infoboxメディア"),
         "infobox theatre" | "infobox venue" | "infobox aquarium"
@@ -4589,7 +4589,8 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     } else { args };
     let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
             "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
-            "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名"])
+            "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
+            "商品名", "drug_name"])
         .map(|s| s.to_string())
         .unwrap_or_else(|| ctx.title.clone());
     let child = matches!(args.get(&["child"]), Some("yes" | "true" | "1"));
@@ -5312,6 +5313,7 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "画像説明2", "ロゴ説明", "above",
         "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
         "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
+        "商品名", "drug_name",
         "原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな",
         // 国旗・国章・象徴（横並び行で表示済み）
         "国旗画像", "国旗幅", "国旗縁", "国旗リンク", "国章画像", "国章幅", "国章リンク",
@@ -8186,6 +8188,34 @@ mod render_tests {
         let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
         assert!(pos("国") < pos("所在地") && pos("開通") < pos("管理")
             && pos("管理") < pos("掘削方式") && pos("掘削方式") < pos("全長"), "{html}");
+    }
+
+
+    #[test]
+    fn drug_home_template_fields() {
+        // 医薬品: 本家 en Infobox drug／ja Drugbox。臨床（販売名・投与経路・
+        // 薬物クラス・ATC）→薬物動態（生体利用率・消失半減期・排泄）→
+        // 識別子（CAS・PubChem）→化学（化学式・分子量）の順、ja本家ラベル
+        let html = render_blocks(&ctx(),
+            "{{Drugbox|drug_name=アセチルサリチル酸|molecular_weight=180.16|chemical_formula=C9H8O4|PubChem=2244|CAS_number=50-78-2|excretion=腎臓|elimination_half-life=15分|bioavailability=80%|ATC_prefix=N02|ATC_suffix=BA01|class=NSAID|routes_of_administration=経口|tradename=アスピリン}}\n\n本文。");
+        assert!(html.contains(">アセチルサリチル酸<"), "{html}");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("販売名") < pos("薬物クラス") && pos("薬物クラス") < pos("投与経路")
+            && pos("投与経路") < pos("ATCコード") && pos("ATCコード") < pos("生体利用率")
+            && pos("生体利用率") < pos("消失半減期") && pos("消失半減期") < pos("排泄")
+            && pos("排泄") < pos("CAS登録番号") && pos("CAS登録番号") < pos("PubChem")
+            && pos("PubChem") < pos("化学式") && pos("化学式") < pos("分子量"), "{html}");
+        // ja 基礎情報 医薬品（製品）: 商品名が見出し、販売会社→種類→販売開始年→売上
+        let html = render_blocks(&ctx(),
+            "{{基礎情報 医薬品|商品名=バファリン|売上=100億円|販売開始年=1964年|種類=解熱鎮痛薬|販売会社=ライオン}}\n\n本文。");
+        assert!(html.contains(">バファリン<"), "{html}");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("種類") < pos("販売会社") && pos("販売会社") < pos("販売開始年")
+            && pos("販売開始年") < pos("売上"), "{html}");
+        // 既存引数（分類・作用機序・副作用）も従来どおり
+        let html = render_blocks(&ctx(),
+            "{{Infobox医薬品|分類=抗菌薬|作用機序=細胞壁合成阻害|副作用=アレルギー}}\n\n本文。");
+        assert!(html.contains("作用機序") && html.contains("副作用"), "{html}");
     }
 
     #[test]
