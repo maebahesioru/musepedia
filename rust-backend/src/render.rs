@@ -158,7 +158,7 @@ fn canonical_template(name: &str) -> String {
         "circa" => Some("circa"), "multiple issues" => Some("Multiple issues"),
         "stub" => Some("Stub"),
         // 本家実名（Infobox接頭辞なし・基礎情報形式・空白あり）
-        "生物分類表" => Some("Infobox生物"), "スポーツ" => Some("Infoboxスポーツ競技"),
+        "生物分類表" | "taxobox" => Some("Infobox生物"), "スポーツ" => Some("Infoboxスポーツ競技"),
         "政治家" => Some("Infobox政治家"), "日本の政党" => Some("Infobox政党"),
         "日本の大学" => Some("Infobox大学"), "駅情報" => Some("Infobox駅"),
         "公園" => Some("Infobox公園"), "動物園" => Some("Infobox動物園"),
@@ -176,6 +176,24 @@ fn canonical_template(name: &str) -> String {
         _ => None,
     };
     if let Some(a) = known { return a.to_string(); }
+    // Chembox子テンプレート（SectionN={{Chembox Identifiers|…}}）はモジュール名を保持
+    if lower.starts_with("chembox ") {
+        let rest = n["Chembox".len().min(n.len())..].trim();
+        // 日本語子名（Chembox 有害性指標 等）もそのまま保持し、描画側で見出しへ変換
+        return format!("Chembox {rest}");
+    }
+    // animangaモジュール（Header/Manga/Anime/…/Footer）はモジュール名を保持。
+    // 本家は Header〜Footer で1箱を挟むモジュール構造。
+    if let Some(rest) = lower.strip_prefix("infobox animanga/") {
+        let module = match rest.trim() {
+            "header" => "Header", "header2" => "Header2", "footer" => "Footer",
+            "manga" => "Manga", "anime" => "Anime", "ova" => "OVA",
+            "film" | "movie" => "Film", "drama" => "Drama", "game" => "Game",
+            "novel" => "Novel", "other" => "Other",
+            _ => return "Infobox漫画".to_string(),
+        };
+        return format!("Infobox animanga/{module}");
+    }
     if lower.starts_with("infobox animanga") { return "Infobox漫画".to_string(); }
     // 英語Infobox名 → 日本語Infobox名（主要なもの）
     let en_infobox: Option<&str> = match lower.as_str() {
@@ -240,6 +258,11 @@ fn canonical_template(name: &str) -> String {
         } else if lower.starts_with("infobox") {
             format!("Infobox{}", n["Infobox".len().min(n.len())..].trim_start())
         } else { n.clone() };
+        let n = match n.as_str() {
+            "Infobox鉄道路線" => "Infobox路線".to_string(),
+            "InfoboxLanguage" => "Infobox言語".to_string(),
+            _ => n,
+        };
         // 既知の型はそのまま、未知のInfobox*は汎用Infoboxへ
         let known = INFOBOX_FIELD_ORDER.iter().any(|(k, _)| *k == n)
             || INFOBOX_COLORS.iter().any(|(k, _)| *k == n)
@@ -265,6 +288,7 @@ fn canonical_template(name: &str) -> String {
 
 fn is_infobox(name: &str) -> bool {
     name.starts_with("Infobox") || name.starts_with("基礎情報")
+        || name.starts_with("Chembox ")
 }
 
 const HATNOTE_TEMPLATES: &[&str] = &[
@@ -1780,17 +1804,272 @@ fn references_html(ctx: &RenderCtx) -> String {
     s
 }
 
+/// CSS色として安全な値だけ通す（#rgb/#rrggbb/rgb()/既知の色名）。
+/// 社色・路線色・familycolor等の記事側指定をそのまま style へ入れないため。
+fn valid_css_color(s: &str) -> Option<String> {
+    let v = s.trim().trim_end_matches(';').trim();
+    if let Some(hex) = v.strip_prefix('#') {
+        if [3, 4, 6, 8].contains(&hex.len())
+            && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(format!("#{hex}"));
+        }
+        return None;
+    }
+    if v.starts_with("rgb(") && v.ends_with(')')
+        && v[4..v.len() - 1].chars().all(|c| c.is_ascii_digit() || ",. %".contains(c)) {
+        return Some(v.to_string());
+    }
+    const NAMED: &[&str] = &["black", "white", "red", "green", "blue", "yellow",
+        "orange", "pink", "purple", "brown", "gray", "grey", "silver", "gold",
+        "lightgreen", "lightblue", "lightgrey", "lightgray", "darkgreen",
+        "darkblue", "navy", "teal", "maroon", "olive", "lime", "aqua",
+        "fuchsia", "coral", "salmon", "khaki", "beige", "ivory", "lavender",
+        "turquoise", "crimson", "indigo", "violet", "magenta", "cyan",
+        "transparent"];
+    let lower = v.to_lowercase();
+    if NAMED.contains(&lower.as_str()) { Some(lower) } else { None }
+}
+
+/// [[動物界]] / '''Animalia''' 等から色判定用の素テキストを取り出す。
+fn plain_field_text(s: &str) -> String {
+    let mut t = s.trim().to_string();
+    // [[対象|ラベル]] → ラベル、[[対象]] → 対象（入れ子は単純に繰り返す）
+    for _ in 0..4 {
+        let Some(start) = t.find("[[") else { break };
+        let Some(end_rel) = t[start..].find("]]") else { break };
+        let inner = &t[start + 2..start + end_rel];
+        let label = inner.rsplit('|').next().unwrap_or(inner).trim().to_string();
+        t = format!("{}{}{}", &t[..start], label, &t[start + end_rel + 2..]);
+    }
+    t.replace("'''", "").replace("''", "").trim().to_string()
+}
+
+/// 生物分類表の界別色（本家 Taxobox colour 実測値）。
+/// 界・ドメイン・color_as の値（和名/学名）から決める。
+fn taxobox_color(name: &str, args: &TArgs) -> Option<&'static str> {
+    let probe = ["color_as", "界", "regnum", "kingdom", "ドメイン", "domain",
+                 "上界", "superregnum", "門", "phylum"]
+        .iter().filter_map(|k| args.get(&[k]))
+        .map(plain_field_text).collect::<Vec<_>>().join(" ");
+    let p = probe.to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| p.contains(&k.to_lowercase()));
+    // 具体的な界を先に（真核生物ドメイン＋動物界なら動物界色）
+    if has(&["動物界", "animalia", "後生動物"]) { return Some("rgb(235,235,210)"); }
+    if has(&["植物界", "plantae", "archaeplastida", "緑色植物", "viridiplantae"]) {
+        return Some("rgb(180,250,180)");
+    }
+    if has(&["菌界", "fungi"]) { return Some("rgb(145,250,250)"); }
+    if has(&["クロミスタ", "chromista", "sar", "ストラメノパイル", "stramenopile"]) {
+        return Some("rgb(200,250,80)");
+    }
+    if has(&["細菌", "bacteria", "真正細菌"]) { return Some("rgb(220,235,245)"); }
+    if has(&["古細菌", "archaea"]) { return Some("rgb(195,245,250)"); }
+    if has(&["ウイルス", "virus", "viruses"]) { return Some("rgb(250,250,190)"); }
+    if has(&["incertae sedis", "所属不明", "分類不明"]) {
+        return Some("rgb(250,240,230)");
+    }
+    if has(&["原生生物", "protista", "真核生物", "eukaryota", "eucarya"]) {
+        return Some("rgb(245,215,255)");
+    }
+    match name {
+        "Infobox動物" => Some("rgb(235,235,210)"),
+        "Infobox植物" => Some("rgb(180,250,180)"),
+        _ => None,
+    }
+}
+
+/// 言語Infoboxの語族色（本家 Infobox language/family-color 実測値）。
+/// familycolor の英語名・日本語語族名の両方を受ける。
+fn language_family_color(args: &TArgs) -> Option<&'static str> {
+    let probe = ["familycolor", "語族", "family", "fam1", "言語系統"]
+        .iter().filter_map(|k| args.get(&[k]))
+        .map(plain_field_text).collect::<Vec<_>>().join(" ");
+    let p = probe.to_lowercase();
+    let has = |keys: &[&str]| keys.iter().any(|k| p.contains(&k.to_lowercase()));
+    // 長い名前・具体名を先に判定（ニジェール・コンゴ等）
+    if has(&["indo-european", "インド・ヨーロッパ", "インド＝ヨーロッパ", "印欧"]) {
+        return Some("#c9ffd9");
+    }
+    if has(&["sino-tibetan", "シナ・チベット", "シナ＝チベット", "漢蔵"]) {
+        return Some("#fa8072"); // salmon
+    }
+    if has(&["afro-asiatic", "アフロ・アジア", "アフロ＝アジア"]) { return Some("#faecc8"); }
+    if has(&["niger-congo", "ニジェール・コンゴ", "ニジェール＝コンゴ"]) {
+        return Some("#ffddaa");
+    }
+    if has(&["nilo-saharan", "ナイル・サハラ", "ナイル＝サハラ"]) { return Some("#ffd700"); }
+    if has(&["khoisan", "コイサン"]) { return Some("#daa520"); }
+    if has(&["caucasian", "コーカサス"]) { return Some("#90ee90"); }
+    if has(&["uralic", "ウラル"]) { return Some("#a8fe74"); }
+    if has(&["dravidian", "ドラヴィダ"]) { return Some("#00fa9a"); }
+    if has(&["altaic", "アルタイ"]) { return Some("#9acd32"); }
+    if has(&["paleo-siberian", "paleosiberian", "古シベリア"]) { return Some("#8fbc8f"); }
+    if has(&["hmong-mien", "ミャオ・ヤオ", "モン・ミエン"]) { return Some("#f2ceee"); }
+    if has(&["kra-dai", "タイ・カダイ", "クラ・ダイ"]) { return Some("#e6e6fa"); }
+    if has(&["austroasiatic", "オーストロアジア"]) { return Some("#f08080"); }
+    if has(&["austronesian", "オーストロネシア"]) { return Some("#ffc0cb"); }
+    if has(&["papuan", "パプア"]) { return Some("#fd79da"); }
+    if has(&["australian", "オーストラリア諸語", "オーストラリア原住民"]) {
+        return Some("#eba9ee");
+    }
+    if has(&["andamanese", "アンダマン"]) { return Some("#c99fee"); }
+    if has(&["eskaleut", "エスキモー・アレウト", "エスキモー＝アレウト"]) {
+        return Some("#e0ffff");
+    }
+    if has(&["algic", "アルゴンキン", "アルジック"]) { return Some("#87cefa"); }
+    if has(&["uto-aztecan", "ユト・アステカ", "ユト＝アステカ"]) { return Some("#80bfff"); }
+    if has(&["na-dene", "ナ・デネ", "デネ・イェニセイ"]) { return Some("#99ddff"); }
+    if has(&["salishan", "セイリッシュ"]) { return Some("#afced1"); }
+    if has(&["arawakan", "アラワク"]) { return Some("#98b1c7"); }
+    if has(&["cariban", "カリブ"]) { return Some("#1d8c97"); }
+    if has(&["mayan", "マヤ"]) { return Some("#4865bd"); }
+    if has(&["oto-manguean", "オト・マンゲ"]) { return Some("#3686cc"); }
+    if has(&["quechuan", "ケチュア"]) { return Some("#c0e5e0"); }
+    if has(&["tupian", "トゥピ"]) { return Some("#638ba8"); }
+    if has(&["creole", "pidgin", "クレオール", "ピジン", "混合言語"]) {
+        return Some("#d2b48c");
+    }
+    if has(&["isolate", "孤立した言語", "孤立言語"]) { return Some("#dddddd"); }
+    if has(&["sign", "手話"]) { return Some("#c0c0c0"); }
+    if has(&["conlang", "constructed", "人工言語"]) { return Some("#114057"); }
+    if has(&["unclassified", "未分類"]) { return Some("#ffffff"); }
+    if has(&["american", "アメリカ先住民"]) { return Some("#c0dde6"); }
+    None
+}
+
+/// 色の明るさから読める文字色（黒/白）を選ぶ。社色帯で文字色未指定のとき用。
+fn readable_text_color(bg: &str) -> &'static str {
+    let rgb: Option<(f64, f64, f64)> = if let Some(hex) = bg.strip_prefix('#') {
+        let expand = |s: &str| u8::from_str_radix(s, 16)
+            .map(|v| v as f64).unwrap_or(255.0);
+        match hex.len() {
+            3 => Some((expand(&hex[0..1].repeat(2)),
+                       expand(&hex[1..2].repeat(2)),
+                       expand(&hex[2..3].repeat(2)))),
+            6 => Some((expand(&hex[0..2]), expand(&hex[2..4]), expand(&hex[4..6]))),
+            _ => None,
+        }
+    } else if bg.starts_with("rgb(") {
+        let nums: Vec<f64> = bg[4..bg.len() - 1].split(',')
+            .filter_map(|v| v.trim().parse().ok()).collect();
+        if nums.len() >= 3 { Some((nums[0], nums[1], nums[2])) } else { None }
+    } else { None };
+    match rgb {
+        Some((r, g, b)) if 0.299 * r + 0.587 * g + 0.114 * b < 140.0 => "#fff",
+        _ => "#202122",
+    }
+}
+
+/// Infobox見出し色の決定。(背景色, 実色帯か, 文字色)
+/// 実色帯（駅の社色・路線色、fontcolor指定時）はダークでも本家色のまま、
+/// 淡色（界別・語族・型別）はCSS側でダーク時に暗く混ぜ直す。
+fn infobox_title_color(name: &str, args: &TArgs)
+    -> Option<(String, bool, Option<String>)> {
+    // 駅: 社色がタイトル帯（本家 Template:駅情報）。無ければ路線色。
+    if name == "Infobox駅" || name == "Infobox路線" {
+        if let Some(c) = args.get(&["社色", "路線色", "color", "colour"])
+            .and_then(valid_css_color) {
+            let text = args.get(&["文字色", "fontcolor", "text_color"])
+                .and_then(valid_css_color)
+                .unwrap_or_else(|| readable_text_color(&c).to_string());
+            return Some((c, true, Some(text)));
+        }
+    }
+    if ["Infobox生物", "Infobox動物", "Infobox植物"].contains(&name) {
+        if let Some(c) = taxobox_color(name, args) {
+            return Some((c.to_string(), false, None));
+        }
+    }
+    if name == "Infobox言語" {
+        if let Some(c) = language_family_color(args) {
+            // fontcolor指定・人工言語（濃紺地に白文字）は実色帯として扱う
+            if let Some(fc) = args.get(&["fontcolor", "文字色"]).and_then(valid_css_color) {
+                return Some((c.to_string(), true, Some(fc)));
+            }
+            if c == "#114057" {
+                return Some((c.to_string(), true, Some("#fff".to_string())));
+            }
+            return Some((c.to_string(), false, None));
+        }
+        // familycolor未認識は本家どおり灰色
+        if args.get(&["familycolor"]).is_some() {
+            return Some(("#dddddd".to_string(), false, None));
+        }
+    }
+    // 明示 color 指定（汎用Infoboxの color 引数等）
+    if let Some(c) = args.get(&["color", "colour", "背景色"]).and_then(valid_css_color) {
+        return Some((c, false, None));
+    }
+    INFOBOX_COLORS.iter().find(|(k, _)| *k == name)
+        .map(|(_, c)| (c.to_string(), false, None))
+}
+
+/// 画像フィールド値の解析。plain名 / File:名 / [[ファイル:名|85px|説明]] 形式。
+fn parse_image_field(value: &str) -> (String, Option<u32>, String) {
+    let v = value.trim();
+    if v.starts_with("[[") && v.ends_with("]]") {
+        let parts = ssr_split_template_parts(&v[2..v.len() - 2]);
+        let target = parts.first().map(|s| s.trim()).unwrap_or("");
+        let filename = target
+            .trim_start_matches("ファイル:").trim_start_matches("File:")
+            .trim_start_matches("file:").trim_start_matches("画像:")
+            .trim().to_string();
+        let mut width = None;
+        let mut alt = String::new();
+        for o in &parts[1..] {
+            let o = o.trim();
+            if let Some(px) = o.to_lowercase().strip_suffix("px") {
+                width = px.trim().parse::<u32>().ok().map(|n| n.clamp(40, 400));
+            } else if let Some(a) = o.strip_prefix("alt=") {
+                alt = a.trim().to_string();
+            } else if !o.is_empty() && !["thumb", "frameless", "border",
+                                           "right", "left", "center", "none"]
+                .contains(&o.to_lowercase().as_str()) {
+                alt = o.to_string();
+            }
+        }
+        return (filename, width, alt);
+    }
+    let filename = v.trim_start_matches("ファイル:").trim_start_matches("File:")
+        .trim_start_matches("file:").trim().to_string();
+    (filename, None, String::new())
+}
+
+/// Infobox画像1枚分のHTML（ファイル実在時はimg、無ければ赤リンク）。
+fn infobox_image_inner(ctx: &RenderCtx, value: &str, caption: &str,
+                       default_width: Option<u32>) -> String {
+    let (filename, width, alt) = parse_image_field(value);
+    if filename.is_empty() {
+        return render_inline(ctx, value);
+    }
+    match ctx.file(&filename) {
+        Some(f) => {
+            let w = width.or(default_width);
+            let width_attr = w.map(|n| format!(" width=\"{n}\"")).unwrap_or_default();
+            let alt_text = if !caption.is_empty() { caption }
+                else if !alt.is_empty() { &alt } else { &f.caption };
+            format!(
+                "<a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\"{} loading=\"lazy\" decoding=\"async\" /></a>",
+                encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_"))),
+                esc_html(&f.url), esc_html(alt_text), width_attr)
+        }
+        None => render_inline(ctx, &format!("[[ファイル:{filename}]]")),
+    }
+}
+
 /// Infobox描画（ラベル変換・順序・軍事紛争2列対比・画像）。
 fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
+    // animanga Footer は箱を閉じるだけのモジュール（単体では何も出さない）
+    if name == "Infobox animanga/Footer" { return String::new(); }
     let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
             "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
             "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名"])
         .map(|s| s.to_string())
         .unwrap_or_else(|| ctx.title.clone());
-    let color = INFOBOX_COLORS.iter().find(|(k, _)| *k == name)
-        .map(|(_, c)| *c);
     let child = matches!(args.get(&["child"]), Some("yes" | "true" | "1"));
     let military = ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name);
+    // Chembox子・animangaモジュールは帯見出し付きの子箱として出す
+    let module_header = module_header_text(ctx, name, args);
     // 本家は combatant3 等があると3列対比になる
     let cols = if military && ["combatant3", "commander3", "strength3", "units3", "casualties3"]
         .iter().any(|k| args.get(&[k]).is_some()) { 3 } else { 2 };
@@ -1800,19 +2079,60 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     } else {
         s.push_str(if military {
             "<table class=\"infobox infobox-military\"><tbody>"
+        } else if module_header.is_some() {
+            "<table class=\"infobox infobox-module\"><tbody>"
         } else {
             "<table class=\"infobox\"><tbody>"
         });
-        // 種別色はCSS変数で渡す。インライン背景色のままだとダークモードで
-        // 明るい文字色と淡色背景が同化して見出しが読めなくなるため、
-        // theme.css側でダーク時に色を暗く混ぜ直す。
-        let (cls, style) = match color {
-            Some(c) => ("infobox-title infobox-title-tinted", format!(" style=\"--infobox-tint:{c}\"")),
-            None => ("infobox-title", String::new()),
-        };
-        s.push_str(&format!(
-            "<tr><th colspan=\"{cols}\" class=\"{cls}\"{style}>{}</th></tr>",
-            render_inline(ctx, &heading)));
+        // 路線Infoboxは上下に路線色帯（本家 Infobox 鉄道路線）
+        if name == "Infobox路線" {
+            if let Some(c) = args.get(&["路線色", "color", "colour"])
+                .and_then(valid_css_color) {
+                s.push_str(&format!(
+                    "<tr><td colspan=\"{cols}\" class=\"infobox-colorband\" style=\"background:{c}\"></td></tr>"));
+            }
+        }
+        if let Some(header) = &module_header {
+            // モジュール帯（Chembox節名・Manga/Anime等）。animanga Header は記事名見出し
+            let cls = if name.starts_with("Chembox ") {
+                "infobox-header infobox-header-chembox"
+            } else {
+                "infobox-header infobox-header-module"
+            };
+            s.push_str(&format!(
+                "<tr><th colspan=\"{cols}\" class=\"{cls}\">{}</th></tr>",
+                render_inline(ctx, header)));
+        } else {
+            // 種別色はCSS変数で渡す。インライン背景色のままだとダークモードで
+            // 明るい文字色と淡色背景が同化して見出しが読めなくなるため、
+            // theme.css側でダーク時に色を暗く混ぜ直す。実色帯（社色等）は
+            // 文字色と対で本家色のまま出す。
+            let (cls, style) = match infobox_title_color(name, args) {
+                Some((c, true, text)) => (
+                    "infobox-title infobox-title-band",
+                    format!(" style=\"background:{c};color:{}\"",
+                        text.unwrap_or_else(|| "#202122".to_string()))),
+                Some((c, false, _)) => (
+                    "infobox-title infobox-title-tinted",
+                    format!(" style=\"--infobox-tint:{c}\"")),
+                None => ("infobox-title", String::new()),
+            };
+            s.push_str(&format!(
+                "<tr><th colspan=\"{cols}\" class=\"{cls}\"{style}>{}</th></tr>",
+                render_inline(ctx, &heading)));
+        }
+        // 駅: 社色帯（見出し）と別に路線色がある場合は見出し直下に路線色帯
+        if name == "Infobox駅" {
+            let company = args.get(&["社色"]).and_then(valid_css_color);
+            for key in ["路線色", "路線色2"] {
+                if let Some(c) = args.get(&[key]).and_then(valid_css_color) {
+                    if Some(&c) != company.as_ref() {
+                        s.push_str(&format!(
+                            "<tr><td colspan=\"{cols}\" class=\"infobox-colorband\" style=\"background:{c}\"></td></tr>"));
+                    }
+                }
+            }
+        }
         // 本家: partof は見出し直下に灰色・中央寄せの全幅行（例「三十年戦争中」）
         if military {
             if let Some(partof) = args.get(&["partof", "戦争"]) {
@@ -1833,38 +2153,99 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             }
         }
         // 副見出し（原語表記・原題・英文名・ふりがな等）は見出し直下
-        if let Some(sub) = args.get(&["原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな"]) {
+        if let Some(sub) = args.get(&["原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな", "ja_kanji"]) {
             if sub.trim() != heading.trim() {
                 s.push_str(&format!("<tr><td colspan=\"{cols}\" class=\"infobox-subheader\">{}</td></tr>", render_inline(ctx, sub)));
             }
         }
     }
-    // 画像（image/画像/国旗、image2/画像2、国章・ロゴも消さず画像スロットで出す）
+    // 国旗＋国章（都道府県旗＋章）は横並び（本家 基礎情報 国: 国旗125px・国章85px）
+    let flag = args.get(&["国旗画像", "image_flag", "国旗", "都道府県旗"]);
+    let coat = args.get(&["国章画像", "image_coat", "国章", "都道府県章"]);
+    if flag.is_some() || coat.is_some() {
+        let prefecture = name == "Infobox都道府県";
+        let (flag_label, coat_label) = if prefecture {
+            ("都道府県旗", "都道府県章")
+        } else if ctx.lang == "ja" {
+            ("国旗", "国章")
+        } else {
+            ("Flag", "Coat of arms")
+        };
+        let flag_width = args.get(&["国旗幅", "flag_width"])
+            .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+                .collect::<String>().parse::<u32>().ok())
+            .map(|n| n.clamp(40, 250)).unwrap_or(125);
+        let coat_width = args.get(&["国章幅", "coat_width"])
+            .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+                .collect::<String>().parse::<u32>().ok())
+            .map(|n| n.clamp(40, 250)).unwrap_or(85);
+        let cell = |value: Option<&str>, link: Option<&str>, label: &str, width: u32| -> String {
+            match value {
+                Some(v) => {
+                    let caption = link.map(|l| render_inline(ctx, l))
+                        .unwrap_or_else(|| esc_html(label));
+                    format!(
+                        "<div class=\"infobox-emblem\">{}\
+                         <div class=\"infobox-caption\">{caption}</div></div>",
+                        infobox_image_inner(ctx, v, label, Some(width)))
+                }
+                None => String::new(),
+            }
+        };
+        s.push_str(&format!(
+            "<tr><td colspan=\"{cols}\" class=\"infobox-image infobox-emblems\">{}{}</td></tr>",
+            cell(flag, args.get(&["国旗リンク", "flag_link"]), flag_label, flag_width),
+            cell(coat, args.get(&["国章リンク", "coat_link"]), coat_label, coat_width)));
+        // 国家の象徴・その他の象徴（御璽・政府紋章等）も横並びで続ける
+        let symbol = args.get(&["国家の象徴", "象徴"]);
+        let other_symbol = args.get(&["その他の象徴"]);
+        if symbol.is_some() || other_symbol.is_some() {
+            let sym_cell = |value: Option<&str>, caption: Option<&str>| -> String {
+                match value {
+                    Some(v) => format!(
+                        "<div class=\"infobox-emblem\">{}{}</div>",
+                        render_inline(ctx, v),
+                        caption.map(|c| format!(
+                            "<div class=\"infobox-caption\">{}</div>",
+                            render_inline(ctx, c))).unwrap_or_default()),
+                    None => String::new(),
+                }
+            };
+            s.push_str(&format!(
+                "<tr><td colspan=\"{cols}\" class=\"infobox-image infobox-emblems\">{}{}</td></tr>",
+                sym_cell(symbol, args.get(&["国家の象徴説明", "象徴説明"])),
+                sym_cell(other_symbol, args.get(&["その他の象徴説明"]))));
+        }
+    }
+    // 画像（image/画像、image2/画像2、Chembox ImageFile、ロゴ）
     for (img_keys, cap_keys) in [
-        (&["image", "画像", "image_flag", "国旗", "flag", "symbol"][..],
-         &["caption", "説明", "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説"][..]),
-        (&["image2", "画像2", "image_coat", "国章", "logo", "ロゴ"][..],
-         &["caption2", "説明2", "画像説明2", "ロゴ説明"][..]),
+        (&["image", "画像", "ImageFile", "image_file", "symbol", "位置画像"][..],
+         &["caption", "説明", "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説", "ImageCaption"][..]),
+        (&["image2", "画像2", "ImageFile2", "logo", "ロゴ"][..],
+         &["caption2", "説明2", "画像説明2", "ロゴ説明", "ImageCaption2"][..]),
     ] {
-        if let Some(filename) = args.get(img_keys) {
+        if let Some(value) = args.get(img_keys) {
+            // 国旗・国章として既に出した画像は二重に出さない
+            if Some(value) == flag || Some(value) == coat { continue; }
             let caption = args.get(cap_keys).unwrap_or("");
-            if let Some(f) = ctx.file(filename) {
-                let size = args.get(&["imagesize", "image_size", "画像サイズ"])
-                    .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
-                        .collect::<String>().parse::<u32>().ok())
-                    .map(|n| n.clamp(40, 400));
-                let width_attr = size.map(|n| format!(" width=\"{n}\"")).unwrap_or_default();
+            let size = args.get(&["imagesize", "image_size", "画像サイズ", "ImageSize", "pxl"])
+                .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+                    .collect::<String>().parse::<u32>().ok())
+                .map(|n| n.clamp(40, 400));
+            let (filename, _, _) = parse_image_field(value);
+            if ctx.file(&filename).is_some() || !filename.is_empty() {
                 s.push_str(&format!(
-                    "<tr><td colspan=\"{cols}\" class=\"infobox-image\"><a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\"{} loading=\"lazy\" decoding=\"async\" /></a>",
-                    encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_"))),
-                    esc_html(&f.url), esc_html(caption), width_attr));
+                    "<tr><td colspan=\"{cols}\" class=\"infobox-image\">{}</td></tr>",
+                    infobox_image_inner(ctx, value, caption, size)));
                 // 見出しと同一の説明は重複表示になるため出さない
                 // （例: 見出し「マリー・キュリー」＋説明「マリー・キュリー」）
                 if !caption.is_empty() && caption.trim() != heading.trim() {
-                    s.push_str(&format!(
-                        "<div class=\"infobox-caption\">{}</div>", render_inline(ctx, caption)));
+                    // 説明は画像セル内ではなく直下行（従来表示と同等）
+                    let insert_at = s.len() - "</td></tr>".len();
+                    s.insert_str(insert_at, &format!(
+                        "<div class=\"infobox-caption\">{}</div>",
+                        render_inline(ctx, caption)));
                 }
-                s.push_str("</td></tr>");
             } else if !caption.is_empty() {
                 s.push_str(&format!(
                     "<tr><td colspan=\"{cols}\" class=\"infobox-caption\">{}</td></tr>",
@@ -1872,7 +2253,11 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             }
         }
     }
-    let rows = infobox_rows(name, args);
+    // 戦争Infoboxの地図（map_type/coordinates/image_map。本家は画像の直下）
+    if military {
+        s.push_str(&military_map_html(ctx, args, &heading, cols));
+    }
+    let rows = infobox_rows(ctx, name, args);
     if military {
         s.push_str(&military_rows_html(ctx, &rows));
     } else {
@@ -1900,8 +2285,176 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             "<tr><td colspan=\"{cols}\" class=\"infobox-below\">{}</td></tr>",
             render_inline(ctx, below)));
     }
+    // 路線Infoboxの下帯（路線色2があればそちら）
+    if name == "Infobox路線" && !child {
+        if let Some(c) = args.get(&["路線色2", "路線色", "color2", "color"])
+            .and_then(valid_css_color) {
+            s.push_str(&format!(
+                "<tr><td colspan=\"{cols}\" class=\"infobox-colorband\" style=\"background:{c}\"></td></tr>"));
+        }
+    }
     s.push_str("</tbody></table>");
     s
+}
+
+/// モジュール型Infobox（Chembox子・animanga）の帯見出し文。Noneなら通常見出し。
+fn module_header_text(ctx: &RenderCtx, name: &str, args: &TArgs) -> Option<String> {
+    if let Some(rest) = name.strip_prefix("Chembox ") {
+        let ja = ctx.lang == "ja";
+        let label = match rest {
+            "Identifiers" => if ja { "識別情報" } else { "Identifiers" },
+            "Properties" => if ja { "性質" } else { "Properties" },
+            "Structure" => if ja { "構造" } else { "Structure" },
+            "Thermochemistry" => if ja { "熱化学" } else { "Thermochemistry" },
+            "Explosive" => if ja { "爆発性" } else { "Explosive data" },
+            "Pharmacology" => if ja { "薬理学" } else { "Pharmacology" },
+            "Hazards" => if ja { "危険性" } else { "Hazards" },
+            "Related" => if ja { "関連物質" } else { "Related compounds" },
+            "Supplement" => if ja { "補足データ" } else { "Supplementary data" },
+            other => other,
+        };
+        return Some(label.to_string());
+    }
+    if let Some(module) = name.strip_prefix("Infobox animanga/") {
+        let ja = ctx.lang == "ja";
+        // Header/Header2 は記事名（name引数優先）を帯見出しにする
+        if module == "Header" || module == "Header2" {
+            return Some(args.get(&["name", "名前", "title"])
+                .map(|s| s.to_string()).unwrap_or_else(|| ctx.title.clone()));
+        }
+        let kind = match module {
+            "Manga" => if ja { "漫画" } else { "Manga" },
+            "Anime" => if ja { "アニメ" } else { "Anime" },
+            "OVA" => "OVA",
+            "Film" => if ja { "映画" } else { "Film" },
+            "Drama" => if ja { "ドラマ" } else { "Drama" },
+            "Game" => if ja { "ゲーム" } else { "Game" },
+            "Novel" => if ja { "小説" } else { "Novel" },
+            _ => if ja { "その他" } else { "Other" },
+        };
+        // 本家: 「Manga: 作品名」形式（titleが記事名と違うときだけ作品名を付ける）
+        return Some(match args.get(&["title", "題名"]) {
+            Some(t) if t.trim() != ctx.title.trim() => format!("{kind}: {t}"),
+            _ => kind.to_string(),
+        });
+    }
+    None
+}
+
+/// coordinates引数・latitude/longitude・緯度/経度から緯度経度を取り出す。
+fn infobox_lat_lon(args: &TArgs) -> Option<(f64, f64)> {
+    if let (Some(lat), Some(lon)) = (
+        args.get(&["latitude", "lat", "緯度"]).and_then(|v| v.trim().parse::<f64>().ok()),
+        args.get(&["longitude", "lon", "long", "経度"]).and_then(|v| v.trim().parse::<f64>().ok())) {
+        return Some((lat, lon));
+    }
+    let coords = args.get(&["coordinates", "座標"])?;
+    // {{coord|35|41|N|139|41|E|display=inline,title}} 形式
+    let t = coords.trim();
+    if t.starts_with("{{") {
+        if let Some(end) = ssr_template_end(t) {
+            let parts = ssr_split_template_parts(&t[2..end - 2]);
+            if parts.first().map(|s| canonical_template(s.trim()))
+                .as_deref() == Some("coord") {
+                let cargs = parse_targs(&parts[1.min(parts.len())..]);
+                // coord_html と同じ規則で数値化（DMS・十進）
+                let pos: Vec<&str> = cargs.positional.iter().map(|s| s.trim())
+                    .filter(|s| !s.is_empty()).collect();
+                let hemi = |v: &str| matches!(v.to_uppercase().as_str(),
+                    "N" | "S" | "E" | "W");
+                if pos.iter().any(|v| hemi(v)) {
+                    let mut nums: Vec<f64> = Vec::new();
+                    let mut signs: Vec<f64> = Vec::new();
+                    for v in &pos {
+                        if hemi(v) {
+                            signs.push(match v.to_uppercase().as_str() {
+                                "S" | "W" => -1.0, _ => 1.0 });
+                        } else if let Ok(n) = v.parse::<f64>() {
+                            nums.push(n);
+                        } else { break; }
+                    }
+                    if signs.len() >= 2 && nums.len() >= 2 {
+                        let half = nums.len() / 2;
+                        let dms = |a: &[f64]| a.first().copied().unwrap_or(0.0)
+                            + a.get(1).copied().unwrap_or(0.0) / 60.0
+                            + a.get(2).copied().unwrap_or(0.0) / 3600.0;
+                        return Some((dms(&nums[..half]) * signs[0],
+                                     dms(&nums[half..]) * signs[1]));
+                    }
+                }
+                if let (Some(lat), Some(lon)) = (
+                    pos.first().and_then(|v| v.parse::<f64>().ok()),
+                    pos.get(1).and_then(|v| v.parse::<f64>().ok())) {
+                    return Some((lat, lon));
+                }
+                if let (Some(lat), Some(lon)) = (
+                    cargs.get(&["lat"]).and_then(|v| v.parse::<f64>().ok()),
+                    cargs.get(&["lon", "long"]).and_then(|v| v.parse::<f64>().ok())) {
+                    return Some((lat, lon));
+                }
+            }
+        }
+        return None;
+    }
+    // 「35.68, 139.69」「35.68;139.69」形式
+    let nums: Vec<f64> = t.split([',', ';', ' '])
+        .filter_map(|v| v.trim().parse::<f64>().ok()).collect();
+    if nums.len() >= 2 { Some((nums[0], nums[1])) } else { None }
+}
+
+/// 戦争Infoboxの地図行（map_type＋coordinatesでOSM位置図、image_mapは画像）。
+/// 座標が無くmap_typeだけの場合は位置説明文を落とさずキャプション行にする。
+fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) -> String {
+    if let Some(image_map) = args.get(&["image_map", "地図画像", "map_image"]) {
+        let caption = args.get(&["map_caption", "地図説明"]).unwrap_or("");
+        let mut s = format!(
+            "<tr><td colspan=\"{cols}\" class=\"infobox-image infobox-map\">{}</td></tr>",
+            infobox_image_inner(ctx, image_map, caption, Some(280)));
+        if !caption.is_empty() {
+            let insert_at = s.len() - "</td></tr>".len();
+            s.insert_str(insert_at, &format!(
+                "<div class=\"infobox-caption\">{}</div>", render_inline(ctx, caption)));
+        }
+        return s;
+    }
+    let map_type = args.get(&["map_type", "maptype"]);
+    if map_type.is_none() && args.get(&["mapframe", "地図"]).is_none() {
+        return String::new();
+    }
+    let caption_owned;
+    let caption = match args.get(&["map_caption", "地図説明"]) {
+        Some(c) => c,
+        None => {
+            caption_owned = match (ctx.lang.as_str(), map_type) {
+                ("ja", Some(t)) => format!("{}における位置", plain_field_text(t)),
+                (_, Some(t)) => format!("Location within {}", plain_field_text(t)),
+                ("ja", None) => "位置図".to_string(),
+                _ => "Location map".to_string(),
+            };
+            &caption_owned
+        }
+    };
+    match infobox_lat_lon(args) {
+        Some((lat, lon)) => {
+            let width: u32 = args.get(&["map_size", "map_width"])
+                .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+                    .collect::<String>().parse::<u32>().ok())
+                .map(|n| n.clamp(180, 300)).unwrap_or(280);
+            let label = args.get(&["map_label"]).unwrap_or(heading);
+            // map_type が国・地域名なら地域が見える倍率、無指定は戦場周辺
+            let zoom = args.get(&["map_zoom", "zoom"])
+                .and_then(|v| v.trim().parse::<u32>().ok())
+                .unwrap_or(if map_type.is_some() { 6 } else { 10 })
+                .clamp(2, 18);
+            format!(
+                "<tr><td colspan=\"{cols}\" class=\"infobox-map\">{}</td></tr>",
+                osm_map_html(lat, lon, zoom, width, width * 3 / 4, label,
+                             caption, "none", ctx))
+        }
+        None => format!(
+            "<tr><td colspan=\"{cols}\" class=\"infobox-caption infobox-map-caption\">{}</td></tr>",
+            render_inline(ctx, caption)),
+    }
 }
 
 enum InfoboxRow {
@@ -1911,7 +2464,7 @@ enum InfoboxRow {
 }
 
 /// Infobox行の構築（除外キー・ラベル変換・順序・座標統合・汎用header/label/data）。
-fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
+fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
     const EXCLUDE: &[&str] = &[
         "title", "名前", "名称", "題名", "name", "image", "画像", "caption", "説明",
         "image2", "画像2", "caption2", "説明2", "below", "下部",
@@ -1923,6 +2476,23 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
         "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
         "原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな",
+        // 国旗・国章・象徴（横並び行で表示済み）
+        "国旗画像", "国旗幅", "国旗縁", "国旗リンク", "国章画像", "国章幅", "国章リンク",
+        "都道府県旗", "都道府県章", "国家の象徴", "その他の象徴",
+        "国家の象徴説明", "その他の象徴説明", "象徴説明",
+        "flag_width", "coat_width", "flag_link", "coat_link",
+        // 色指定（見出し帯・路線色帯で表示済み）
+        "社色", "文字色", "路線色", "路線色2", "路線色3", "color", "colour",
+        "color2", "fontcolor", "familycolor", "背景色", "pxl",
+        // Chembox画像系
+        "ImageFile", "ImageFile2", "ImageSize", "ImageCaption", "ImageCaption2",
+        "image_file", "位置画像",
+        // 戦争地図系（地図行・場所行で表示済み）
+        "map_type", "maptype", "map_relief", "map_size", "map_width",
+        "map_marksize", "map_mark", "map_caption", "map_label", "map_zoom",
+        "mapframe", "image_map", "地図画像", "map_image", "地図説明",
+        "latitude", "longitude",
+        "ja_kanji", "ja_romaji",
     ];
     let order: &[&str] = INFOBOX_FIELD_ORDER.iter()
         .find(|(k, _)| *k == name).map(|(_, v)| *v).unwrap_or(&[]);
@@ -1935,21 +2505,26 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             && k.chars().last().map(|c| c.is_ascii_digit()).unwrap_or(false) {
             continue; // 汎用形式は後で追加
         }
+        if k.starts_with("Section") || k.starts_with("section") { continue; }
+        if ["subbox", "module", "embed"].contains(&k.as_str()) { continue; }
         fields.push((k.clone(), v.clone(), i));
     }
     // 軍事紛争の旧形式分解
-    if ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name) {
+    let military = ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name);
+    if military {
         fields = decompose_military(fields);
     }
-    // 緯度＋経度の統合
-    let lat = fields.iter().position(|(k, _, _)| k == "緯度" || k == "latitude");
-    let lon = fields.iter().position(|(k, _, _)| k == "経度" || k == "longitude");
-    if let (Some(li), Some(lo)) = (lat, lon) {
-        let lat_v = fields[li].1.clone();
-        let lon_v = fields[lo].1.clone();
-        fields[li].0 = "座標".to_string();
-        fields[li].1 = format!("北緯{lat_v}度 東経{lon_v}度");
-        fields.remove(lo);
+    // 緯度＋経度の統合（戦争は coordinates として場所行へ付けるため除く）
+    if !military {
+        let lat = fields.iter().position(|(k, _, _)| k == "緯度" || k == "latitude");
+        let lon = fields.iter().position(|(k, _, _)| k == "経度" || k == "longitude");
+        if let (Some(li), Some(lo)) = (lat, lon) {
+            let lat_v = fields[li].1.clone();
+            let lon_v = fields[lo].1.clone();
+            fields[li].0 = "座標".to_string();
+            fields[li].1 = format!("北緯{lat_v}度 東経{lon_v}度");
+            fields.remove(lo);
+        }
     }
     // 人物系: 本家は「生誕」1行（出生名＋生年月日＋生誕地）「死没」1行に統合
     if ["Infobox人物", "Infobox作家", "Infobox歌手", "Infobox俳優", "Infobox政治家"].contains(&name) {
@@ -1979,29 +2554,116 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             fields.push(("死没".to_string(), death.join("<br>"), death_i));
         }
     }
+    // 国・都道府県等の構造化（政府の肩書/氏名、面積・人口の統計合成）
+    if ["Infobox国", "Infobox歴史的国家", "Infobox都道府県", "Infobox市区町村"]
+        .contains(&name) {
+        fields = structure_country_fields(fields, &ctx.lang);
+    }
+    // 言語: fam1〜fam15 を系統の階段表示へ合成（本家 Infobox language）
+    if name == "Infobox言語" {
+        let mut fams: Vec<(usize, String, usize)> = Vec::new();
+        fields.retain(|(k, v, i)| {
+            if let Some(n) = k.strip_prefix("fam")
+                .and_then(|n| n.parse::<usize>().ok()) {
+                if (1..=15).contains(&n) {
+                    fams.push((n, v.clone(), *i));
+                    return false;
+                }
+            }
+            true
+        });
+        if !fams.is_empty() {
+            fams.sort_by_key(|(n, _, _)| *n);
+            let first_i = fams.iter().map(|(_, _, i)| *i).min().unwrap_or(0);
+            let staircase = fams.iter().enumerate()
+                .map(|(depth, (_, v, _))| format!("{}{}", "　".repeat(depth), v.trim()))
+                .collect::<Vec<_>>().join("<br>");
+            // family（その他分類）も系統行へ続ける
+            let mut value = staircase;
+            if let Some(pos) = fields.iter().position(|(k, _, _)| k == "family") {
+                let (_, fam, _) = fields.remove(pos);
+                value.push_str("<br>");
+                value.push_str(fam.trim());
+            }
+            fields.push(("言語系統".to_string(), value, first_i));
+        }
+    }
     // 順序表で安定ソート
-    let rank = |k: &str| order.iter().position(|o| *o == k).unwrap_or(usize::MAX);
+    let rank = |k: &str| {
+        // 肩書ラベル行は政体の直後、統計（年）行は統計:人口の位置に置く
+        let probe = if k.starts_with("肩書ラベル:") { "政体" }
+            else if k.starts_with("統計:人口") { "統計:人口" }
+            else if k.starts_with("統計:面積") { "統計:面積" }
+            else { k };
+        let base = order.iter().position(|o| *o == probe).unwrap_or(usize::MAX);
+        if k.starts_with("肩書ラベル:") && base != usize::MAX { base + 1 } else { base }
+    };
     fields.sort_by_key(|(k, _, i)| (rank(k), *i));
     // 軍事紛争の正式フィールドはキー名のまま渡す。ここで日本語ラベルへ
     // 変換すると combatant1/2 が両方「衝突した勢力」になって区別できず、
     // military_rows_html の2列対比が効かず同じラベルの行が2つ並んでいた。
-    let military = ["Infobox戦争", "Infobox戦闘", "Infobox軍事紛争"].contains(&name);
     const MILITARY_FIELD_KEYS: &[&str] = &[
         "partof", "date", "place", "casus", "result", "status", "territory", "notes",
+        "coordinates", "座標",
+        "coordinates", "座標",
         "combatant1", "combatant2", "combatant3",
         "commander1", "commander2", "commander3",
         "strength1", "strength2", "strength3",
         "units1", "units2", "units3",
         "casualties1", "casualties2", "casualties3",
     ];
-    let mut rows: Vec<InfoboxRow> = fields.into_iter().map(|(k, v, _)| {
-        if military && MILITARY_FIELD_KEYS.contains(&k.as_str()) {
-            return InfoboxRow::Pair(k, v);
+    // Chembox平坦形式（Section無しでCASNo等を直接書く形）は節へ振り分ける
+    let chembox_flat = name == "Infobox化学物質"
+        && fields.iter().any(|(k, _, _)| chembox_section_of(k).is_some());
+    let mut rows: Vec<InfoboxRow> = Vec::new();
+    let mut current_section: Option<String> = None;
+    for (k, v, _) in fields {
+        // 国・都道府県: 政府／面積／人口（都道府県は都道府県庁）の帯見出しを挿入
+        if ["Infobox国", "Infobox歴史的国家", "Infobox都道府県"].contains(&name) {
+            if let Some(section) = country_section_of(name, &k, &ctx.title, &ctx.lang) {
+                if current_section.as_deref() != Some(section.as_str()) {
+                    // 同じ帯が離れて再登場しないよう、既出なら挿入しない
+                    let already = rows.iter().any(|r| matches!(r,
+                        InfoboxRow::Header(h) if *h == section));
+                    if !already {
+                        rows.push(InfoboxRow::Header(section.clone()));
+                    }
+                    current_section = Some(section);
+                }
+            }
         }
-        let label = INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
-            .map(|(_, l)| l.to_string()).unwrap_or(k);
-        InfoboxRow::Pair(label, v)
-    }).collect();
+        if chembox_flat {
+            if let Some(section) = chembox_section_of(&k) {
+                let label = chembox_section_label(ctx, section);
+                if current_section.as_deref() != Some(label.as_str()) {
+                    let already = rows.iter().any(|r| matches!(r,
+                        InfoboxRow::Header(h) if *h == label));
+                    if !already {
+                        rows.push(InfoboxRow::Header(label.clone()));
+                    }
+                    current_section = Some(label);
+                }
+            }
+        }
+        if military && MILITARY_FIELD_KEYS.contains(&k.as_str()) {
+            rows.push(InfoboxRow::Pair(k, v));
+            continue;
+        }
+        // 構造化済みフィールドはラベルがキー自体（統計・肩書名等）
+        let label = if let Some(rest) = k.strip_prefix("統計:面積")
+            .or_else(|| k.strip_prefix("統計:人口")) {
+            if ctx.lang == "ja" { format!("統計{rest}") }
+            else { format!("Total{}", rest.replace('（', " (").replace('）', ")").replace('年', "")) }
+        } else if k == "言語系統" && ctx.lang != "ja" {
+            "Language family".to_string()
+        } else if k.contains("肩書ラベル:") {
+            k.trim_start_matches("肩書ラベル:").to_string()
+        } else {
+            INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
+                .map(|(_, l)| l.to_string()).unwrap_or(k)
+        };
+        rows.push(InfoboxRow::Pair(label, v));
+    }
     // 汎用 headerN / labelN+dataN（通常行の後）
     for n in 1..=50 {
         if let Some(h) = args.get(&[&format!("header{n}"), &format!("見出し{n}")]) {
@@ -2015,19 +2677,221 @@ fn infobox_rows(name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             _ => {}
         }
     }
-    // subbox/module/embed は捨てず全幅行として出す（値がテンプレートなら展開される）
-    for key in ["subbox", "module", "embed"] {
-        if let Some(v) = args.get(&[key]) {
-            if !v.trim().is_empty() { rows.push(InfoboxRow::Full(v.to_string())); }
-        }
-    }
-    // Section1..10（Chembox等のモジュール節）も同様
+    // モジュール（Chembox SectionN、animanga module/embed/subbox）は
+    // 帯見出し＋ラベル行へ展開する。未知テンプレートは従来どおり全幅行。
     for n in 1..=10 {
         if let Some(v) = args.get(&[&format!("Section{n}"), &format!("section{n}")]) {
-            if !v.trim().is_empty() { rows.push(InfoboxRow::Full(v.to_string())); }
+            if !v.trim().is_empty() {
+                rows.extend(module_rows(ctx, v));
+            }
+        }
+    }
+    for key in ["subbox", "module", "embed"] {
+        if let Some(v) = args.get(&[key]) {
+            if !v.trim().is_empty() {
+                rows.extend(module_rows(ctx, v));
+            }
         }
     }
     rows
+}
+
+/// 国・都道府県の帯見出し判定。フィールドキーから所属節を返す。
+fn country_section_of(name: &str, key: &str, title: &str, lang: &str) -> Option<String> {
+    const GOV: &[&str] = &["政体", "government_type", "政府", "元首", "首相", "大統領",
+        "国王", "天皇", "指導者", "最高指導者", "国家元首"];
+    const AREA: &[&str] = &["面積", "area_km2", "area_total_km2", "水面積率",
+        "面積追記", "統計:面積"];
+    const POP: &[&str] = &["人口", "総人口", "population_estimate", "population_total",
+        "人口密度", "population_density_km2", "人口追記", "統計:人口"];
+    if key.starts_with("肩書ラベル:") || GOV.contains(&key) {
+        return Some(if name == "Infobox都道府県" {
+            // 東京都庁・北海道庁・京都府庁・青森県庁
+            if ["都", "道", "府", "県"].iter().any(|s| title.ends_with(s)) {
+                format!("{title}庁")
+            } else {
+                "都道府県庁".to_string()
+            }
+        } else if lang == "ja" {
+            "政府".to_string()
+        } else {
+            "Government".to_string()
+        });
+    }
+    if name == "Infobox都道府県"
+        && ["知事", "所在地", "県庁所在地", "郵便番号", "法人番号"].contains(&key) {
+        return Some(if ["都", "道", "府", "県"].iter().any(|s| title.ends_with(s)) {
+            format!("{title}庁")
+        } else {
+            "都道府県庁".to_string()
+        });
+    }
+    if AREA.contains(&key) || key.starts_with("統計:面積") {
+        return Some(if lang == "ja" { "面積" } else { "Area" }.to_string());
+    }
+    if POP.contains(&key) || key.starts_with("統計:人口") {
+        return Some(if lang == "ja" { "人口" } else { "Population" }.to_string());
+    }
+    if key.starts_with("GDP") || key.starts_with("gdp") {
+        return Some("GDP".to_string());
+    }
+    None
+}
+
+/// 国・都道府県フィールドの構造化:
+/// 肩書＋氏名の対、面積値＋順位→統計、人口値＋統計年＋順位→統計（年）、
+/// 人口密度値→人口密度、水面積率の%補完。平坦な面積/人口も統計行へ寄せる。
+fn structure_country_fields(mut fields: Vec<(String, String, usize)>, lang: &str)
+    -> Vec<(String, String, usize)> {
+    let take = |fields: &mut Vec<(String, String, usize)>, keys: &[&str]|
+        -> Option<(String, usize)> {
+        let pos = fields.iter().position(|(k, _, _)| keys.contains(&k.as_str()))?;
+        let (_, v, i) = fields.remove(pos);
+        Some((v, i))
+    };
+    // 肩書＋氏名（元首等肩書/元首等氏名、首相等肩書/首相等氏名、議長等…）
+    let title_keys: Vec<String> = fields.iter()
+        .filter(|(k, _, _)| k.ends_with("肩書"))
+        .map(|(k, _, _)| k.clone()).collect();
+    for tk in title_keys {
+        let name_key = format!("{}氏名", tk.trim_end_matches("肩書"));
+        if let (Some((title, i)), Some((person, _))) = (
+            take(&mut fields, &[&tk]), take(&mut fields, &[&name_key])) {
+            fields.push((format!("肩書ラベル:{}", plain_field_text(&title)),
+                         person, i));
+        }
+    }
+    // leader_titleN + leader_nameN（英語版形式）
+    for n in 1..=5 {
+        let tk = format!("leader_title{n}");
+        let nk = format!("leader_name{n}");
+        if let (Some((title, i)), Some((person, _))) = (
+            take(&mut fields, &[&tk]), take(&mut fields, &[&nk])) {
+            fields.push((format!("肩書ラベル:{}", plain_field_text(&title)),
+                         person, i));
+        }
+    }
+    // 面積: 面積値＋面積順位 → 統計 | 値km²（順位位）
+    if let Some((value, i)) = take(&mut fields,
+        &["面積値", "area_value"]) {
+        let rank = take(&mut fields, &["面積順位", "area_rank"]);
+        let _ = take(&mut fields, &["面積大きさ", "area_magnitude"]);
+        let mut text = value.trim().to_string();
+        if !text.contains("km") && !text.contains("平方") {
+            text.push_str("km²");
+        }
+        if let Some((r, _)) = rank {
+            text.push_str(&format!("（{}位）", r.trim()));
+        }
+        fields.push(("統計:面積".to_string(), text, i));
+    } else {
+        // 平坦な面積も統計行へ（帯見出し「面積」＋「統計」行が本家形式）
+        if let Some(pos) = fields.iter().position(|(k, _, _)| k == "面積") {
+            fields[pos].0 = "統計:面積".to_string();
+        }
+        let _ = take(&mut fields, &["面積順位", "area_rank", "面積大きさ"]);
+    }
+    // 水面積率: 数値だけなら%を補う
+    if let Some(pos) = fields.iter().position(|(k, _, _)| k == "水面積率") {
+        let v = fields[pos].1.trim().to_string();
+        if v.chars().all(|c| c.is_ascii_digit() || c == '.') && !v.is_empty() {
+            fields[pos].1 = format!("{v}%");
+        }
+    }
+    // 人口: 人口値＋人口統計年＋人口順位 → 統計（年年） | 値人（順位位）
+    if let Some((value, i)) = take(&mut fields, &["人口値", "population_value"]) {
+        let year = take(&mut fields, &["人口統計年", "population_estimate_year"]);
+        let rank = take(&mut fields, &["人口順位", "population_estimate_rank"]);
+        let _ = take(&mut fields, &["人口大きさ", "population_magnitude"]);
+        let mut text = value.trim().to_string();
+        if lang == "ja" && !text.ends_with('人') && !text.contains("人") {
+            text.push('人');
+        }
+        if let Some((r, _)) = rank {
+            text.push_str(&format!("（{}位）", r.trim()));
+        }
+        let label = match year {
+            Some((y, _)) => format!("統計:人口（{}年）", y.trim().trim_end_matches('年')),
+            None => "統計:人口".to_string(),
+        };
+        fields.push((label, text, i));
+    } else {
+        if let Some(pos) = fields.iter()
+            .position(|(k, _, _)| k == "人口" || k == "総人口") {
+            fields[pos].0 = "統計:人口".to_string();
+        }
+        let _ = take(&mut fields,
+            &["人口順位", "人口大きさ", "人口統計年"]);
+    }
+    // 人口密度値 → 人口密度（単位補完）
+    if let Some((value, i)) = take(&mut fields,
+        &["人口密度値", "population_density_value"]) {
+        let mut text = value.trim().to_string();
+        if !text.contains("人/km") && !text.contains("/km") {
+            text.push_str("人/km²");
+        }
+        fields.push(("人口密度".to_string(), text, i));
+    }
+    fields
+}
+
+/// Chembox平坦フィールドの所属節（識別情報/性質/構造/熱化学/危険性/関連）。
+fn chembox_section_of(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "CASNo" | "CAS登録番号" | "PubChem" | "ChemSpiderID" | "ChEBI" | "ChEMBL"
+        | "DrugBank" | "KEGG" | "SMILES" | "InChI" | "InChIKey" | "UNII"
+        | "EINECS" | "EC_number" | "Abbreviations" | "略称" => "Identifiers",
+        "Formula" | "化学式" | "MolarMass" | "モル質量" | "Appearance" | "外観"
+        | "Density" | "密度" | "MeltingPt" | "融点" | "BoilingPt" | "沸点"
+        | "Solubility" | "溶解度" | "VaporPressure" | "蒸気圧" | "pKa"
+        | "RefractiveIndex" | "屈折率" | "Viscosity" | "粘度" => "Properties",
+        "CrystalStruct" | "結晶構造" | "SpaceGroup" | "空間群" | "PointGroup"
+        | "点群" | "Coordination" | "配位" | "MolShape" | "分子形状"
+        | "Dipole" | "双極子" => "Structure",
+        "DeltaHf" | "DeltaHc" | "DeltaGf" | "Entropy" | "エントロピー"
+        | "HeatCapacity" | "熱容量" => "Thermochemistry",
+        "MainHazards" | "主な危険性" | "FlashPt" | "引火点" | "AutoignitionPt"
+        | "発火点" | "LD50" | "LC50" | "NFPA-F" | "NFPA-H" | "NFPA-R" | "NFPA-S"
+        | "GHSPictograms" | "HPhrases" | "PPhrases" | "危険性" => "Hazards",
+        "OtherAnions" | "OtherCations" | "OtherCompounds" | "OtherFunction"
+        | "関連物質" => "Related",
+        _ => return None,
+    })
+}
+
+fn chembox_section_label(ctx: &RenderCtx, section: &str) -> String {
+    module_header_text(ctx, &format!("Chembox {section}"), &TArgs::default())
+        .unwrap_or_else(|| section.to_string())
+}
+
+/// モジュール値（{{Chembox Identifiers|…}} / {{Infobox animanga/Manga|…}} 等）を
+/// 帯見出し＋ラベル行へ展開。未知形式は全幅行として落とさない。
+fn module_rows(ctx: &RenderCtx, value: &str) -> Vec<InfoboxRow> {
+    let t = value.trim();
+    if t.starts_with("{{") {
+        if let Some(end) = ssr_template_end(t) {
+            let inner = &t[2..end - 2];
+            let parts = ssr_split_template_parts(inner);
+            let raw_name = parts.first().map(|s| s.trim()).unwrap_or("");
+            let name = canonical_template(raw_name);
+            if name.starts_with("Chembox ") || name.starts_with("Infobox animanga/") {
+                let args = parse_targs(&parts[1.min(parts.len())..]);
+                let mut rows = Vec::new();
+                if let Some(header) = module_header_text(ctx, &name, &args) {
+                    rows.push(InfoboxRow::Header(header));
+                }
+                // モジュール内行は通常Infobox行構築を再利用（画像・色等は除外済み）
+                rows.extend(infobox_rows(ctx, &name, &args));
+                // 残り（モジュール後に続くテキスト）も落とさない
+                let rest = t[end..].trim();
+                if !rest.is_empty() {
+                    rows.push(InfoboxRow::Full(rest.to_string()));
+                }
+                return rows;
+            }
+        }
+    }
+    vec![InfoboxRow::Full(value.to_string())]
 }
 
 /// 軍事紛争Infoboxの旧形式（交戦勢力「A 対 B」等）を正式フィールドへ分解。
@@ -2137,7 +3001,23 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
             "territory" => Some("領土の変化"),
             _ => None,
         };
-        if let Some(v) = get(key).or_else(|| legacy.and_then(get)) {
+        // 場所行には coordinates を続けて表示（本家: Location {{{place}}}{{{coordinates}}}）
+        let place_value;
+        let value = if *key == "place" {
+            let coords = get("coordinates").or_else(|| get("座標"));
+            match (get(key).or_else(|| legacy.and_then(get)), coords) {
+                (Some(place), Some(coords)) => {
+                    place_value = format!("{place} {coords}");
+                    Some(place_value.as_str())
+                }
+                (Some(place), None) => Some(place),
+                (None, Some(coords)) => Some(coords),
+                (None, None) => None,
+            }
+        } else {
+            get(key).or_else(|| legacy.and_then(get))
+        };
+        if let Some(v) = value {
             let label = if ja { ja_label } else { en_label };
             // 本家はラベル列が狭い（対比列の50%に引っ張られない）ため全幅セル内で並べる
             s.push_str(&format!(
@@ -2170,6 +3050,7 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
     // 残りフィールドは通常行（notes は本家どおり備考として末尾）
     const MILITARY_KEYS: &[&str] = &[
         "partof", "date", "place", "casus", "result", "status", "territory", "notes",
+        "coordinates", "座標",
         "combatant1", "combatant2", "combatant3",
         "commander1", "commander2", "commander3",
         "strength1", "strength2", "strength3",
@@ -3791,6 +4672,155 @@ mod render_tests {
         let html = render_blocks(&ctx(),
             "{{Infobox軍事紛争|期間=1904年|交戦勢力=日本 対 ロシア帝国|結果=日本の勝利}}\n\n本文。");
         assert!(html.contains("<td class=\"infobox-col\">日本</td><td class=\"infobox-col\">ロシア帝国</td>"), "{html}");
+    }
+
+    #[test]
+    fn country_infobox_structure_and_emblems() {
+        // 本家 基礎情報 国: 国旗+国章横並び、政府/面積/人口の帯、統計行
+        let mut c = ctx();
+        c.title = "日本".into();
+        c.files = vec![
+            SsrFile { filename: "Flag of Japan.svg".into(), caption: "".into(),
+                url: "/blobs/flag.svg".into(), width: None, height: None,
+                placement: "infobox".into() },
+            SsrFile { filename: "Imperial Seal.svg".into(), caption: "".into(),
+                url: "/blobs/seal.svg".into(), width: None, height: None,
+                placement: "infobox".into() },
+        ];
+        let html = render_blocks(&c,
+            "{{基礎情報 国|日本語国名=日本国|国旗画像=Flag of Japan.svg|国章画像=[[File:Imperial Seal.svg|85px|菊]]|国章リンク=[[日本の国章|国章（慣例上）]]|公用語=日本語|首都=[[東京]]|元首等肩書=[[天皇]]|元首等氏名=徳仁|首相等肩書=内閣総理大臣|首相等氏名=高市早苗|面積順位=62|面積値=377,975.64|水面積率=0.8|人口統計年=2025|人口順位=12|人口値=1億2326万8000|人口密度値=333.7|通貨=円}}\n\n本文。");
+        assert!(html.contains("infobox-emblems"), "{html}");
+        assert_eq!(html.matches("infobox-emblem\"").count(), 2, "{html}");
+        assert!(html.contains("width=\"125\""), "{html}");
+        assert!(html.contains("width=\"85\""), "{html}");
+        assert!(html.contains("国章（慣例上）"), "{html}");
+        for header in ["政府", "面積", "人口"] {
+            assert!(html.contains(&format!(
+                "<th colspan=\"2\" class=\"infobox-header\">{header}</th>")), "{header}: {html}");
+        }
+        assert!(html.contains("<th scope=\"row\">天皇</th><td>徳仁</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">内閣総理大臣</th><td>高市早苗</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">統計</th><td>377,975.64km²（62位）</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">水面積率</th><td>0.8%</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">統計（2025年）</th><td>1億2326万8000人（12位）</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">人口密度</th><td>333.7人/km²</td>"), "{html}");
+        // 政府帯は面積帯より前、面積帯は人口帯より前
+        let pos = |n: &str| html.find(n).unwrap();
+        assert!(pos(">政府<") < pos(">面積<") && pos(">面積<") < pos(">人口<"), "{html}");
+        assert!(!html.contains("面積値"), "{html}");
+        assert!(!html.contains("元首等肩書"), "{html}");
+    }
+
+    #[test]
+    fn prefecture_infobox_structure() {
+        let mut c = ctx();
+        c.title = "東京都".into();
+        let html = render_blocks(&c,
+            "{{基礎情報 都道府県|都道府県名=東京都|区分=都|面積=2,199.94km²|人口=14,295,440人|人口密度=6,498人/km²|知事=小池百合子|所在地=新宿区}}\n\n本文。");
+        assert!(html.contains(">面積<"), "{html}");
+        assert!(html.contains(">人口<"), "{html}");
+        assert!(html.contains(">東京都庁<"), "{html}");
+        assert!(html.contains("<th scope=\"row\">統計</th><td>2,199.94km²</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">知事</th><td>小池百合子</td>"), "{html}");
+    }
+
+    #[test]
+    fn taxobox_and_language_colors() {
+        // 生物: 界別色（動物界 rgb(235,235,210)、植物界 rgb(180,250,180)、菌界 rgb(145,250,250)）
+        let html = render_blocks(&ctx(),
+            "{{生物分類表|界=[[動物界]]|門=脊索動物門|学名=Homo sapiens}}\n\n本文。");
+        assert!(html.contains("--infobox-tint:rgb(235,235,210)"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox生物|界=植物界|門=被子植物門}}\n\n本文。");
+        assert!(html.contains("--infobox-tint:rgb(180,250,180)"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox生物|regnum=Fungi|phylum=担子菌門}}\n\n本文。");
+        assert!(html.contains("--infobox-tint:rgb(145,250,250)"), "{html}");
+        // 言語: familycolor 語族色＋fam階段
+        let html = render_blocks(&ctx(),
+            "{{Infobox language|name=英語|familycolor=Indo-European|fam2=ゲルマン語派|fam3=西ゲルマン語群|states=イギリス|speakers=3億人}}\n\n本文。");
+        assert!(html.contains("--infobox-tint:#c9ffd9"), "{html}");
+        assert!(html.contains("言語系統"), "{html}");
+        assert!(html.contains("ゲルマン語派"), "{html}");
+        assert!(!html.contains("familycolor"), "{html}");
+        assert!(!html.contains("fam2"), "{html}");
+        // 日本語語族名でも判定できる
+        let html = render_blocks(&ctx(),
+            "{{Infobox言語|名前=日本語|語族=孤立した言語|話者数=1億人}}\n\n本文。");
+        assert!(html.contains("--infobox-tint:#dddddd"), "{html}");
+    }
+
+    #[test]
+    fn station_and_route_color_bands() {
+        // 駅情報: 社色がタイトル帯、文字色と対
+        let html = render_blocks(&ctx(),
+            "{{駅情報|社色=#f77321|文字色=#fff|駅名=清水駅|所属路線=東海道本線|所在地=静岡市|駅構造=地上駅|ホーム=1面2線|開業年月日=1889年}}\n\n本文。");
+        assert!(html.contains("infobox-title-band"), "{html}");
+        assert!(html.contains("background:#f77321;color:#fff"), "{html}");
+        assert!(html.contains("<th scope=\"row\">所属路線</th>"), "{html}");
+        assert!(!html.contains("社色"), "{html}");
+        // 社色と路線色が両方あれば路線色帯が別行
+        let html = render_blocks(&ctx(),
+            "{{Infobox駅|社色=#008000|路線色=#ff0000|駅名=テスト駅}}\n\n本文。");
+        assert!(html.contains("infobox-colorband\" style=\"background:#ff0000\""), "{html}");
+        // 路線: 上下に路線色帯
+        let html = render_blocks(&ctx(),
+            "{{Infobox鉄道路線|路線名=山手線|路線色=#80c241|起点=東京駅|終点=東京駅}}\n\n本文。");
+        assert_eq!(html.matches("infobox-colorband").count(), 2, "{html}");
+        // 不正な色指定は style へ入れない
+        let html = render_blocks(&ctx(),
+            "{{駅情報|社色=red;position:fixed|駅名=悪意駅}}\n\n本文。");
+        assert!(!html.contains("position:fixed"), "{html}");
+    }
+
+    #[test]
+    fn chembox_and_animanga_modules() {
+        // Chembox Sectionモジュール: 識別情報/性質/危険性の帯＋ラベル変換
+        let html = render_blocks(&ctx(),
+            "{{Chembox|IUPACName=Azane|Section1={{Chembox Identifiers|CASNo=7664-41-7|PubChem=222}}|Section2={{Chembox Properties|Formula=NH3|MolarMass=17.031 g/mol|Density=0.86 kg/m3}}|Section3={{Chembox Hazards|MainHazards=有毒|FlashPt=可燃性ガス}}}}\n\n本文。");
+        for header in ["識別情報", "性質", "危険性"] {
+            assert!(html.contains(&format!(
+                "<th colspan=\"2\" class=\"infobox-header\">{header}</th>")), "{header}: {html}");
+        }
+        assert!(html.contains("<th scope=\"row\">IUPAC名</th><td>Azane</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">CAS登録番号</th><td>7664-41-7</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">化学式</th><td>NH3</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">モル質量</th>"), "{html}");
+        assert!(!html.contains("Section1"), "{html}");
+        assert!(!html.contains("Chembox Identifiers"), "{html}");
+        // 平坦形式も節へ振り分ける
+        let html = render_blocks(&ctx(),
+            "{{Infobox化学物質|CASNo=7732-18-5|Formula=H2O|BoilingPt=100°C}}\n\n本文。");
+        assert!(html.contains(">識別情報<"), "{html}");
+        assert!(html.contains(">性質<"), "{html}");
+        // animangaモジュール: Header＋Manga＋Anime＋Footer
+        let html = render_blocks(&ctx(),
+            "{{Infobox animanga/Header|name=テスト作品|genre=少年漫画|creator=作者A}}\n{{Infobox animanga/Manga|author=作者A|publisher=出版社|magazine=週刊誌|demographic=少年|volumes=10巻}}\n{{Infobox animanga/Anime|director=監督B|studio=制作会社|episodes=12話}}\n{{Infobox animanga/Footer}}\n\n本文。");
+        assert!(html.contains("infobox-module"), "{html}");
+        assert!(html.contains(">テスト作品<"), "{html}");
+        assert!(html.contains(">漫画<"), "{html}");
+        assert!(html.contains(">アニメ<"), "{html}");
+        assert!(html.contains("出版社"), "{html}");
+        assert!(!html.contains("animanga"), "{html}");
+    }
+
+    #[test]
+    fn military_map_and_coordinates() {
+        // map_type＋coordinates: Infobox内に位置図、場所行に座標
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=テストの戦い|date=1600年|place=関ヶ原|coordinates={{coord|35|22|N|136|28|E|display=inline,title}}|map_type=日本|map_caption=日本における位置|result=勝利|combatant1=A|combatant2=B}}\n\n本文。");
+        assert!(html.contains("infobox-map"), "{html}");
+        assert!(html.contains("tile.openstreetmap.de/6/"), "{html}");
+        assert!(html.contains("日本における位置"), "{html}");
+        assert!(html.contains("関ヶ原"), "{html}");
+        assert!(html.contains("北緯35"), "{html}");
+        assert!(!html.contains("map_type"), "{html}");
+        assert!(!html.contains("coordinates"), "{html}");
+        // 座標なし・map_typeのみ: キャプション行として残す
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=X|map_type=Scotland|combatant1=A|combatant2=B}}\n\n本文。");
+        assert!(html.contains("Scotlandにおける位置"), "{html}");
+        assert!(!html.contains("tile.openstreetmap"), "{html}");
     }
 
     #[test]

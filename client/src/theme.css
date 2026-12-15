@@ -973,6 +973,34 @@ header {
 .mw-parser-output.ssr-body table.infobox.infobox-child {
   float: none; width: 100%; margin: 0; border: none;
 }
+/* 国旗＋国章の横並び（本家 基礎情報 国）。各セルに画像＋下に国旗/国章ラベル */
+.mw-parser-output.ssr-body table.infobox .infobox-emblems {
+  display: flex; justify-content: center; align-items: flex-start; gap: 1em;
+}
+.mw-parser-output.ssr-body table.infobox .infobox-emblem { text-align: center; }
+.mw-parser-output.ssr-body table.infobox .infobox-emblem img {
+  display: block; margin: 0 auto; max-width: 100%; height: auto;
+}
+/* 駅の社色帯・路線の路線色帯。実色はインライン指定で、ダークでも本家色のまま
+   （文字色は対で指定済みなので可読性は保たれる） */
+.mw-parser-output.ssr-body table.infobox .infobox-title-band { text-align: center; }
+.mw-parser-output.ssr-body table.infobox .infobox-title-band a { color: inherit; }
+.mw-parser-output.ssr-body table.infobox .infobox-colorband {
+  height: 0.45em; padding: 0; border: none;
+}
+/* Chembox節・animangaモジュールの帯見出し */
+.mw-parser-output.ssr-body table.infobox .infobox-header-module {
+  background: var(--infobox-head); text-align: center;
+}
+.mw-parser-output.ssr-body table.infobox.infobox-module { clear: right; }
+/* 戦争Infobox内の位置図（OSMタイル）。箱幅に収め、浮動させない */
+.mw-parser-output.ssr-body table.infobox .infobox-map { text-align: center; }
+.mw-parser-output.ssr-body table.infobox .infobox-map figure.thumb {
+  float: none; margin: 0 auto; max-width: 100%;
+}
+.mw-parser-output.ssr-body table.infobox .infobox-map .osm-map {
+  max-width: 100%; margin: 0 auto;
+}
 /* 図版の配置（CSSのみでモバイル全幅化） */
 .mw-parser-output.ssr-body figure.thumb.tleft { float: left; clear: left; margin: 0.5em 1.5em 1em 0; }
 .mw-parser-output.ssr-body figure.thumb.tcenter {
