@@ -3688,9 +3688,25 @@ fn sfn_label(parts: &[String], lang: &str, paren_year: bool)
     let year_idx = positional.iter().position(|p| is_year(p))
         .unwrap_or(positional.len().saturating_sub(1));
     if year_idx == 0 { return None; }
-    let authors: Vec<String> = positional[..year_idx].iter().take(4).cloned().collect();
+    let mut authors: Vec<String> = positional[..year_idx].iter().take(4).cloned().collect();
     let year = positional[year_idx].clone();
-    let joined = if lang == "ja" {
+    // 明示的な et al. / ほか トークン（{{sfn|Smith|et al.|2020}}）
+    let explicit_etal = authors.last().map(|a| {
+        a.eq_ignore_ascii_case("et al.") || a.eq_ignore_ascii_case("et al")
+            || a == "ほか" || a == "他"
+    }).unwrap_or(false);
+    if explicit_etal { authors.pop(); }
+    if authors.is_empty() { return None; }
+    // 本家sfn: 著者4人（または et al. 明示）は「第一著者 et al.」に省略する。
+    // CITEREF ID は省略前の全著者で作る（cite ref=harv のアンカーと一致させる）。
+    let etal = explicit_etal || authors.len() >= 4;
+    let joined = if etal {
+        if lang == "ja" {
+            format!("{}ほか", authors[0])
+        } else {
+            format!("{} et al.", authors[0])
+        }
+    } else if lang == "ja" {
         authors.join("・")
     } else if authors.len() > 1 {
         let (last, rest) = authors.split_last().unwrap();
@@ -3715,6 +3731,190 @@ fn sfn_label(parts: &[String], lang: &str, paren_year: bool)
     let id = citeref_id(&authors, &year);
     let key = format!("{id}|{label}");
     Some((label, id, key))
+}
+
+/// COinSメタデータ用にWiki記法を素テキスト化する。
+fn coins_plain(v: &str) -> String {
+    let mut t = v.to_string();
+    // [[対象|ラベル]] → ラベル、[[対象]] → 対象
+    for _ in 0..4 {
+        let Some(start) = t.find("[[") else { break };
+        let Some(end) = t[start..].find("]]") else { break };
+        let inner = &t[start + 2..start + end];
+        let label = inner.rsplit('|').next().unwrap_or(inner).to_string();
+        t = format!("{}{}{}", &t[..start], label, &t[start + end + 2..]);
+    }
+    t = t.replace("'''", "").replace("''", "");
+    // HTMLタグ除去
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in t.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.trim().to_string()
+}
+
+/// COinS値のURIエンコード（空白は +、他は %XX）。
+fn coins_encode(v: &str) -> String {
+    let mut out = String::new();
+    for b in v.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9'
+            | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// CS1のCOinS（Z3988）メタデータspan。本家 Module:Citation/CS1/COinS の
+/// 種別ごとの rft_val_fmt / genre / フィールド対応に従う。
+#[allow(clippy::too_many_arguments)]
+fn cite_coins(kind: &str, parts: &[String], authors: &[String],
+              title: &Option<String>, chapter: &Option<String>,
+              date: &Option<String>, publisher: &Option<String>,
+              location: &Option<String>, pages: &Option<String>,
+              volume: &Option<String>, issue: &Option<String>,
+              series: &Option<String>, edition: &Option<String>,
+              url: &Option<String>) -> String {
+    let get = |keys: &[&str]| cite_arg(parts, keys);
+    let mut kv: Vec<(String, String)> = vec![
+        ("ctx_ver".into(), "Z39.88-2004".into()),
+    ];
+    let mut push = |kv: &mut Vec<(String, String)>, k: &str, v: &Option<String>| {
+        if let Some(v) = v {
+            let v = coins_plain(v);
+            if !v.is_empty() { kv.push((k.to_string(), v)); }
+        }
+    };
+    let periodical = get(&["journal", "magazine", "newspaper", "work",
+                            "website", "encyclopedia", "dictionary",
+                            "book-title", "会議録名", "事典名"]);
+    let (fmt, genre) = match kind {
+        "journal" | "magazine" | "news" | "newspaper" | "arxiv" => {
+            ("journal", "article")
+        }
+        "conference" => ("journal", "proceeding"),
+        "book" | "encyclopedia" | "dictionary" => {
+            ("book", if chapter.is_some() { "bookitem" } else { "book" })
+        }
+        "report" | "tech report" | "technical report" => ("book", "report"),
+        "thesis" => ("dissertation", ""),
+        "patent" => ("patent", ""),
+        _ => ("dc", "unknown"),
+    };
+    kv.push(("rft_val_fmt".into(),
+             format!("info:ofi/fmt:kev:mtx:{fmt}")));
+    if !genre.is_empty() {
+        kv.push(("rft.genre".into(), genre.to_string()));
+    }
+    for a in authors {
+        let a = coins_plain(a);
+        if !a.is_empty() {
+            kv.push(((if fmt == "dc" { "rft.creator" } else { "rft.au" })
+                     .to_string(), a));
+        }
+    }
+    match fmt {
+        "journal" => {
+            push(&mut kv, "rft.atitle",
+                 &chapter.clone().or_else(|| title.clone()));
+            push(&mut kv, "rft.jtitle", &periodical);
+            push(&mut kv, "rft.volume", volume);
+            push(&mut kv, "rft.issue", issue);
+            push(&mut kv, "rft.issn", &get(&["issn", "ISSN"]));
+            push(&mut kv, "rft.eissn", &get(&["eissn", "eISSN"]));
+        }
+        "book" => {
+            push(&mut kv, "rft.atitle", chapter);
+            push(&mut kv, "rft.btitle",
+                 &periodical.clone().filter(|_| chapter.is_some())
+                     .or_else(|| title.clone()));
+            push(&mut kv, "rft.pub", publisher);
+            push(&mut kv, "rft.place", location);
+            push(&mut kv, "rft.edition", edition);
+            push(&mut kv, "rft.series", series);
+            push(&mut kv, "rft.volume", volume);
+            push(&mut kv, "rft.isbn", &get(&["isbn", "ISBN"]));
+            push(&mut kv, "rft.issn", &get(&["issn", "ISSN"]));
+        }
+        "dissertation" => {
+            push(&mut kv, "rft.title", title);
+            push(&mut kv, "rft.degree", &get(&["type", "degree"]));
+            push(&mut kv, "rft.inst",
+                 &get(&["university", "institution", "school"]));
+        }
+        "patent" => {
+            push(&mut kv, "rft.title", title);
+            push(&mut kv, "rft.applnumber",
+                 &get(&["number", "patent-number"]));
+            push(&mut kv, "rft.country", &get(&["country", "国"]));
+        }
+        _ => {
+            push(&mut kv, "rft.title",
+                 &title.clone().or_else(|| chapter.clone()));
+            push(&mut kv, "rft.publisher", publisher);
+            push(&mut kv, "dc.language", &get(&["language", "言語"]));
+            push(&mut kv, "rft.identifier", url);
+        }
+    }
+    // ページ範囲は spage/epage に分ける
+    if let Some(pg) = pages {
+        let pg = coins_plain(pg);
+        let (sp, ep) = match pg.split_once(['-', '–', '—']) {
+            Some((a, b)) => (a.trim().to_string(), Some(b.trim().to_string())),
+            None => (pg, None),
+        };
+        if !sp.is_empty() { kv.push(("rft.spage".into(), sp)); }
+        if let Some(ep) = ep.filter(|e| !e.is_empty()) {
+            kv.push(("rft.epage".into(), ep));
+        }
+    }
+    push(&mut kv, "rft.date", date);
+    if let Some(doi) = get(&["doi", "DOI"]) {
+        kv.push(("rft_id".into(), format!("info:doi/{}", coins_plain(&doi))));
+    }
+    if let Some(pmid) = get(&["pmid", "PMID"]) {
+        kv.push(("rft_id".into(), format!("info:pmid/{}", coins_plain(&pmid))));
+    }
+    if kv.len() <= 2 { return String::new(); }
+    let title_attr = kv.iter()
+        .map(|(k, v)| format!("{k}={}", coins_encode(v)))
+        .collect::<Vec<_>>().join("&");
+    format!("<span class=\"Z3988\" title=\"{title_attr}\"></span>")
+}
+
+/// display-authors 等による人名省略（et al.）と name-list-style の結合。
+fn cite_join_people(people: &[String], display: Option<&str>,
+                    name_list_style: Option<&str>, last_amp: bool) -> String {
+    let mut shown: Vec<String> = people.to_vec();
+    let mut etal = false;
+    if let Some(d) = display {
+        if d.eq_ignore_ascii_case("etal") {
+            if shown.len() > 1 { shown.truncate(1); etal = true; }
+        } else if let Ok(n) = d.parse::<usize>() {
+            if n >= 1 && shown.len() > n { shown.truncate(n); etal = true; }
+        }
+    }
+    let joined = match name_list_style {
+        Some("vancouver") => shown.join("; "),
+        Some("amp") if shown.len() > 1 => {
+            let (last, rest) = shown.split_last().unwrap();
+            format!("{} & {}", rest.join("、"), last)
+        }
+        _ if last_amp && shown.len() > 1 => {
+            let (last, rest) = shown.split_last().unwrap();
+            format!("{} & {}", rest.join("、"), last)
+        }
+        _ => shown.join("、"),
+    };
+    if etal { format!("{joined} et al.") } else { joined }
 }
 
 /// {{cite web|title=…|url=…}} 等を参考文献1行分のテキストへ。
@@ -3746,6 +3946,21 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
     let title = get(&["title", "題名"]);
     let chapter = get(&["chapter", "contribution", "entry", "section", "article", "章", "項目"]);
     let url = get(&["url", "chapter-url"]);
+    // url-status: archive-url がある場合、live 以外（dead既定/deviated/
+    // unfit/usurped）は題名リンク先をアーカイブにする（本家CS1）。
+    let archive_url = get(&["archive-url", "archive_url", "archiveurl"]);
+    let url_status = get(&["url-status", "url_status"])
+        .map(|v| v.to_lowercase())
+        .unwrap_or_else(|| if archive_url.is_some() {
+            "dead".to_string()
+        } else {
+            String::new()
+        });
+    let title_url = if archive_url.is_some() && url_status != "live" {
+        archive_url.clone()
+    } else {
+        url.clone()
+    };
     let date = get(&["date", "year", "年月日", "発行年"]);
     let publisher = get(&["publisher", "出版社", "発行元"]);
     let location = get(&["location", "publication-place", "place", "出版地", "発行地"]);
@@ -3756,10 +3971,35 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
     let edition = get(&["edition", "版"]);
     let work = get(&["work", "website", "site"]);
 
+    // author-mask: 第一著者を伏せ字にする（数値は幅指定として ―― を使う）
+    if let Some(mask) = get(&["author-mask"]) {
+        if !authors.is_empty() {
+            authors[0] = if mask.chars().all(|c| c.is_ascii_digit() || c == '.') {
+                "――".to_string()
+            } else {
+                mask
+            };
+        }
+    }
+    let name_list_style = get(&["name-list-style"]);
+    let last_amp = get(&["last-author-amp"]).map(|v| v == "yes" || v == "y")
+        .unwrap_or(false);
     let mut out: Vec<String> = Vec::new();
-    if !authors.is_empty() { out.push(authors.join("、")); }
-    if !editors.is_empty() { out.push(format!("{}編", editors.join("、"))); }
-    if !translators.is_empty() { out.push(format!("{}訳", translators.join("、"))); }
+    if !authors.is_empty() {
+        out.push(cite_join_people(&authors,
+            get(&["display-authors"]).as_deref(),
+            name_list_style.as_deref(), last_amp));
+    }
+    if !editors.is_empty() {
+        out.push(format!("{}編", cite_join_people(&editors,
+            get(&["display-editors"]).as_deref(),
+            name_list_style.as_deref(), last_amp)));
+    }
+    if !translators.is_empty() {
+        out.push(format!("{}訳", cite_join_people(&translators,
+            get(&["display-translators"]).as_deref(),
+            name_list_style.as_deref(), last_amp)));
+    }
 
     let linked = |t: &str, bracket: (&str, &str), href: &Option<String>| -> String {
         match href {
@@ -3773,7 +4013,10 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
     };
     let push_title = |out: &mut Vec<String>, bracket: (&str, &str)| {
         if let Some(t) = &title {
-            let mut s = linked(t, bracket, &url);
+            let mut s = linked(t, bracket, &title_url);
+            if let Some(f) = get(&["format"]) {
+                s.push_str(&format!("（{f}）"));
+            }
             if let Some(tt) = get(&["trans-title", "trans-chapter"]) {
                 s.push_str(&format!("（{tt}）"));
             }
@@ -4010,7 +4253,10 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
             push_chapter(&mut out);
             match (&title, &url) {
                 (Some(t), Some(_)) => {
-                    let mut s = linked(t, ("", ""), &url);
+                    let mut s = linked(t, ("", ""), &title_url);
+                    if let Some(f) = get(&["format"]) {
+                        s.push_str(&format!("（{f}）"));
+                    }
                     if let Some(tt) = get(&["trans-title"]) {
                         s.push_str(&format!("（{tt}）"));
                     }
@@ -4039,19 +4285,39 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
     if let Some(lang) = get(&["language", "言語"]) {
         out.push(format!("（{lang}）"));
     }
-    // アーカイブ・閲覧日（全種別共通）
-    if let Some(a) = get(&["archive-url", "archive_url"]) {
+    // アーカイブ・閲覧日（全種別共通、url-status でオリジナル表示を切替）
+    if let Some(a) = &archive_url {
         if a.starts_with("http") {
             let href = a.replace(' ', "%20").replace(')', "%29");
             let ad = get(&["archive-date", "archive_date"]);
-            match ad {
-                Some(d) => out.push(format!("[アーカイブ]({href})（{d}）")),
-                None => out.push(format!("[アーカイブ]({href})")),
+            let when = ad.map(|d| format!("{d}時点の")).unwrap_or_default();
+            let mut s = match url_status.as_str() {
+                // live: 題名はオリジナル、アーカイブ側をリンク
+                "live" => format!("{when}オリジナルより[アーカイブ]({href})"),
+                // unfit/usurped: オリジナルへのリンクを抑制
+                "unfit" | "usurped" => {
+                    format!("{when}オリジナルよりアーカイブ")
+                }
+                // dead/deviated: 題名はアーカイブ、オリジナルをリンクで残す
+                _ => match &url {
+                    Some(u) if u.starts_with("http") => {
+                        let uh = u.replace(' ', "%20").replace(')', "%29");
+                        format!("{when}[オリジナル]({uh})よりアーカイブ")
+                    }
+                    _ => format!("{when}オリジナルよりアーカイブ"),
+                },
+            };
+            if let Some(f) = get(&["archive-format"]) {
+                s.push_str(&format!("（{f}）"));
             }
+            out.push(s);
         }
     }
     if let Some(ad) = get(&["access-date", "access_date", "accessdate", "閲覧日"]) {
         out.push(format!("{ad}閲覧"));
+    }
+    if let Some(via) = get(&["via"]) {
+        out.push(format!("{via}経由"));
     }
     // 識別子（落とさない）
     for (keys, label) in [
@@ -4067,13 +4333,28 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
         (&["osti"][..], "OSTI"), (&["rfc"][..], "RFC"),
     ] {
         if let Some(v) = get(keys) {
-            // episode の number 等と重複する id 系は避ける（id単独は出さない）
-            out.push(format!("{label} {v}"));
+            let mut s = format!("{label} {v}");
+            if label == "doi" {
+                if let Some(bd) = get(&["doi-broken-date"]) {
+                    s.push_str(&format!("（リンク切れ：{bd}）"));
+                }
+            }
+            out.push(s);
         }
     }
+    if let Some(id) = get(&["id"]) { out.push(id); }
     if let Some(q) = get(&["quote", "引用"]) { out.push(format!("「{q}」")); }
     if out.is_empty() { return None; }
-    let mut text = format!("{}。", out.join("、"));
+    // postscript: 既定は句点、none で無し、任意文字列で置換（本家CS1）
+    let postscript = match get(&["postscript"]).as_deref() {
+        Some("none") => String::new(),
+        Some(v) => v.to_string(),
+        None => "。".to_string(),
+    };
+    let coins = cite_coins(kind, &parts, &authors, &title, &chapter,
+        &date, &publisher, &location, &pages, &volume, &issue,
+        &series, &edition, &url);
+    let mut text = format!("{}{postscript}{coins}", out.join("、"));
     // ref=harv / ref=CITEREF… は sfn/harv のリンク先アンカーを付ける
     if let Some(r) = get(&["ref"]) {
         let anchor = if r.eq_ignore_ascii_case("harv") {
@@ -4087,13 +4368,25 @@ fn ssr_cite_text(inner: &str) -> Option<String> {
             let who = if !lasts.is_empty() { lasts } else { authors.clone() };
             if who.is_empty() || year4.is_empty() { String::new() }
             else { citeref_id(&who, &year4) }
-        } else if r.starts_with("CITEREF") {
+        } else if r.eq_ignore_ascii_case("none") {
+            String::new()
+        } else if let Some(inner_ref) = r.strip_prefix("{{sfnref|")
+            .and_then(|t| t.strip_suffix("}}")) {
+            // ref={{sfnref|著者…|年}} は CITEREF著者年 アンカー
+            let fake = format!("sfn|{inner_ref}");
+            let ref_parts = ssr_split_template_parts(&fake);
+            sfn_label(&ref_parts, "ja", false)
+                .map(|(_, id, _)| id).unwrap_or_default()
+        } else if r.chars().all(|c| c.is_alphanumeric()
+            || c == '_' || c == '-' || c == '.') {
+            // ref=<任意ID> はそのまま id にする（CITEREF… 含む）
             r.clone()
         } else {
             String::new()
         };
         if !anchor.is_empty()
-            && anchor.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') {
+            && anchor.chars().all(|c| c.is_alphanumeric()
+                || c == '_' || c == '-' || c == '.') {
             text = format!("<span id=\"{anchor}\">{text}</span>");
         }
     }

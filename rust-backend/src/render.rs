@@ -793,8 +793,12 @@ fn render_html_tag(ctx: &RenderCtx, rest: &str) -> Option<(String, usize)> {
                 .filter(|v| !v.is_empty())
                 .map(|v| format!(" class=\"{v}\""))
                 .unwrap_or_default();
+            // title は COinS（Z3988）メタデータ等に必要。値全体をエスケープする
+            let title = ssr_attr(tag_inner, "title")
+                .map(|v| format!(" title=\"{}\"", esc_html(&v)))
+                .unwrap_or_default();
             let tag = if tag_name == "font" { "span" } else { tag_name.as_str() };
-            format!("<{tag}{id}{class}{style}>{}</{tag}>", render_inline(ctx, inner))
+            format!("<{tag}{id}{class}{style}{title}>{}</{tag}>", render_inline(ctx, inner))
         }
         "pre" => format!("<pre>{}</pre>", plain_html(inner)),
         "poem" => format!("<div class=\"poem\">{}</div>",
@@ -7217,6 +7221,58 @@ mod render_tests {
         let html = render_body_only(&en,
             "Text{{efn|a note}}.\n\n{{notelist}}");
         assert!(html.contains("[note 1]"), "{html}");
+    }
+
+    #[test]
+    fn cs1_coins_url_status_display_etal() {
+        // COinS（書籍・雑誌）
+        let html = render_body_only(&ctx(),
+            "主張<ref>{{cite book|last=山田|first=太郎|title=書名|publisher=出版社|location=東京|year=2020|isbn=9784000000000|pages=10-20}}</ref>。\n\n{{reflist}}");
+        assert!(html.contains("class=\"Z3988\""), "{html}");
+        assert!(html.contains("rft_val_fmt=info%3Aofi%2Ffmt%3Akev%3Amtx%3Abook"), "{html}");
+        assert!(html.contains("rft.genre=book"), "{html}");
+        assert!(html.contains("rft.isbn=9784000000000"), "{html}");
+        assert!(html.contains("rft.spage=10"), "{html}");
+        assert!(html.contains("rft.epage=20"), "{html}");
+        let html = render_body_only(&ctx(),
+            "主張<ref>{{cite journal|last=Smith|title=Paper Title|journal=Journal of X|volume=3|issue=2|pages=1-9|year=2021|doi=10.1000/xyz}}</ref>。\n\n{{reflist}}");
+        assert!(html.contains("mtx%3Ajournal"), "{html}");
+        assert!(html.contains("rft.genre=article"), "{html}");
+        assert!(html.contains("rft.jtitle=Journal+of+X"), "{html}");
+        assert!(html.contains("rft_id=info%3Adoi%2F10.1000%2Fxyz"), "{html}");
+        // url-status=dead: 題名はアーカイブ、オリジナルはリンクで残る
+        let html = render_body_only(&ctx(),
+            "主張<ref>{{cite web|title=題名|url=https://example.com/a|archive-url=https://web.archive.org/web/2020/https://example.com/a|archive-date=2020年1月1日|url-status=dead|access-date=2021年2月2日}}</ref>。\n\n{{reflist}}");
+        assert!(html.contains("href=\"https://web.archive.org/web/2020/https://example.com/a\""), "{html}");
+        assert!(html.contains("2020年1月1日時点の"), "{html}");
+        assert!(html.contains("オリジナル</a>よりアーカイブ"), "{html}");
+        // url-status=unfit: オリジナルへのリンク抑制
+        let html = render_body_only(&ctx(),
+            "主張<ref>{{cite web|title=題名|url=https://example.com/a|archive-url=https://web.archive.org/web/2020/https://example.com/a|archive-date=2020年1月1日|url-status=unfit}}</ref>。\n\n{{reflist}}");
+        assert!(!html.contains("href=\"https://example.com/a\""), "{html}");
+        // url-status=live: 題名はオリジナル、アーカイブ側リンク
+        let html = render_body_only(&ctx(),
+            "主張<ref>{{cite web|title=題名|url=https://example.com/a|archive-url=https://web.archive.org/web/2020/https://example.com/a|archive-date=2020年1月1日|url-status=live}}</ref>。\n\n{{reflist}}");
+        assert!(html.contains("href=\"https://example.com/a\""), "{html}");
+        assert!(html.contains("オリジナルより<a"), "{html}");
+        // display-authors / name-list-style / postscript
+        let html = render_body_only(&ctx(),
+            "主張<ref>{{cite book|last1=山田|last2=佐藤|last3=鈴木|last4=田中|display-authors=2|title=書名|year=2020|postscript=none}}</ref>。\n\n{{reflist}}");
+        assert!(html.contains("山田、佐藤 et al."), "{html}");
+        // sfn et al.（著者4人・明示）
+        let mut en = ctx();
+        en.lang = "en".into();
+        let html = render_body_only(&en,
+            "Claim{{sfn|Smith|Jones|Brown|Lee|2020|p=5}}.\n\n{{reflist}}");
+        assert!(html.contains("Smith et al. 2020, p. 5"), "{html}");
+        assert!(html.contains("#CITEREFSmithJonesBrownLee2020"), "{html}");
+        let html = render_body_only(&ctx(),
+            "主張{{sfn|山田|佐藤|鈴木|田中|2020|p=5}}。\n\n{{reflist}}");
+        assert!(html.contains("山田ほか 2020, p. 5"), "{html}");
+        // ref={{sfnref|…}} アンカー
+        let html = render_body_only(&ctx(),
+            "主張<ref>{{cite book|last=山田|title=書名|year=2020|ref={{sfnref|山田|2020}}}}</ref>。\n\n{{reflist}}");
+        assert!(html.contains("id=\"CITEREF山田2020\""), "{html}");
     }
 
     #[test]
