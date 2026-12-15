@@ -4072,6 +4072,24 @@ function revisionHidden(r: ArticleData["revisions"][number]): Required<Pick<Revi
   };
 }
 
+type Revision = ArticleData["revisions"][number];
+/* 版履歴はページネーション前提（getArticle埋め込みは既定50件）。
+   追加取得分とマージし、版番号で重複排除して新しい順に並べる。 */
+function mergeRevisions(base: Revision[], extra: Revision[]): Revision[] {
+  const byVersion = new Map<number, Revision>();
+  for (const r of [...base, ...extra]) byVersion.set(r.version, r);
+  return [...byVersion.values()].sort((x, y) => y.version - x.version);
+}
+async function fetchAllRevisions(slug: string): Promise<Revision[]> {
+  const all: Revision[] = [];
+  for (let offset = 0; ; offset += 1000) {
+    const page = await api.listRevisions({ slug, limit: 1000, offset });
+    all.push(...page.revisions);
+    if (all.length >= page.total || page.revisions.length === 0) break;
+  }
+  return mergeRevisions(all, []);
+}
+
 /* Minerva下部固定バー（モバイルのみ）: 目次 / 履歴 / 言語 / ウォッチ / 共有 */
 function MobileBottomBar({ slug, title, toc, translations, nav, onHistory }: {
   slug: string;
@@ -4199,6 +4217,9 @@ function ArticleView({
   const [diffOld, setDiffOld] = useState<number | null>(null);
   const [diffNew, setDiffNew] = useState<number | null>(null);
   const [showDiff, setShowDiff] = useState(false);
+  const [extraRevisions, setExtraRevisions] = useState<Revision[]>([]);
+  const [loadingRevisions, setLoadingRevisions] = useState(false);
+  useEffect(() => { setExtraRevisions([]); }, [slug]);
   // 目次・タイトル座標は本文文字列ではなくサーバー生成HTMLのDOMから拾う
   const [domMeta, setDomMeta] = useState<DomArticleMeta>({ toc: [], titleCoord: null });
   useEffect(() => { setDomMeta({ toc: [], titleCoord: null }); }, [slug, viewVersion]);
@@ -4258,8 +4279,10 @@ function ArticleView({
   const data: ArticleData = query.data;
   const a = data.article;
   const L = a.language;
+  const revisions = mergeRevisions(data.revisions, extraRevisions);
+  const revisionsTotal = data.revisions_total ?? revisions.length;
   const oldRevision =
-    viewVersion !== null ? data.revisions.find((r) => r.version === viewVersion) : undefined;
+    viewVersion !== null ? revisions.find((r) => r.version === viewVersion) : undefined;
   const oldHidden = oldRevision ? revisionHidden(oldRevision) : null;
   const bodyHidden = Boolean((data as ArticleData & { body_hidden?: boolean }).body_hidden);
   const shownBody = oldHidden?.hidden_text || bodyHidden ? "" : oldRevision?.body ?? data.body;
@@ -4519,14 +4542,14 @@ function ArticleView({
       {tab === "history" && (
         <div className="mt-3">
           <p className="text-[0.95em]">
-            {tr(UI_LANG, "「{0}」の版履歴（全{1}版）。旧版は消えず、ロールバックも新しい版として記録されます。2つの版を選んで「選択した版を比較」を押すと差分が表示されます。", a.title, data.revisions.length)}
+            {tr(UI_LANG, "「{0}」の版履歴（全{1}版）。旧版は消えず、ロールバックも新しい版として記録されます。2つの版を選んで「選択した版を比較」を押すと差分が表示されます。", a.title, revisionsTotal)}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-3">
             <button
               type="button"
               className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[0.92em] font-bold"
               onClick={() => {
-                const sorted = [...data.revisions].sort((x, y) => x.version - y.version);
+                const sorted = [...revisions].sort((x, y) => x.version - y.version);
                 if (diffOld === null) setDiffOld(sorted[0]?.version ?? null);
                 if (diffNew === null) setDiffNew(sorted[sorted.length - 1]?.version ?? null);
                 setShowDiff(true);
@@ -4534,12 +4557,12 @@ function ArticleView({
             >
               {tr(UI_LANG, "選択した版を比較")}
             </button>
-            {data.revisions.length >= 2 && (
+            {revisions.length >= 2 && (
               <button
                 type="button"
                 className="wiki-link text-[0.92em]"
                 onClick={() => {
-                  const sorted = [...data.revisions].sort((x, y) => x.version - y.version);
+                  const sorted = [...revisions].sort((x, y) => x.version - y.version);
                   setDiffOld(sorted[sorted.length - 2]?.version ?? null);
                   setDiffNew(sorted[sorted.length - 1]?.version ?? null);
                   setShowDiff(true);
@@ -4550,13 +4573,14 @@ function ArticleView({
             )}
           </div>
           <ul className="mt-3 space-y-2">
-            {data.revisions.map((r, i) => {
-              const prev = data.revisions[i + 1];
+            {revisions.map((r, i) => {
+              const prev = revisions[i + 1];
               const hid = revisionHidden(r);
-              const bytes = new TextEncoder().encode(r.body).length;
+              const bytes = r.bytes ?? new TextEncoder().encode(r.body).length;
+              const prevBytes = r.prev_bytes ?? (prev ? new TextEncoder().encode(prev.body).length : null);
               const byteDiff = hid.hidden_text || (prev && revisionHidden(prev).hidden_text)
                 ? null
-                : prev ? bytes - new TextEncoder().encode(prev.body).length : null;
+                : prevBytes !== null ? bytes - prevBytes : null;
               return (
               <li key={r.version} className={`flex flex-wrap items-baseline gap-x-2 text-[0.95em] ${hid.hidden ? "text-[var(--dim)]" : ""}`}>
                 <label className="flex items-center gap-1 text-[0.88em] text-[var(--dim)]">
@@ -4564,7 +4588,7 @@ function ArticleView({
                     type="radio"
                     name="diff-old"
                     aria-label={tr(UI_LANG, "版{0}を差分の旧版に選ぶ", r.version)}
-                    checked={(diffOld ?? data.revisions[data.revisions.length - 1]?.version) === r.version}
+                    checked={(diffOld ?? revisions[revisions.length - 1]?.version) === r.version}
                     disabled={hid.hidden_text}
                     onChange={() => setDiffOld(r.version)}
                     className="accent-[var(--accent)]"
@@ -4576,7 +4600,7 @@ function ArticleView({
                     type="radio"
                     name="diff-new"
                     aria-label={tr(UI_LANG, "版{0}を差分の新版に選ぶ", r.version)}
-                    checked={(diffNew ?? data.revisions[0]?.version) === r.version}
+                    checked={(diffNew ?? revisions[0]?.version) === r.version}
                     disabled={hid.hidden_text}
                     onChange={() => setDiffNew(r.version)}
                     className="accent-[var(--accent)]"
@@ -4669,13 +4693,37 @@ function ArticleView({
               );
             })}
           </ul>
+          {revisions.length < revisionsTotal && (
+            <p className="mt-3">
+              <button
+                type="button"
+                className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[0.92em] font-bold"
+                disabled={loadingRevisions}
+                onClick={async () => {
+                  setLoadingRevisions(true);
+                  try {
+                    const page = await api.listRevisions({
+                      slug: a.slug, limit: 50, offset: revisions.length,
+                    });
+                    setExtraRevisions((prev) => mergeRevisions(prev, page.revisions));
+                  } finally {
+                    setLoadingRevisions(false);
+                  }
+                }}
+              >
+                {loadingRevisions
+                  ? tr(UI_LANG, "読み込み中…")
+                  : tr(UI_LANG, "もっと見る（残り{0}件）", revisionsTotal - revisions.length)}
+              </button>
+            </p>
+          )}
           {showDiff &&
             (() => {
-              const sorted = [...data.revisions].sort((x, y) => x.version - y.version);
+              const sorted = [...revisions].sort((x, y) => x.version - y.version);
               const oldV = diffOld ?? sorted[0]?.version;
               const newV = diffNew ?? sorted[sorted.length - 1]?.version;
-              const oldR = data.revisions.find((r) => r.version === oldV);
-              const newR = data.revisions.find((r) => r.version === newV);
+              const oldR = revisions.find((r) => r.version === oldV);
+              const newR = revisions.find((r) => r.version === newV);
               if (!oldR || !newR) return null;
               if (revisionHidden(oldR).hidden_text || revisionHidden(newR).hidden_text)
                 return <p className="mt-4 text-[var(--dim)]">{tr(UI_LANG, "非表示版を含むため差分は表示できません。")}</p>;
@@ -6397,6 +6445,12 @@ function ArticleSpecialView({
     queryFn: () => api.getArticle({ slug: target?.slug ?? "" }),
     enabled: !!target,
   });
+  // 固定リンク・差分・書き出しは全版が要る（埋め込みは既定50件のため追加取得）
+  const allRevisionsQuery = useQuery({
+    queryKey: ["all-revisions", target?.slug ?? ""],
+    queryFn: () => fetchAllRevisions(target?.slug ?? ""),
+    enabled: !!target && ["permalink", "diff", "exportpage"].includes(name),
+  });
   const go = (v: string) => nav.go({ type: "specialPage", name, param: v || undefined });
   const form = (
     <SpecialParamForm
@@ -6456,7 +6510,7 @@ function ArticleSpecialView({
   const url = `${window.location.origin}${wikiPath(target.title)}`;
   if (name === "permalink") {
     const version = Number((param ?? "").split("/")[1] ?? target.version);
-    const rev = data.revisions.find((r) => r.version === version) ?? data.revisions[0];
+    const rev = (allRevisionsQuery.data ?? data.revisions).find((r) => r.version === version) ?? (allRevisionsQuery.data ?? data.revisions)[0];
     if (!rev) return <p>{tr(UI_LANG, "版がありません。")}</p>;
     const permanent = `${url}?oldid=${rev.version}`;
     return (
@@ -6473,7 +6527,7 @@ function ArticleSpecialView({
         </div>
         <h2 className={H2_CLASS}><span>{tr(UI_LANG, "他の版への固定リンク")}</span></h2>
         <ul className="list-disc space-y-1 pl-6">
-          {data.revisions.map((r) => (
+          {(allRevisionsQuery.data ?? data.revisions).map((r) => (
             <li key={r.version}>
               <ALink nav={nav} view={{ type: "specialPage", name: "permalink", param: `${target.title}/${r.version}` }} className="wiki-link">
                 版{r.version}
@@ -6493,8 +6547,8 @@ function ArticleSpecialView({
       : newRaw === "prev" ? Math.max(1, oldV - 1)
       : newRaw === "next" ? oldV + 1
       : Number(newRaw);
-    const oldRev = data.revisions.find((r) => r.version === oldV);
-    const newRev = data.revisions.find((r) => r.version === newV);
+    const oldRev = (allRevisionsQuery.data ?? data.revisions).find((r) => r.version === oldV);
+    const newRev = (allRevisionsQuery.data ?? data.revisions).find((r) => r.version === newV);
     if (!oldRev || !newRev) return <p>{tr(UI_LANG, "指定された版がありません。")}</p>;
     const oldLines = new Set(oldRev.body.split("\n"));
     const newLines = new Set(newRev.body.split("\n"));
@@ -6506,7 +6560,7 @@ function ArticleSpecialView({
           {tr(UI_LANG, "「{0}」版{1}（{2}）と版{3}（{4}）の差分です。", target.title, oldRev.version, oldRev.author, newRev.version, newRev.author)}
         </p>
         <div className="mb-3 flex flex-wrap gap-2 text-[0.92em]">
-          {data.revisions.map((r) => (
+          {(allRevisionsQuery.data ?? data.revisions).map((r) => (
             <button key={r.version} type="button" className="wiki-link" onClick={() => nav.go({ type: "specialPage", name: "diff", param: `${target.title}/${r.version}/${target.version}` })}>
               版{r.version}→最新
             </button>
@@ -6553,7 +6607,7 @@ function ArticleSpecialView({
           ? `# ${target.title}\n\n${plainSummary(target.summary)}\n\n${data.body}\n\n## 参考文献\n${data.sources.map((x) => `- ${x.label}${x.url ? ` ${x.url}` : ""}`).join("\n")}\n`
           : kind === "html"
             ? `<!doctype html>\n<html lang="${target.language}"><head><meta charset="utf-8"><title>${esc(target.title)} - Musepedia</title></head>\n<body><h1>${esc(target.title)}</h1><p>${esc(plainSummary(target.summary))}</p><pre>${esc(data.body)}</pre><p>${tr(UI_LANG, "出典:")} <a href="${url}">${url}</a></p></body></html>\n`
-            : `<?xml version="1.0" encoding="UTF-8"?>\n<mediawiki><page><title>${esc(target.title)}</title><id>${target.id}</id>${data.revisions.map((r) => `<revision><version>${r.version}</version><author>${esc(r.author)}</author><timestamp>${r.created_at}</timestamp><comment>${esc(r.edit_summary)}</comment><text>${esc(r.body)}</text></revision>`).join("")}</page></mediawiki>\n`;
+            : `<?xml version="1.0" encoding="UTF-8"?>\n<mediawiki><page><title>${esc(target.title)}</title><id>${target.id}</id>${(allRevisionsQuery.data ?? data.revisions).map((r) => `<revision><version>${r.version}</version><author>${esc(r.author)}</author><timestamp>${r.created_at}</timestamp><comment>${esc(r.edit_summary)}</comment><text>${esc(r.body)}</text></revision>`).join("")}</page></mediawiki>\n`;
       const blobUrl = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
       const link = document.createElement("a");
       link.href = blobUrl;
@@ -6564,7 +6618,7 @@ function ArticleSpecialView({
     return (
       <>
         {form}
-        <p className="mb-3">{tr(UI_LANG, "「{0}」を書き出します（全{1}版の履歴はXMLに含まれます）。", target.title, data.revisions.length)}</p>
+        <p className="mb-3">{tr(UI_LANG, "「{0}」を書き出します（全{1}版の履歴はXMLに含まれます）。", target.title, data.revisions_total ?? (allRevisionsQuery.data ?? data.revisions).length)}</p>
         <div className="flex flex-wrap gap-2">
           {(["md", "html", "xml"] as const).map((k) => (
             <button key={k} type="button" className="border border-[var(--accent)] bg-[var(--accent)] px-4 py-1.5 font-bold text-[var(--on-accent)]" onClick={() => download(k)}>

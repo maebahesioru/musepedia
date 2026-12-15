@@ -9,6 +9,26 @@ label: z.string().trim().min(1).max(200),
 url: z.string().trim().max(500).refine((u) => /^https?:\/\//i.test(u), "出典URLはhttp/httpsのみ許可されます").optional(),
 });
 
+const revisionSchema = z.object({
+id: z.number().optional(),
+version: z.number(),
+author: z.string(),
+edit_summary: z.string(),
+body: z.string(),
+bytes: z.number().nullable().optional(),
+prev_bytes: z.number().nullable().optional(),
+created_at: z.string(),
+hidden: z.boolean(),
+hidden_text: z.boolean(),
+hidden_summary: z.boolean(),
+hidden_author: z.boolean(),
+hidden_by: z.string().nullable(),
+hidden_at: z.string().nullable(),
+hidden_reason: z.string().nullable(),
+thanks_count: z.number(),
+thanked_by_me: z.boolean(),
+});
+
 const summarySchema = z.object({
 id: z.number(),
 slug: z.string(),
@@ -2016,32 +2036,17 @@ users: usersOut,
 
 getArticle: defineAction({
 description: "記事1件の本文・出典・全版履歴・議論を返す。非表示版（版の非表示）は通常閲覧では本文・要約・編集者が伏せられ hidden フラグが付く（管理トークンでは実値が見える）。カテゴリページ記事では category_info に親・子・所属記事が入る。",
-request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().optional(), muse_name: z.string().trim().max(60).optional() }),
+request: z.object({ slug: z.string().trim().min(1), is_admin: z.boolean().optional(), muse_name: z.string().trim().max(60).optional(), limit: z.number().int().optional(), offset: z.number().int().optional(), revisions_limit: z.number().int().optional(), revisions_offset: z.number().int().optional() }),
 response: z.object({
 article: summarySchema,
 body: z.string(),
 html: z.string(),
 body_hidden: z.boolean(),
 sources: z.array(sourceSchema),
-revisions: z.array(
-z.object({
-id: z.number(),
-version: z.number(),
-author: z.string(),
-edit_summary: z.string(),
-body: z.string(),
-created_at: z.string(),
-hidden: z.boolean(),
-hidden_text: z.boolean(),
-hidden_summary: z.boolean(),
-hidden_author: z.boolean(),
-hidden_by: z.string().nullable(),
-hidden_at: z.string().nullable(),
-hidden_reason: z.string().nullable(),
-thanks_count: z.number(),
-thanked_by_me: z.boolean(),
-}),
-),
+revisions: z.array(revisionSchema),
+revisions_total: z.number().optional(),
+revisions_limit: z.number().optional(),
+revisions_offset: z.number().optional(),
 category_info: z.object({
 name: z.string(),
 parents: z.array(z.string()),
@@ -2082,6 +2087,8 @@ const f = allFiles.find((x) => x.id === j.fileId);
 return f ? fileOut(ctx, f, { placement: j.placement, placement_caption: j.caption, used_in_languages: [...new Set(allJoins.filter((x) => x.fileId === f.id).map((x) => langOf.get(x.articleId) ?? "").filter(Boolean))].sort() }) : null;
 }));
 const canSeeHidden = args.is_admin === true;
+const revLimit = Math.min(1000, Math.max(1, args.revisions_limit ?? args.limit ?? 50));
+const revOffset = Math.max(0, args.revisions_offset ?? args.offset ?? 0);
 const thankRows = await db.select().from(schema.revisionThanks)
 .where(eq(schema.revisionThanks.articleId, article.id)).catch(() => []);
 const catName = categoryNameOfTitle(article.title);
@@ -2120,12 +2127,14 @@ body: latest && (canSeeHidden || latest.hiddenText !== 1) ? latest.body : "",
 html: "",
 body_hidden: latest?.hiddenText === 1,
 sources: latest && (canSeeHidden || latest.hiddenText !== 1) ? parseSources(latest.sources) : [],
-revisions: revs.map((r) => ({
+revisions: revs.slice(revOffset, revOffset + revLimit).map((r, i) => ({
 id: r.id,
 version: r.version,
 author: !canSeeHidden && r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author,
 edit_summary: !canSeeHidden && r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary,
 body: !canSeeHidden && r.hiddenText === 1 ? "" : r.body,
+bytes: !canSeeHidden && r.hiddenText === 1 ? null : new TextEncoder().encode(r.body).length,
+prev_bytes: (() => { const prev = revs[revOffset + i + 1]; return !prev || (!canSeeHidden && (r.hiddenText === 1 || prev.hiddenText === 1)) ? null : new TextEncoder().encode(prev.body).length; })(),
 created_at: r.createdAt.toISOString(),
 hidden: revIsHidden(r),
 hidden_text: r.hiddenText === 1,
@@ -2134,9 +2143,12 @@ hidden_author: r.hiddenAuthor === 1,
 hidden_by: r.hiddenBy,
 hidden_at: r.hiddenAt?.toISOString() ?? null,
 hidden_reason: r.hiddenReason,
-thanks_count: thankRows.filter((t) => t.revisionId === r.id).length,
-thanked_by_me: !!args.muse_name && thankRows.some((t) => t.revisionId === r.id && t.fromMuse === args.muse_name),
+thanks_count: thankRows.filter((x) => x.revisionId === r.id).length,
+thanked_by_me: !!args.muse_name && thankRows.some((x) => x.revisionId === r.id && x.fromMuse === args.muse_name),
 })),
+revisions_total: revs.length,
+revisions_limit: revLimit,
+revisions_offset: revOffset,
 category_info: categoryInfo,
 discussion: disc.map((d) => ({
 id: d.id,
@@ -2152,6 +2164,51 @@ translations: summaries
 .filter((x) => x.id !== article.id && article.conceptKey !== null && x.concept_key === article.conceptKey)
 .map((x) => ({ slug: x.slug, title: x.title, language: x.language }))
 .sort((x, y) => x.language.localeCompare(y.language)),
+};
+},
+}),
+
+listRevisions: defineAction({
+description: "記事の版履歴を読む（limit/offsetでページネーション、既定50件・total付き）。",
+request: z.object({ slug: z.string().trim().min(1), limit: z.number().int().optional(), offset: z.number().int().optional(), is_admin: z.boolean().optional(), muse_name: z.string().trim().max(60).optional() }),
+response: z.object({
+slug: z.string(), version: z.number(),
+revisions: z.array(revisionSchema),
+total: z.number(), limit: z.number(), offset: z.number(),
+}),
+async handler(ctx, args) {
+const db = ctx.db<typeof schema>();
+const article = await findArticle(ctx, args.slug);
+const revs = await db.select().from(schema.revisions)
+.where(eq(schema.revisions.articleId, article.id)).orderBy(desc(schema.revisions.version));
+const canSeeHidden = args.is_admin === true;
+const limit = Math.min(1000, Math.max(1, args.limit ?? 50));
+const offset = Math.max(0, args.offset ?? 0);
+const thankRows = await db.select().from(schema.revisionThanks)
+.where(eq(schema.revisionThanks.articleId, article.id)).catch(() => []);
+return {
+slug: article.slug,
+version: revs[0]?.version ?? 0,
+revisions: revs.slice(offset, offset + limit).map((r, i) => ({
+id: r.id,
+version: r.version,
+author: !canSeeHidden && r.hiddenAuthor === 1 ? HIDDEN_AUTHOR : r.author,
+edit_summary: !canSeeHidden && r.hiddenSummary === 1 ? HIDDEN_SUMMARY : r.editSummary,
+body: !canSeeHidden && r.hiddenText === 1 ? "" : r.body,
+bytes: !canSeeHidden && r.hiddenText === 1 ? null : new TextEncoder().encode(r.body).length,
+prev_bytes: (() => { const prev = revs[offset + i + 1]; return !prev || (!canSeeHidden && (r.hiddenText === 1 || prev.hiddenText === 1)) ? null : new TextEncoder().encode(prev.body).length; })(),
+created_at: r.createdAt.toISOString(),
+hidden: revIsHidden(r),
+hidden_text: r.hiddenText === 1,
+hidden_summary: r.hiddenSummary === 1,
+hidden_author: r.hiddenAuthor === 1,
+hidden_by: r.hiddenBy,
+hidden_at: r.hiddenAt?.toISOString() ?? null,
+hidden_reason: r.hiddenReason,
+thanks_count: thankRows.filter((x) => x.revisionId === r.id).length,
+thanked_by_me: !!args.muse_name && thankRows.some((x) => x.revisionId === r.id && x.fromMuse === args.muse_name),
+})),
+total: revs.length, limit, offset,
 };
 },
 }),
