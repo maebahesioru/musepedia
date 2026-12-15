@@ -487,6 +487,234 @@ const INFOBOX_TYPE_LABELS: &[(&str, &str, &str)] = &[
     ("Infobox文字", "sisters", "姉妹の文字体系"),
     ("Infobox文字", "iso15924", "ISO 15924 コード"),
     ("Infobox文字", "unicode", "Unicode範囲"),
+    // 文化（en Infobox art movement／dance／music genre。jaも music genre は
+    // 英語名のまま使われ、様式的起源・文化的起源・使用楽器・派生ジャンル・
+    // サブジャンル・融合ジャンルのラベル）
+    ("Infobox文化", "native_name", "現地名"), ("Infobox文化", "other_names", "別名"),
+    ("Infobox文化", "branch", "分野"), ("Infobox文化", "genre", "ジャンル"),
+    ("Infobox文化", "etymology", "語源"),
+    ("Infobox文化", "stylistic_origins", "様式的起源"),
+    ("Infobox文化", "cultural_origins", "文化的起源"),
+    ("Infobox文化", "origin", "発祥地"), ("Infobox文化", "year", "成立年"),
+    ("Infobox文化", "yearsactive", "活動時期"),
+    ("Infobox文化", "years_active", "活動時期"),
+    ("Infobox文化", "inventor", "考案者"),
+    ("Infobox文化", "majorfigures", "主要人物"),
+    ("Infobox文化", "location", "場所"),
+    ("Infobox文化", "signature", "拍子"), ("Infobox文化", "tempo", "テンポ"),
+    ("Infobox文化", "instruments", "使用楽器"),
+    ("Infobox文化", "derivatives", "派生ジャンル"),
+    ("Infobox文化", "subgenres", "サブジャンル"),
+    ("Infobox文化", "fusiongenres", "融合ジャンル"),
+    ("Infobox文化", "influences", "影響元"),
+    ("Infobox文化", "influenced", "影響先"),
+    ("Infobox文化", "regional_scenes", "地域シーン"),
+    ("Infobox文化", "local_scenes", "ローカルシーン"),
+    ("Infobox文化", "related_dances", "関連する踊り"),
+    ("Infobox文化", "other_topics", "その他の項目"),
+    // 施設（en Infobox venue／zoo（水族館含む）／garden／park、ja 水族館・
+    // 動物園・植物園・基礎情報 テーマパークの施設情報。jaは正式名称→愛称→
+    // 前身→専門分野→事業主体→管理運営→面積→頭数/種数→開館→所在地の順）
+    ("Infobox施設", "fullname", "正式名称"),
+    ("Infobox施設", "former_names", "旧称"), ("Infobox施設", "nickname", "愛称"),
+    ("Infobox施設", "slogan", "キャッチコピー"),
+    ("Infobox施設", "type", "種類"), ("Infobox施設", "genre", "ジャンル"),
+    ("Infobox施設", "address", "住所"), ("Infobox施設", "city", "都市"),
+    ("Infobox施設", "country", "国"), ("Infobox施設", "location", "所在地"),
+    ("Infobox施設", "coordinates", "座標"), ("Infobox施設", "elevation", "標高"),
+    ("Infobox施設", "nearest_city", "最寄りの都市"),
+    ("Infobox施設", "publictransit", "アクセス"),
+    ("Infobox施設", "public_transit", "アクセス"),
+    ("Infobox施設", "parking", "駐車場"),
+    ("Infobox施設", "owner", "所有者"), ("Infobox施設", "operator", "運営者"),
+    ("Infobox施設", "management", "管理運営"),
+    ("Infobox施設", "administrator", "管理者"),
+    ("Infobox施設", "manager", "管理者"),
+    ("Infobox施設", "director", "館長・園長"),
+    ("Infobox施設", "designation", "指定"),
+    ("Infobox施設", "seating_type", "座席形式"),
+    ("Infobox施設", "suites", "個室席"), ("Infobox施設", "capacity", "収容人員"),
+    ("Infobox施設", "maximum_capacity", "最大収容人員"),
+    ("Infobox施設", "record_attendance", "最多観客動員数"),
+    ("Infobox施設", "dimensions", "規模"), ("Infobox施設", "acreage", "敷地面積"),
+    ("Infobox施設", "area", "面積"), ("Infobox施設", "size", "面積"),
+    ("Infobox施設", "floor_space", "延床面積"),
+    ("Infobox施設", "floorspace", "延床面積"),
+    ("Infobox施設", "surface", "グラウンド"),
+    ("Infobox施設", "current_use", "現在の用途"),
+    ("Infobox施設", "currentuse", "現在の用途"),
+    ("Infobox施設", "production", "上演作品"),
+    ("Infobox施設", "exhibits", "展示"),
+    ("Infobox施設", "num_animals", "飼育動物数"),
+    ("Infobox施設", "num_species", "種数"),
+    ("Infobox施設", "plants", "植物"), ("Infobox施設", "species", "種数"),
+    ("Infobox施設", "collections", "収蔵品"),
+    ("Infobox施設", "largest_tank_vol", "最大水槽容量"),
+    ("Infobox施設", "total_tank_vol", "水槽総容量"),
+    ("Infobox施設", "habitat", "生息地"), ("Infobox施設", "water", "水域"),
+    ("Infobox施設", "visitors", "来園・来館者数"),
+    ("Infobox施設", "visitation_num", "来園・来館者数"),
+    ("Infobox施設", "annual_visitors", "年間来園・来館者数"),
+    ("Infobox施設", "members", "会員数"),
+    ("Infobox施設", "budget", "年運営費"),
+    ("Infobox施設", "broke_ground", "起工"), ("Infobox施設", "built", "竣工"),
+    ("Infobox施設", "opened", "開館・開園"),
+    ("Infobox施設", "opening", "開館・開園予定"),
+    ("Infobox施設", "date_opened", "開館・開園"),
+    ("Infobox施設", "date_opening", "開館・開園予定"),
+    ("Infobox施設", "date_established", "設立"),
+    ("Infobox施設", "created", "開設"), ("Infobox施設", "established", "設立"),
+    ("Infobox施設", "authorized", "認可"), ("Infobox施設", "designated", "指定"),
+    ("Infobox施設", "founded", "設立"),
+    ("Infobox施設", "renovated", "改修"), ("Infobox施設", "expanded", "拡張"),
+    ("Infobox施設", "closed", "閉館・閉園"),
+    ("Infobox施設", "date_closed", "閉館・閉園"),
+    ("Infobox施設", "demolished", "解体"), ("Infobox施設", "rebuilt", "再建"),
+    ("Infobox施設", "reopened", "再開"),
+    ("Infobox施設", "years_active", "活動期間"),
+    ("Infobox施設", "yearsactive", "活動期間"),
+    ("Infobox施設", "cost", "建設費"), ("Infobox施設", "architect", "設計者"),
+    ("Infobox施設", "builder", "施工"), ("Infobox施設", "tenants", "利用者"),
+    ("Infobox施設", "status", "現況"), ("Infobox施設", "open", "開園時間"),
+    ("Infobox施設", "website", "公式サイト"),
+    // メディア（en Infobox magazine／newspaper／television channel／
+    // radio station、ja 基礎情報 雑誌・Infobox newspaper。
+    // magazine表示順 editor→category→frequency→format→circulation→
+    // publisher→founder→founded→company→country/based→language→website→issn、
+    // newspaper表示順 type→format→owner→founder→publisher→president→
+    // chief_editor→editor→founded→language→headquarters→circulation→ISSN）
+    ("Infoboxメディア", "native_name", "現地名"),
+    ("Infoboxメディア", "type", "種別"), ("Infoboxメディア", "category", "分類"),
+    ("Infoboxメディア", "format", "判型・形式"),
+    ("Infoboxメディア", "picture_format", "映像形式"),
+    ("Infoboxメディア", "frequency", "刊行頻度"),
+    ("Infoboxメディア", "editor_title", "編集者の肩書"),
+    ("Infoboxメディア", "editor", "編集者"),
+    ("Infoboxメディア", "editor2", "編集者"), ("Infoboxメディア", "editor3", "編集者"),
+    ("Infoboxメディア", "editor4", "編集者"), ("Infoboxメディア", "editor5", "編集者"),
+    ("Infoboxメディア", "editor6", "編集者"),
+    ("Infoboxメディア", "chief_editor", "編集長"),
+    ("Infoboxメディア", "chiefeditor", "編集長"),
+    ("Infoboxメディア", "news_editor", "報道編集者"),
+    ("Infoboxメディア", "previous_editor", "歴代編集者"),
+    ("Infoboxメディア", "staff_writer", "スタッフライター"),
+    ("Infoboxメディア", "photographer", "写真家"),
+    ("Infoboxメディア", "owner", "所有者"), ("Infoboxメディア", "owners", "所有者"),
+    ("Infoboxメディア", "founder", "創設者"),
+    ("Infoboxメディア", "founders", "創設者"),
+    ("Infoboxメディア", "creator", "創設者"),
+    ("Infoboxメディア", "publisher", "発行者"),
+    ("Infoboxメディア", "company", "発行会社"),
+    ("Infoboxメディア", "president", "社長"),
+    ("Infoboxメディア", "parent", "親会社"),
+    ("Infoboxメディア", "key_people", "主要人物"),
+    ("Infoboxメディア", "network", "ネットワーク"),
+    ("Infoboxメディア", "tv_stations", "放送局"),
+    ("Infoboxメディア", "affiliations", "加盟"),
+    ("Infoboxメディア", "sister_channels", "姉妹チャンネル"),
+    ("Infoboxメディア", "sister_stations", "姉妹局"),
+    ("Infoboxメディア", "subchannels", "サブチャンネル"),
+    ("Infoboxメディア", "callsign", "コールサイン"),
+    ("Infoboxメディア", "area", "放送対象地域"),
+    ("Infoboxメディア", "licensee", "免許人"),
+    ("Infoboxメディア", "operator", "運営者"),
+    ("Infoboxメディア", "circulation", "発行部数"),
+    ("Infoboxメディア", "paid_circulation", "有料発行部数"),
+    ("Infoboxメディア", "unpaid_circulation", "無料発行部数"),
+    ("Infoboxメディア", "total_circulation", "総発行部数"),
+    ("Infoboxメディア", "circulation_year", "発行部数調査年"),
+    ("Infoboxメディア", "circulation_date", "発行部数調査年月"),
+    ("Infoboxメディア", "founded", "創刊・設立"),
+    ("Infoboxメディア", "foundation", "創刊・設立"),
+    ("Infoboxメディア", "launched", "創刊・開局"),
+    ("Infoboxメディア", "launch_date", "開局"),
+    ("Infoboxメディア", "firstdate", "創刊号発行日"),
+    ("Infoboxメディア", "airdate", "放送開始"),
+    ("Infoboxメディア", "finalnumber", "最終号"),
+    ("Infoboxメディア", "finaldate", "休刊・廃刊"),
+    ("Infoboxメディア", "lastdate", "休刊・廃刊"),
+    ("Infoboxメディア", "ceased_publication", "休刊・廃刊"),
+    ("Infoboxメディア", "closed_date", "閉局"),
+    ("Infoboxメディア", "former_names", "旧称"),
+    ("Infoboxメディア", "country", "発行国"),
+    ("Infoboxメディア", "based", "発行地"),
+    ("Infoboxメディア", "headquarters", "本社所在地"),
+    ("Infoboxメディア", "publishing_city", "発行都市"),
+    ("Infoboxメディア", "publishing_country", "発行国"),
+    ("Infoboxメディア", "city", "所在地"),
+    ("Infoboxメディア", "language", "言語"),
+    ("Infoboxメディア", "languages", "言語"),
+    ("Infoboxメディア", "school", "学派"),
+    ("Infoboxメディア", "website", "公式サイト"),
+    ("Infoboxメディア", "webcast", "ウェブ放送"),
+    ("Infoboxメディア", "issn", "ISSN"), ("Infoboxメディア", "ISSN", "ISSN"),
+    ("Infoboxメディア", "eissn", "eISSN"), ("Infoboxメディア", "eISSN", "eISSN"),
+    ("Infoboxメディア", "oclc", "OCLC"), ("Infoboxメディア", "OCLC", "OCLC"),
+    // 宇宙機（en Infobox spaceflight／spacecraft class／space station、
+    // ja Template:宇宙機。ja表示順 所属→主製造業者→状態→目的→観測対象→
+    // 設計寿命→打上げ場所→打上げ機→打上げ日時→運用終了日→本体寸法→質量→
+    // 軌道要素（周回対象・軌道・高度・近点/遠点高度・傾斜角・周期）、
+    // en spaceflight表示順 mission_type→operator→COSPAR_ID→SATCAT→
+    // spacecraft→spacecraft_type→bus→manufacturer→launch_mass→dimensions→
+    // power→launch_date→launch_rocket→launch_site→orbit各要素）
+    ("Infobox宇宙機", "names_list", "別名"),
+    ("Infobox宇宙機", "mission_type", "ミッション種別"),
+    ("Infobox宇宙機", "type", "種類"),
+    ("Infobox宇宙機", "spacecraft_type", "機種"),
+    ("Infobox宇宙機", "operator", "運用者"),
+    ("Infobox宇宙機", "manufacturer", "主製造業者"),
+    ("Infobox宇宙機", "designer", "設計者"),
+    ("Infobox宇宙機", "country", "開発国"),
+    ("Infobox宇宙機", "applications", "用途"),
+    ("Infobox宇宙機", "status", "状態"),
+    ("Infobox宇宙機", "Harvard_designation", "ハーバード符号"),
+    ("Infobox宇宙機", "COSPAR_ID", "COSPAR ID"),
+    ("Infobox宇宙機", "SATCAT", "SATCAT番号"),
+    ("Infobox宇宙機", "sign", "コールサイン"),
+    ("Infobox宇宙機", "spacecraft", "宇宙機"),
+    ("Infobox宇宙機", "spacecraft_bus", "衛星バス"),
+    ("Infobox宇宙機", "constellation", "コンステレーション"),
+    ("Infobox宇宙機", "launch_mass", "打上げ時質量"),
+    ("Infobox宇宙機", "BOL_mass", "軌道投入時質量"),
+    ("Infobox宇宙機", "landing_mass", "着陸時質量"),
+    ("Infobox宇宙機", "dry_mass", "乾燥質量"),
+    ("Infobox宇宙機", "payload_mass", "搭載質量"),
+    ("Infobox宇宙機", "payload_capacity", "搭載能力"),
+    ("Infobox宇宙機", "mass", "質量"),
+    ("Infobox宇宙機", "dimensions", "本体寸法"),
+    ("Infobox宇宙機", "length", "全長"), ("Infobox宇宙機", "width", "全幅"),
+    ("Infobox宇宙機", "height", "全高"), ("Infobox宇宙機", "diameter", "直径"),
+    ("Infobox宇宙機", "volume", "容積"), ("Infobox宇宙機", "pressure", "気圧"),
+    ("Infobox宇宙機", "power", "発生電力"),
+    ("Infobox宇宙機", "crew", "乗員"),
+    ("Infobox宇宙機", "space_station", "宇宙ステーション"),
+    ("Infobox宇宙機", "launch", "打上げ"),
+    ("Infobox宇宙機", "launch_date", "打上げ日時"),
+    ("Infobox宇宙機", "launched", "打上げ機数"),
+    ("Infobox宇宙機", "operational", "運用中"),
+    ("Infobox宇宙機", "launch_rocket", "打上げ機"),
+    ("Infobox宇宙機", "carrier_rocket", "打上げ機"),
+    ("Infobox宇宙機", "launch_vehicle", "打上げ機"),
+    ("Infobox宇宙機", "launch_contractor", "打上げ事業者"),
+    ("Infobox宇宙機", "launch_site", "打上げ場所"),
+    ("Infobox宇宙機", "launch_pad", "発射台"),
+    ("Infobox宇宙機", "mission_duration", "ミッション期間"),
+    ("Infobox宇宙機", "disposal", "処分"),
+    ("Infobox宇宙機", "decay_date", "大気圏再突入"),
+    ("Infobox宇宙機", "reentry", "大気圏再突入"),
+    ("Infobox宇宙機", "orbit_reference", "軌道基準"),
+    ("Infobox宇宙機", "orbit_regime", "軌道"),
+    ("Infobox宇宙機", "orbit", "軌道"),
+    ("Infobox宇宙機", "periapsis", "近点高度"),
+    ("Infobox宇宙機", "apoapsis", "遠点高度"),
+    ("Infobox宇宙機", "altitude", "高度"),
+    ("Infobox宇宙機", "inclination", "軌道傾斜角"),
+    ("Infobox宇宙機", "period", "軌道周期"),
+    ("Infobox宇宙機", "speed", "速度"),
+    ("Infobox宇宙機", "orbits_day", "1日の周回数"),
+    ("Infobox宇宙機", "in_orbit", "軌道滞在期間"),
+    ("Infobox宇宙機", "epoch", "元期"),
+    ("Infobox宇宙機", "instruments", "搭載機器"),
 ];
 const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     ("Infobox人物", &["生誕", "死没", "国籍", "nationality", "民族", "ethnicity", "市民権", "citizenship", "学歴", "education", "出身校", "alma_mater", "職業", "occupation", "活動期間", "years_active", "著名な実績", "known_for", "業績", "代表作", "notable_works", "肩書き", "称号", "title", "在任開始", "term_start", "在任終了", "term_end", "前任者", "predecessor", "後任者", "successor", "政党", "party", "宗教", "religion", "配偶者", "spouse", "パートナー", "partner", "子供", "子女", "children", "親", "父母", "両親", "parents", "父", "father", "母", "mother", "親族", "relatives", "受賞", "受賞歴", "awards", "署名", "signature", "補足"]),
@@ -558,9 +786,15 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     ("Infobox学問分野", &["英語名", "分野", "discipline", "fields", "分類", "研究対象", "対象", "主要分野", "主な下位分野", "下位分野", "sub_discipline", "主要概念", "関連概念", "研究方法", "方法", "起源", "創始者", "創始時期", "成立", "代表的人物", "語源", "応用", "応用分野", "概要", "定義", "歴史", "発展", "転機", "関連学問", "関連分野", "関連", "関連項目"]),
     ("Infobox自然現象", &["英語名", "分野", "分類", "定義", "概要", "現象", "種類", "形態", "主な原因", "原因", "causes", "仕組み", "原理", "性質", "影響", "脅威", "対策", "代表例", "国際条約", "日本の関連法", "単位", "速度", "発見", "提唱", "応用", "関連分野", "関連", "関連項目"]),
     ("Infobox技術", &["英語名", "略称", "分野", "分類", "種類", "概要", "定義", "原理", "方式", "仕組み", "構成要素", "材料", "素材", "用途", "主な用途", "応用", "発明", "発明者", "inventor", "開発", "実用化", "普及開始", "日本導入", "標準化", "歴史", "長所", "短所", "課題", "関連技術", "関連分野", "関連", "関連項目"]),
-    // 文化: 芸術・舞台芸術・工芸・生活文化・行事・娯楽（本家 Infobox art
-    // movement / dance の分野・活動時期・地域・主要人物・影響の並びを基礎にする）
-    ("Infobox文化", &["英語名", "分野", "分類", "ジャンル", "genre", "主なジャンル", "概要", "定義", "起源", "成立", "大成者", "創始者", "地域", "場所", "location", "主な舞台", "展示の場", "流派", "構成要素", "構成", "基本要素", "中心", "形式", "形態", "素材", "道具", "小道具", "工程", "技法", "代表作", "代表曲", "代表例", "代表的産地", "国際的評価", "登録", "研究学問", "関連分野", "関連", "関連項目"]),
+    // 文化: 本家に統合型は無く細分型のみ。en Infobox art movement
+    // （branch→yearsactive→location→majorfigures→influences→influenced）・
+    // Infobox dance（native_name→etymology→genre→signature→tempo→
+    // instruments→inventor→year→origin→related_dances）・Infobox music
+    // genre（jaも英語名。stylistic_origins様式的起源→cultural_origins
+    // 文化的起源→instruments使用楽器→derivatives派生ジャンル→subgenres
+    // サブジャンル→fusiongenres融合ジャンル→regional/local_scenes→
+    // other_topics）の表示順を統合し、既存引数を併記する
+    ("Infobox文化", &["native_name", "現地名", "other_names", "英語名", "分野", "branch", "分類", "ジャンル", "genre", "主なジャンル", "概要", "定義", "etymology", "語源", "stylistic_origins", "様式的起源", "cultural_origins", "文化的起源", "起源", "origin", "発祥地", "成立", "year", "成立年", "yearsactive", "years_active", "活動時期", "地域", "場所", "location", "大成者", "創始者", "inventor", "考案者", "majorfigures", "主要人物", "主な舞台", "展示の場", "流派", "signature", "拍子", "tempo", "テンポ", "instruments", "使用楽器", "構成要素", "構成", "基本要素", "中心", "形式", "形態", "素材", "道具", "小道具", "工程", "技法", "代表作", "代表曲", "代表例", "代表的産地", "derivatives", "派生ジャンル", "subgenres", "サブジャンル", "fusiongenres", "融合ジャンル", "influences", "影響元", "influenced", "影響先", "regional_scenes", "地域シーン", "local_scenes", "ローカルシーン", "related_dances", "関連する踊り", "other_topics", "その他の項目", "国際的評価", "登録", "研究学問", "関連分野", "関連", "関連項目"]),
     ("Infobox社会制度", &["分野", "分類", "概要", "定義", "目的", "対象", "仕組み", "制度", "根拠法", "日本の関連法", "実施主体", "運営者", "operator", "財源", "給付", "内容", "歴史", "成立", "課題", "関連分野", "関連", "関連項目"]),
     // 地形: 本家 ja/en Infobox landform（jaに「Infobox 地形」「基礎情報 地形」
     // は無く英語名のまま使われる）。ja表示順 location→座標→range→part_of→
@@ -569,16 +803,52 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     // designation→website に en項目（etymology/nickname/authority等）と
     // 既存の日本語引数を併記する
     ("Infobox地形", &["位置", "所在地", "location", "別名", "other_name", "native_name", "分類", "地形", "英国座標系", "grid_ref_UK", "grid_ref", "grid_ref_Ireland", "座標", "coordinates", "coords", "範囲", "range", "所属", "part_of", "河川", "水域", "water_bodies", "標高", "elevation", "elevation_m", "elevation_ft", "最高標高", "highest_elevation", "最高峰", "最高地点", "highest_point", "highest_coords", "水面の高さ", "surface_elevation", "surface_elevation_m", "surface_elevation_ft", "全長", "長さ", "length", "length_km", "length_mi", "幅", "width", "width_km", "width_mi", "面積", "area", "area_km2", "area_mi2", "area_total_km2", "area_total_ha", "area_total_acre", "area_total_sq_mi", "area_land_km2", "area_land_ha", "area_land_acre", "area_land_sq_mi", "area_water_km2", "area_water_ha", "area_water_acre", "area_water_sq_mi", "深さ", "depth", "depth_km", "depth_mi", "落差", "drop", "drop_km", "drop_mi", "高さ", "height", "height_m", "height_ft", "形成", "formed_by", "地質", "geology", "type", "年代", "age", "造山運動", "orogeny", "volcanic_arc", "volcanic_belt", "volcanic_arc/belt", "volcanic_field", "volcanic_zone", "最新噴火", "last_eruption", "eruption", "地形図", "topo", "語源", "etymology", "名称由来", "名称の由来", "愛称", "nickname", "定義機関", "authority", "運営者", "operator", "気候", "国立公園", "登録", "指定", "designation", "Designation", "名所", "ウェブサイト", "website", "関連分野", "関連", "関連項目"]),
-    ("Infobox施設", &["分類", "種類", "type", "概要", "定義", "所在地", "位置", "location", "座標", "coordinates", "設立", "開館", "開園", "開設", "founded", "運営者", "管理", "設置者", "operator", "面積", "収容人員", "定員", "capacity", "展示", "収蔵品", "飼育動物数", "目的", "活動内容", "関連分野", "関連", "関連項目"]),
-    // メディア: 本家 Infobox magazine / newspaper（editor/category/frequency/
-    // format/circulation/publisher/founded/country/language/website/issn）
-    ("Infoboxメディア", &["分類", "種類", "category", "概要", "定義", "媒体", "形式", "format", "発行頻度", "frequency", "発行元", "publisher", "編集者", "editor", "創刊", "設立", "founded", "発行地", "based", "国", "country", "言語", "language", "発行部数", "circulation", "利用者", "ウェブサイト", "website", "ISSN", "issn", "課題", "関連分野", "関連", "関連項目"]),
+    // 施設: 本家に統合型は無く細分型のみ。ja 水族館・動物園・植物園・
+    // 基礎情報 テーマパーク（施設情報: 正式名称→愛称→前身→専門分野→
+    // 事業主体→管理運営→館長→面積→頭数/種数→主な飼育動物→来園者数→
+    // 開館→所在地→アクセス→公式サイト）と en Infobox venue（fullname→
+    // former_names→address/location→coordinates→owner→operator→type→
+    // capacity→dimensions→current_use→broke_ground→built→opened→
+    // renovated→closed→years_active→cost→architect→tenants→website）・
+    // zoo（slogan→date_opened→location→area→num_animals→owner→director→
+    // management）・garden/park（type→location→size/area→plants/species→
+    // collections→opened→owner→operator→visitors→status）の順を統合
+    ("Infobox施設", &["正式名称", "fullname", "愛称", "nickname", "旧称", "former_names", "前身", "キャッチコピー", "slogan", "テーマ", "分類", "種類", "type", "ジャンル", "genre", "専門分野", "概要", "定義", "事業主体", "設置者", "所有者", "owner", "管理運営", "management", "運営者", "operator", "管理", "管理者", "administrator", "manager", "館長", "園長", "director", "指定", "designation", "seating_type", "座席形式", "suites", "個室席", "収容人員", "定員", "capacity", "maximum_capacity", "最大収容人員", "record_attendance", "最多観客動員数", "dimensions", "規模", "acreage", "敷地面積", "面積", "area", "size", "延床面積", "floor_space", "floorspace", "surface", "グラウンド", "current_use", "currentuse", "現在の用途", "production", "上演作品", "展示", "exhibits", "収蔵品", "collections", "飼育動物数", "num_animals", "頭数", "種数", "num_species", "species", "plants", "植物", "主な飼育動物", "largest_tank_vol", "最大水槽容量", "水槽総容量", "total_tank_vol", "habitat", "生息地", "water", "水域", "来園者数", "来館者数", "visitors", "visitation_num", "annual_visitors", "年間来園・来館者数", "members", "会員数", "年運営費", "budget", "起工", "broke_ground", "竣工", "built", "設立", "founded", "established", "date_established", "開設", "created", "認可", "authorized", "開館", "開園", "opened", "date_opened", "opening", "date_opening", "改修", "renovated", "拡張", "expanded", "閉館", "閉園", "閉鎖", "closed", "date_closed", "解体", "demolished", "再建", "rebuilt", "reopened", "再開", "years_active", "yearsactive", "活動期間", "建設費", "cost", "設計者", "建物設計", "architect", "施工", "builder", "利用者", "tenants", "目的", "活動内容", "status", "現況", "open", "開園時間", "所在地", "位置", "location", "住所", "address", "city", "都市", "country", "国", "座標", "coordinates", "標高", "elevation", "nearest_city", "最寄りの都市", "アクセス", "publictransit", "public_transit", "駐車場", "parking", "公式サイト", "website", "関連分野", "関連", "関連項目"]),
+    // メディア: 本家に統合型は無く細分型のみ。en Infobox magazine
+    // （editor→previous_editor→staff_writer→category→frequency→format→
+    // circulation→publisher→founder→founded→firstdate→finaldate→company→
+    // country→based→language→website→issn/eissn/oclc）・Infobox newspaper
+    // （jaも英語名。type→format→owner→founder→publisher→president→
+    // chief_editor→editor→founded→ceased_publication→language→
+    // headquarters→publishing_city/country→circulation→ISSN/eISSN）・
+    // television channel／radio station（type→network→language→owner→
+    // parent→launch_date/airdate→website）と ja 基礎情報 雑誌（英文誌名→
+    // 愛称・略称→ジャンル→読者対象→刊行頻度→発売国→言語→出版社→
+    // 編集部名→発行人→編集長→ISSN→雑誌名コード→刊行期間→発行部数→
+    // 特記事項）の表示順を統合し、既存引数を併記する
+    ("Infoboxメディア", &["native_name", "現地名", "英文誌名", "愛称・略称", "誌名略", "分類", "種類", "type", "category", "ジャンル", "概要", "定義", "媒体", "形式", "format", "picture_format", "映像形式", "読者対象", "発行頻度", "刊行頻度", "frequency", "所有者", "owner", "owners", "創設者", "founder", "founders", "creator", "発行元", "出版社", "発行者", "publisher", "発行会社", "company", "編集部名", "発行人", "editor_title", "編集者の肩書", "編集者", "editor", "editor2", "editor3", "editor4", "editor5", "editor6", "編集長", "chief_editor", "chiefeditor", "編集人1氏名", "編集人2氏名", "news_editor", "報道編集者", "previous_editor", "歴代編集者", "staff_writer", "スタッフライター", "photographer", "写真家", "社長", "president", "親会社", "parent", "key_people", "主要人物", "network", "ネットワーク", "tv_stations", "放送局", "affiliations", "加盟", "sister_channels", "姉妹チャンネル", "sister_stations", "姉妹局", "subchannels", "サブチャンネル", "callsign", "コールサイン", "area", "放送対象地域", "licensee", "免許人", "運営者", "operator", "創刊", "設立", "founded", "foundation", "launched", "launch_date", "開局", "firstdate", "創刊号発行日", "airdate", "放送開始", "刊行期間", "finalnumber", "最終号", "finaldate", "lastdate", "ceased_publication", "休刊・廃刊", "closed_date", "閉局", "former_names", "旧称", "発行地", "based", "国", "発売国", "country", "publishing_country", "発行国", "本社所在地", "headquarters", "publishing_city", "発行都市", "city", "所在地", "言語", "language", "languages", "school", "学派", "発行部数", "circulation", "paid_circulation", "有料発行部数", "unpaid_circulation", "無料発行部数", "total_circulation", "総発行部数", "circulation_year", "発行部数調査年", "circulation_date", "発行部数調査年月", "発行部数調査機関", "利用者", "ウェブサイト", "公式サイト", "website", "webcast", "ウェブ放送", "ISSN", "issn", "eISSN", "eissn", "OCLC", "oclc", "雑誌名コード", "特記事項", "課題", "関連分野", "関連", "関連項目"]),
     ("Infobox思想", &["分野", "分類", "概要", "定義", "起源", "成立", "時期", "地域", "主張", "中心概念", "主要概念", "代表的人物", "影響", "転機", "終結", "関連分野", "関連", "関連項目"]),
     // トンネル: 本家 ja Infobox トンネル（概要→運用→技術情報→路線図→備考）と
     // ja/en Infobox tunnel（Overview→Operation→Technical）の表示順に合わせ、
     // 英語引数と既存引数（所在地・所属路線・延長・幅員・掘削方式・着工等）を併記
     ("Infoboxトンネル", &["国", "正式名称", "official_name", "別名", "other_name", "路線", "所属路線", "line", "所在地", "位置", "location", "座標", "coordinates", "英国座標系", "os_grid_ref", "現況", "status", "系統", "system", "水路", "waterway", "所属路線名", "route", "交差", "crosses", "起点", "start", "終点", "end", "駅数", "stations", "着工", "建設開始", "work_began", "startwork", "完成", "constructed", "construction", "開通", "opened", "opens", "open", "閉鎖", "closed", "closes", "close", "改築", "rebuilt", "再開", "reopened", "reopens", "所有", "owner", "管理", "管理者", "運営者", "operator", "通行対象", "traffic", "用途", "character", "通行料金", "toll", "日平均通行量", "vpd", "建設費", "設計者", "engineer", "掘削方式", "工法", "構造", "全長", "延長", "length", "線路長", "line_length", "linelength", "軌道長", "track_length", "tracklength", "海底部長", "軌道数", "notrack", "道路車線数", "lanes", "軌間", "gauge", "電化の有無", "el", "設計速度", "speed", "最高部", "max_elevation", "hielevation", "最低部", "min_elevation", "lowelevation", "高さ", "height", "幅員", "幅", "width", "水深", "depth", "曳舟道", "towpath", "船の通過", "passable", "水面下の深さ", "depth_below_water", "船積み水路の深さ", "shipping_clearance_above", "勾配", "grade", "最小曲線半径", "minimumradius", "交差通路", "cross_passages", "路線図", "map", "備考", "概要", "分野", "分類", "関連分野", "関連", "関連項目"]),
-    ("Infobox宇宙機", &["分類", "種類", "type", "運用者", "operator", "打上げ", "launch", "軌道", "orbit", "目的", "主な用途", "乗員", "crew", "質量", "全長", "状況", "status", "概要", "分野", "課題", "関連分野", "関連", "関連項目"]),
+    // 宇宙機: 本家に統合型は無く細分型のみ。ja Template:宇宙機（所属→
+    // 主製造業者→状態→目的→観測対象→設計寿命→打上げ場所→打上げ機→
+    // 打上げ日時→軌道投入日→運用終了日→本体寸法→質量→発生電力→軌道要素:
+    // 周回対象→軌道→高度→近点/遠点高度→軌道半長径→離心率→軌道傾斜角→
+    // 軌道周期）と en Infobox spaceflight（mission_type→operator→
+    // Harvard_designation→COSPAR_ID→SATCAT→spacecraft→spacecraft_type→
+    // spacecraft_bus→manufacturer→launch_mass→BOL/dry/payload_mass→
+    // dimensions→power→launch_date→launch_rocket→launch_site→
+    // mission_duration→orbit_reference/regime→periapsis/apoapsis→
+    // inclination→period→instruments）・spacecraft class（manufacturer→
+    // designer→country→operator→applications→spacecraft_type→bus→
+    // constellation→launch_mass→dry_mass→payload_capacity→launched→
+    // operational）・space station（COSPAR_ID→SATCAT→sign→crew→launch→
+    // carrier_rocket→launch_pad→reentry→status→mass→length/width/height→
+    // volume→pressure→periapsis/apoapsis→inclination→altitude→speed→
+    // period→orbits_day→in_orbit）の表示順を統合し、既存引数を併記する
+    ("Infobox宇宙機", &["names_list", "別名", "分類", "種類", "mission_type", "ミッション種別", "type", "spacecraft_type", "機種", "所属", "運用者", "operator", "主製造業者", "manufacturer", "設計者", "designer", "開発国", "country", "状況", "状態", "status", "目的", "主な用途", "applications", "用途", "観測対象", "設計寿命", "Harvard_designation", "ハーバード符号", "COSPAR_ID", "SATCAT", "sign", "コールサイン", "spacecraft", "宇宙機", "spacecraft_bus", "衛星バス", "constellation", "コンステレーション", "打上げ場所", "launch_site", "launch_pad", "発射台", "打上げ機", "launch_rocket", "carrier_rocket", "launch_vehicle", "launch_contractor", "打上げ事業者", "打上げ", "launch", "打上げ日時", "launch_date", "軌道投入日", "launched", "打上げ機数", "operational", "運用中", "運用終了日", "mission_duration", "ミッション期間", "disposal", "処分", "decay_date", "reentry", "大気圏再突入", "本体寸法", "dimensions", "最大寸法", "全長", "length", "全幅", "width", "全高", "height", "diameter", "直径", "volume", "容積", "pressure", "気圧", "質量", "mass", "launch_mass", "打上げ時質量", "BOL_mass", "軌道投入時質量", "landing_mass", "着陸時質量", "dry_mass", "乾燥質量", "payload_mass", "搭載質量", "payload_capacity", "搭載能力", "発生電力", "power", "乗員", "crew", "space_station", "宇宙ステーション", "周回対象", "orbit_reference", "軌道基準", "軌道", "orbit", "orbit_regime", "高度", "altitude", "近点高度", "periapsis", "遠点高度", "apoapsis", "軌道半長径", "離心率", "軌道傾斜角", "inclination", "軌道周期", "period", "静止経度", "speed", "速度", "orbits_day", "1日の周回数", "in_orbit", "軌道滞在期間", "epoch", "元期", "instruments", "搭載機器", "概要", "分野", "課題", "関連分野", "関連", "関連項目"]),
     // 医薬品: 本家 en Infobox drug／ja Drugbox（臨床データ→生理データ→法的地位→
     // 薬物動態→識別子→化学的・物理的データ）と ja 基礎情報 医薬品（商品名は
     // 見出し、販売会社・販売開始年・売上等の製品項目）の表示順に合わせ、

@@ -205,6 +205,8 @@ fn canonical_template(name: &str) -> String {
         "政治家" => Some("Infobox政治家"), "日本の政党" => Some("Infobox政党"),
         "日本の大学" => Some("Infobox大学"), "駅情報" => Some("Infobox駅"),
         "公園" => Some("Infobox公園"), "動物園" => Some("Infobox動物園"),
+        "水族館" | "植物園" | "基礎情報 テーマパーク" | "基礎情報テーマパーク" => Some("Infobox施設"),
+        "基礎情報 雑誌" | "基礎情報雑誌" => Some("Infoboxメディア"),
         "山系" => Some("Infobox山脈"), "chembox" => Some("Infobox化学物質"),
         "actoractress" => Some("Infobox俳優"), "基礎情報 会社" | "基礎情報会社" => Some("Infobox企業"),
         "基礎情報 過去の国" | "基礎情報過去の国" => Some("Infobox歴史的国家"),
@@ -314,15 +316,22 @@ fn canonical_template(name: &str) -> String {
             | "宇宙機" => Some("Infobox宇宙機"),
         "infobox drug" | "drugbox" => Some("Infobox医薬品"),
         "infobox writing system" | "infobox ws" => Some("Infobox文字"),
-        "infobox magazine" | "infobox newspaper" => Some("Infoboxメディア"),
-        "infobox theatre" | "infobox venue" | "infobox aquarium"
-            | "infobox botanical garden" => Some("Infobox施設"),
+        // メディア細分型: 雑誌・新聞・学術雑誌・テレビ/ラジオ局・チャンネル
+        "infobox magazine" | "infobox newspaper" | "infobox journal"
+            | "infobox television channel" | "infobox radio station"
+            | "infobox television station" => Some("Infoboxメディア"),
+        // 施設細分型: 劇場・水族館・植物園・庭園・テーマパーク。
+        // en Infobox venue は競技場と共用のため既存の競技場対応を維持し、
+        // 劇場（venueへ統合済み）は施設として受ける
+        "infobox theatre" | "infobox aquarium"
+            | "infobox botanical garden" | "infobox garden"
+            | "infobox amusement park" => Some("Infobox施設"),
         "infobox automobile" => Some("Infobox自動車"),
         "infobox aircraft" => Some("Infobox航空機"),
         "infobox ship" => Some("Infobox船舶"),
         "infobox bridge" => Some("Infobox橋"),
         "infobox dam" => Some("Infoboxダム"),
-        "infobox art movement" | "infobox dance" => Some("Infobox文化"),
+        "infobox art movement" | "infobox dance" | "infobox music genre" => Some("Infobox文化"),
         _ => None,
     };
     if let Some(a) = en_infobox { return a.to_string(); }
@@ -4604,7 +4613,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
             "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
             "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
-            "商品名", "drug_name"])
+            "商品名", "drug_name", "誌名", "station"])
         .map(|s| s.to_string())
         .unwrap_or_else(|| ctx.title.clone());
     let child = matches!(args.get(&["child"]), Some("yes" | "true" | "1"));
@@ -5327,7 +5336,7 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "画像説明2", "ロゴ説明", "above",
         "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
         "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名",
-        "商品名", "drug_name",
+        "商品名", "drug_name", "誌名", "station",
         "原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな",
         // 国旗・国章・象徴（横並び行で表示済み）
         "国旗画像", "国旗幅", "国旗縁", "国旗リンク", "国章画像", "国章幅", "国章リンク",
@@ -8285,6 +8294,130 @@ mod render_tests {
                 &format!("{{{{{tpl}|分野=数学|研究対象=数と図形}}}}\n\n本文。"));
             assert!(html.contains("研究対象"), "{tpl}: {html}");
         }
+    }
+
+    #[test]
+    fn culture_facility_media_spacecraft_home_fields() {
+        let pos = |html: &str, n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        // 文化: art movement（branch→yearsactive→location→majorfigures→
+        // influences→influenced）と music genre（様式的起源→文化的起源→
+        // 使用楽器→派生ジャンル→サブジャンル）の本家順・jaラベル
+        let html = render_blocks(&ctx(),
+            "{{Infobox art movement|name=印象派|influenced=フォーヴィスム|influences=バルビゾン派|majorfigures=モネ|location=フランス|yearsactive=1860年代-1880年代|branch=絵画}}\n\n本文。");
+        assert!(pos(&html, "分野") < pos(&html, "活動時期")
+            && pos(&html, "活動時期") < pos(&html, "場所")
+            && pos(&html, "場所") < pos(&html, "主要人物")
+            && pos(&html, "主要人物") < pos(&html, "影響元")
+            && pos(&html, "影響元") < pos(&html, "影響先"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox music genre|name=ファンク|subgenres=サブ|derivatives=ディスコ|instruments=ベース|cultural_origins=1960年代アメリカ|stylistic_origins=ソウル}}\n\n本文。");
+        assert!(pos(&html, "様式的起源") < pos(&html, "文化的起源")
+            && pos(&html, "文化的起源") < pos(&html, "使用楽器")
+            && pos(&html, "使用楽器") < pos(&html, "派生ジャンル")
+            && pos(&html, "派生ジャンル") < pos(&html, "サブジャンル"), "{html}");
+        // dance: 統合順では origin/year/inventor が起源・成立の位置、
+        // signature→tempo→instruments が流派の後（細分型同士の競合を統合）
+        let html = render_blocks(&ctx(),
+            "{{Infobox dance|name=ワルツ|origin=ウィーン|year=18世紀|inventor=不明|instruments=管弦楽|tempo=アレグレット|signature=3/4|genre=社交ダンス}}\n\n本文。");
+        assert!(pos(&html, "ジャンル") < pos(&html, "発祥地")
+            && pos(&html, "発祥地") < pos(&html, "成立年")
+            && pos(&html, "成立年") < pos(&html, "考案者")
+            && pos(&html, "考案者") < pos(&html, "拍子")
+            && pos(&html, "拍子") < pos(&html, "テンポ")
+            && pos(&html, "テンポ") < pos(&html, "使用楽器"), "{html}");
+        // 既存引数（分類・起源・流派・国際的評価）も従来どおり
+        let html = render_blocks(&ctx(),
+            "{{Infobox文化|分類=伝統芸能|起源=江戸時代|流派=裏千家|国際的評価=ユネスコ登録}}\n\n本文。");
+        assert!(html.contains("流派") && html.contains("国際的評価"), "{html}");
+        // 施設: ja水族館（正式名称→専門分野→事業主体→管理運営→頭数→
+        // 開館→所在地）と en venue系（owner→operator→capacity→opened→architect）
+        let html = render_blocks(&ctx(),
+            "{{水族館|名称=テスト水族館|所在地=札幌市|開館=2000年|頭数=約1000匹|管理運営=市|事業主体=市|専門分野=淡水魚|正式名称=テスト水族館正式}}\n\n本文。");
+        assert!(html.contains(">テスト水族館<"), "{html}");
+        assert!(pos(&html, "正式名称") < pos(&html, "専門分野")
+            && pos(&html, "専門分野") < pos(&html, "事業主体")
+            && pos(&html, "事業主体") < pos(&html, "管理運営")
+            && pos(&html, "管理運営") < pos(&html, "頭数")
+            && pos(&html, "頭数") < pos(&html, "開館")
+            && pos(&html, "開館") < pos(&html, "所在地"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox theatre|name=劇場|architect=建築家|opened=1900年|capacity=1000席|operator=運営会社|owner=市|location=札幌市}}\n\n本文。");
+        // 統合順はja施設情報（所在地は開館の後）を優先
+        assert!(pos(&html, "所有者") < pos(&html, "運営者")
+            && pos(&html, "運営者") < pos(&html, "収容人員")
+            && pos(&html, "収容人員") < pos(&html, "開館・開園")
+            && pos(&html, "開館・開園") < pos(&html, "設計者")
+            && pos(&html, "設計者") < pos(&html, "所在地"), "{html}");
+        // メディア: magazine（editor→category→frequency→format→
+        // circulation→publisher→founder→founded→country→language→issn）と
+        // ja基礎情報 雑誌（誌名が見出し、ジャンル→刊行頻度→出版社→編集長→
+        // ISSN→刊行期間→発行部数）
+        let html = render_blocks(&ctx(),
+            "{{Infobox magazine|title=誌|issn=1234-5678|language=日本語|country=日本|founded=2000年|founder=創設者|publisher=発行者|circulation=1万部|format=A4|frequency=月刊|category=科学|editor=編集者名}}\n\n本文。");
+        // 統合順: 種別・判型・頻度（newspaper/ja雑誌）→編集者（magazine）→
+        // 創設者→発行者→創刊→発行国→言語→発行部数（ja雑誌）→ISSN
+        assert!(pos(&html, "分類") < pos(&html, "判型・形式")
+            && pos(&html, "判型・形式") < pos(&html, "刊行頻度")
+            && pos(&html, "刊行頻度") < pos(&html, "創設者")
+            && pos(&html, "創設者") < pos(&html, "発行者")
+            && pos(&html, "発行者") < pos(&html, "編集者")
+            && pos(&html, "編集者") < pos(&html, "創刊・設立")
+            && pos(&html, "創刊・設立") < pos(&html, "発行国")
+            && pos(&html, "発行国") < pos(&html, "言語")
+            && pos(&html, "言語") < pos(&html, "発行部数")
+            && pos(&html, "発行部数") < pos(&html, "ISSN"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{基礎情報 雑誌|誌名=テスト誌|発行部数=1万部|刊行期間=2000年 -|ISSN=1234-5678|編集人1氏名=編集長名|出版社=出版社名|刊行頻度=月刊|ジャンル=科学}}\n\n本文。");
+        assert!(html.contains(">テスト誌<") && !html.contains(">誌名<"), "{html}");
+        assert!(pos(&html, "ジャンル") < pos(&html, "刊行頻度")
+            && pos(&html, "刊行頻度") < pos(&html, "出版社")
+            && pos(&html, "出版社") < pos(&html, "編集人1氏名")
+            && pos(&html, "編集人1氏名") < pos(&html, "刊行期間")
+            && pos(&html, "刊行期間") < pos(&html, "発行部数")
+            && pos(&html, "発行部数") < pos(&html, "ISSN"), "{html}");
+        // newspaper: type→owner→publisher→chief_editor→founded→headquarters→circulation
+        let html = render_blocks(&ctx(),
+            "{{Infobox newspaper|name=紙|circulation=10万部|headquarters=札幌市|founded=1900年|chief_editor=編集長名|publisher=発行者|owner=所有社|type=日刊紙}}\n\n本文。");
+        assert!(pos(&html, "種別") < pos(&html, "所有者")
+            && pos(&html, "所有者") < pos(&html, "発行者")
+            && pos(&html, "発行者") < pos(&html, "編集長")
+            && pos(&html, "編集長") < pos(&html, "創刊・設立")
+            && pos(&html, "創刊・設立") < pos(&html, "本社所在地")
+            && pos(&html, "本社所在地") < pos(&html, "発行部数"), "{html}");
+        // 宇宙機: ja宇宙機（所属→主製造業者→状態→目的→打上げ場所→
+        // 打上げ機→打上げ日時→本体寸法→質量→周回対象→軌道→軌道傾斜角）と
+        // en spaceflight（mission_type→operator→COSPAR_ID→manufacturer→
+        // launch_mass→launch_date→periapsis→inclination）
+        let html = render_blocks(&ctx(),
+            "{{宇宙機|名称=テスト衛星|軌道傾斜角=97度|軌道=太陽同期軌道|周回対象=地球|質量=500kg|本体寸法=2m|打上げ日時=2020年|打上げ機=H3|打上げ場所=種子島|目的=地球観測|状態=運用中|主製造業者=メーカー|所属=JAXA}}\n\n本文。");
+        assert!(pos(&html, "所属") < pos(&html, "主製造業者")
+            && pos(&html, "主製造業者") < pos(&html, "状態")
+            && pos(&html, "状態") < pos(&html, "目的")
+            && pos(&html, "目的") < pos(&html, "打上げ場所")
+            && pos(&html, "打上げ場所") < pos(&html, "打上げ機")
+            && pos(&html, "打上げ機") < pos(&html, "打上げ日時")
+            && pos(&html, "打上げ日時") < pos(&html, "本体寸法")
+            && pos(&html, "本体寸法") < pos(&html, "質量")
+            && pos(&html, "質量") < pos(&html, "周回対象")
+            && pos(&html, "周回対象") < pos(&html, "軌道")
+            && pos(&html, "軌道") < pos(&html, "軌道傾斜角"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox spaceflight|name=Sat|inclination=97度|periapsis=500km|launch_date=2020年|launch_mass=500kg|manufacturer=メーカー|COSPAR_ID=2020-001A|operator=JAXA|mission_type=地球観測}}\n\n本文。");
+        // 統合順はja宇宙機（主製造業者→打上げ日時→寸法・質量）を優先
+        assert!(pos(&html, "ミッション種別") < pos(&html, "運用者")
+            && pos(&html, "運用者") < pos(&html, "主製造業者")
+            && pos(&html, "主製造業者") < pos(&html, "COSPAR ID")
+            && pos(&html, "COSPAR ID") < pos(&html, "打上げ日時")
+            && pos(&html, "打上げ日時") < pos(&html, "打上げ時質量")
+            && pos(&html, "打上げ日時") < pos(&html, "近点高度")
+            && pos(&html, "近点高度") < pos(&html, "軌道傾斜角"), "{html}");
+        // space station: stationが見出し、crew→launch→carrier_rocket→mass
+        let html = render_blocks(&ctx(),
+            "{{Infobox space station|station=テスト駅|mass=400t|carrier_rocket=ロケット|launch=1998年|crew=6人}}\n\n本文。");
+        assert!(html.contains(">テスト駅<") && !html.contains(">station<"), "{html}");
+        assert!(pos(&html, ">打上げ機<") < pos(&html, ">打上げ<")
+            && pos(&html, ">打上げ<") < pos(&html, ">質量<")
+            && pos(&html, ">質量<") < pos(&html, ">乗員<"), "{html}");
     }
 
     #[test]
