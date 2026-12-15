@@ -425,12 +425,16 @@ function scopeHome(home: Home, lang: string): Home {
   );
   const files = home.files.filter((f) => {
     const langs = (f as { used_in_languages?: string[] }).used_in_languages;
-    if (langs) return langs.includes(lang);
+    // 未使用ファイル（used_in_languages=[]）も実在する。既定版（ja）に含めないと
+    // ファイル一覧・存在判定から漏れて赤リンクになる
+    if (langs && langs.length > 0) return langs.includes(lang);
     return lang === "ja";
   });
   const recent_events = home.recent_events.filter((e) => {
     const el = (e as { language?: string }).language;
     if (el) return el === lang;
+    // ファイルアップロードは言語なし。既定版（ja）の最近の更新に出す
+    if (e.kind === "file" || e.kind === "upload") return lang === "ja";
     return slugs.has(e.slug);
   });
   const templates = home.templates.filter((t) => {
@@ -889,6 +893,8 @@ function resolveBareTitle(title: string): View | null {
 }
 function titleExists(title: string, existing: Set<string>): boolean {
   if (resolveBareTitle(title)) return true;
+  // 裸のファイル名（スコーン.jpg等）もファイル名前空間に実在すれば青リンク
+  if (!title.includes(":") && existing.has(`ファイル:${title}`)) return true;
   const variants = [title, slugOf(title), title.replace(/\s+/g, "_"), title.replace(/_/g, " "), title.replace(/-/g, " ")];
   if (variants.some((v) => existing.has(v))) return true;
   // 名前空間付き静的・特別ページ
@@ -948,6 +954,7 @@ function WLink({
         }
         else if (title.startsWith("カテゴリ:")) nav.go({ type: "category", name: title.slice("カテゴリ:".length) });
         else if (title.startsWith("ファイル:")) nav.go({ type: "file", filename: title.slice("ファイル:".length) });
+        else if (!title.includes(":") && nav.existing.has(`ファイル:${title}`)) nav.go({ type: "file", filename: title });
         else if (title.startsWith("ポータル:")) nav.go({ type: "portal", name: title.slice("ポータル:".length) });
         else if (title.startsWith("ヘルプ:")) {
           const name = title.slice("ヘルプ:".length);
@@ -4828,9 +4835,9 @@ function EventRow({ e, nav, bare }: { e: Home["recent_events"][number]; nav: Nav
         </span>
       )}
       <span className="text-[var(--dim)]" title={fmtDate(e.created_at)}>{hhmm}</span>
-      {e.kind === "file" ? (
+      {logKindOf(e) === "file" ? (
         <ALink nav={nav} view={{ type: "file", filename: e.slug }} className="wiki-link font-bold">
-          {tr(UI_LANG, "ファイル:{0}", e.title)}
+          {tr(UI_LANG, "ファイル:{0}", e.title.replace(/^ファイル:/, ""))}
         </ALink>
       ) : (
         <WLink title={e.title} nav={nav} className="font-bold" />
@@ -4975,7 +4982,13 @@ function RecentEventList({ events, nav, grouped, mountedAt }: {
               {g.items.some((e) => e.is_new) && <span className="font-bold" title={tr(UI_LANG, "新規ページ")}>N</span>}
               {g.items.every((e) => e.is_minor) && <span className="font-bold" title={tr(UI_LANG, "細部の編集")}>m</span>}
               <span className="text-[var(--dim)]">{timeOf(first)}</span>
-              <WLink title={first.title} nav={nav} className="font-bold" />
+              {logKindOf(first) === "file" ? (
+                <ALink nav={nav} view={{ type: "file", filename: first.slug }} className="wiki-link font-bold">
+                  {tr(UI_LANG, "ファイル:{0}", first.title.replace(/^ファイル:/, ""))}
+                </ALink>
+              ) : (
+                <WLink title={first.title} nav={nav} className="font-bold" />
+              )}
               <span className="text-[var(--dim)]">{tr(UI_LANG, "（{0}回の編集）", g.items.length)}</span>
               {hasDiff && (
                 <span className={totalDiff > 0 ? "font-bold text-[#006400] dark:text-[#7ee787]" : totalDiff < 0 ? "font-bold text-[#8b0000] dark:text-[#ff7b72]" : "text-[var(--dim)]"}>
@@ -9177,8 +9190,8 @@ function UserView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
             {lastEvent && (
               <>
                 {" "}—{" "}
-                {lastEvent.kind === "file" ? (
-                  <ALink nav={nav} view={{ type: "file", filename: lastEvent.slug }} className="wiki-link">{tr(UI_LANG, "ファイル:{0}", lastEvent.title)}</ALink>
+                {logKindOf(lastEvent) === "file" ? (
+                  <ALink nav={nav} view={{ type: "file", filename: lastEvent.slug }} className="wiki-link">{tr(UI_LANG, "ファイル:{0}", lastEvent.title.replace(/^ファイル:/, ""))}</ALink>
                 ) : (
                   <WLink title={lastEvent.title} nav={nav} />
                 )}
