@@ -894,6 +894,10 @@ header {
   display: inline-block; border: 1px solid var(--border-light);
   background: var(--surface); padding: 0 0.3em; font-size: 0.85em; font-weight: 700;
 }
+/* 画像入りのflagiconは本家同様、枠は画像自体だけ（外枠＋余白だと空枠に見える） */
+.mw-parser-output.ssr-body .flagicon:has(> img) {
+  border: none; background: transparent; padding: 0;
+}
 .mw-parser-output.ssr-body .flagicon img {
   display: inline-block; vertical-align: middle; height: auto;
   border: 1px solid var(--border-light); background: #fff;
