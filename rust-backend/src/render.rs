@@ -8164,6 +8164,30 @@ mod render_tests {
         assert!(html.contains("羅臼岳") && html.contains("冷帯"), "{html}");
     }
 
+
+    #[test]
+    fn tunnel_home_template_fields() {
+        // トンネル: 本家 ja Infobox トンネル／ja・en Infobox tunnel。
+        // 概要（路線・位置・現況・起点・終点）→運用（建設開始・開通・管理）→
+        // 技術情報（全長・軌間・幅）の順。length は「時間」でなく「全長」、
+        // operator は ja本家ラベル「管理」
+        let html = render_blocks(&ctx(),
+            "{{Infobox tunnel|name=青函トンネル|width=11.5m|length=53.85km|operator=JR北海道|opened=1988年|work_began=1971年|end=知内町|start=今別町|status=供用中|location=津軽海峡|line=海峡線|gauge=1067mm}}\n\n本文。");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("路線") < pos("位置") && pos("位置") < pos("現況")
+            && pos("現況") < pos("起点") && pos("起点") < pos("終点")
+            && pos("終点") < pos("建設開始") && pos("建設開始") < pos("開通")
+            && pos("開通") < pos("管理") && pos("管理") < pos("全長")
+            && pos("全長") < pos("軌間") && pos("軌間") < pos("幅"), "{html}");
+        assert!(!html.contains(">時間<"), "{html}");
+        // ja本家の日本語引数と既存引数（所在地・掘削方式）も表示される
+        let html = render_blocks(&ctx(),
+            "{{Infobox トンネル|名前=青函トンネル|国=日本|所在地=津軽海峡|全長=53.85km|掘削方式=発破|開通=1988年|管理=JR北海道}}\n\n本文。");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("国") < pos("所在地") && pos("開通") < pos("管理")
+            && pos("管理") < pos("掘削方式") && pos("掘削方式") < pos("全長"), "{html}");
+    }
+
     #[test]
     fn infobox_and_timeline_graph_map() {
         let html = render_blocks(&ctx(),
