@@ -1296,3 +1296,12 @@ header {
 .mw-parser-output.ssr-body .ghs-pictogram svg { display: block; }
 .mw-parser-output.ssr-body figure.nfpa-diamond { margin: 0.2em auto; text-align: center; }
 .mw-parser-output.ssr-body figure.nfpa-diamond figcaption { font-size: 0.82em; }
+
+/* 地図の境界ポリゴン重ね描き（戦争Infobox・Location map） */
+.mw-parser-output.ssr-body .osm-map .map-polygon-overlay {
+  position: absolute; left: 0; top: 0; pointer-events: none;
+}
+.mw-parser-output.ssr-body .osm-map .map-boundary-polygon {
+  fill: rgba(211, 47, 47, 0.18); stroke: #d32f2f; stroke-width: 2;
+  stroke-linejoin: round;
+}

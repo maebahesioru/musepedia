@@ -290,6 +290,23 @@ fn canonical_template(name: &str) -> String {
         "infobox festival" | "infobox music festival" => Some("Infobox祭り"),
         "infobox animanga" => Some("Infobox漫画"),
         "infobox character" => Some("Infobox人物"),
+        // 時代・学問分野等の新規型（英語版の対応テンプレート名）
+        "infobox historical era" => Some("Infobox時代"),
+        "infobox academic discipline" => Some("Infobox学問分野"),
+        "infobox landform" => Some("Infobox地形"),
+        "infobox tunnel" => Some("Infoboxトンネル"),
+        "infobox spacecraft" => Some("Infobox宇宙機"),
+        "infobox drug" => Some("Infobox医薬品"),
+        "infobox writing system" => Some("Infobox文字"),
+        "infobox magazine" | "infobox newspaper" => Some("Infoboxメディア"),
+        "infobox theatre" | "infobox venue" | "infobox aquarium"
+            | "infobox botanical garden" => Some("Infobox施設"),
+        "infobox automobile" => Some("Infobox自動車"),
+        "infobox aircraft" => Some("Infobox航空機"),
+        "infobox ship" => Some("Infobox船舶"),
+        "infobox bridge" => Some("Infobox橋"),
+        "infobox dam" => Some("Infoboxダム"),
+        "infobox art movement" | "infobox dance" => Some("Infobox文化"),
         _ => None,
     };
     if let Some(a) = en_infobox { return a.to_string(); }
@@ -319,7 +336,7 @@ fn canonical_template(name: &str) -> String {
                 "Infobox病気","Infobox祭り","Infoboxアニメ","Infobox公園","Infobox図書館",
                 "Infobox動物園","Infobox大学","Infobox鉄道会社","Infobox空港","Infobox競技場",
                 "Infobox路線","Infobox城","Infoboxスポーツ競技","Infobox政治家","Infobox政党",
-                "Infobox組織","Infobox学校","Infobox歌手","Infobox俳優","Infobox作家","Infobox通貨","Infobox民族","Infobox博物館","Infobox寺院","Infobox神社","Infobox惑星"]
+                "Infobox組織","Infobox学校","Infobox歌手","Infobox俳優","Infobox作家","Infobox通貨","Infobox民族","Infobox博物館","Infobox寺院","Infobox神社","Infobox惑星","Infobox時代","Infobox学問分野","Infobox自然現象","Infobox技術","Infobox文化","Infobox社会制度","Infobox地形","Infobox施設","Infoboxメディア","Infobox思想","Infoboxトンネル","Infobox宇宙機","Infobox医薬品","Infobox文字","Infobox自動車","Infobox航空機","Infobox船舶","Infobox橋","Infoboxダム"]
                 .contains(&n.as_str());
         if known { return n; }
         if n == "Infobox" || lower == "infobox" { return "Infobox".to_string(); }
@@ -3962,6 +3979,68 @@ fn infobox_lat_lon(args: &TArgs) -> Option<(f64, f64)> {
     if nums.len() >= 2 { Some((nums[0], nums[1])) } else { None }
 }
 
+
+/// 境界ポリゴン引数の解析。対応形式:
+/// "緯度,経度; 緯度,経度; …"（複数ポリゴンは ";;" 区切り）、
+/// GeoJSON風 "[[経度,緯度],[経度,緯度],…]"。
+fn parse_map_polygons(value: &str) -> Vec<Vec<(f64, f64)>> {
+    let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
+    for chunk in value.split(";;") {
+        let chunk = chunk.trim();
+        if chunk.is_empty() { continue; }
+        let geojson = chunk.starts_with("[[");
+        let nums: Vec<f64> = chunk
+            .split(|c: char| !(c.is_ascii_digit() || ".-".contains(c)))
+            .filter_map(|t| t.parse::<f64>().ok())
+            .collect();
+        let mut poly: Vec<(f64, f64)> = Vec::new();
+        for pair in nums.chunks_exact(2) {
+            let (lat, lon) = if geojson { (pair[1], pair[0]) }
+                else { (pair[0], pair[1]) };
+            if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) {
+                poly.push((lat, lon));
+            }
+        }
+        if poly.len() >= 3 { out.push(poly); }
+    }
+    out
+}
+
+/// ポリゴン全体が収まる中心と倍率（本家 mapframe の自動フィット相当）。
+fn polygon_fit(polygons: &[Vec<(f64, f64)>], width: u32, height: u32)
+    -> Option<(f64, f64, u32)> {
+    let mut min_lat = f64::MAX; let mut max_lat = f64::MIN;
+    let mut min_lon = f64::MAX; let mut max_lon = f64::MIN;
+    for poly in polygons {
+        for (lat, lon) in poly {
+            min_lat = min_lat.min(*lat); max_lat = max_lat.max(*lat);
+            min_lon = min_lon.min(*lon); max_lon = max_lon.max(*lon);
+        }
+    }
+    if min_lat == f64::MAX { return None; }
+    let lon_span = (max_lon - min_lon).max(0.01) * 1.25;
+    let lat_span = (max_lat - min_lat).max(0.01) * 1.25;
+    // 経度360度が 256*2^z px。幅・高さ両方に収まる倍率
+    let zoom_lon = ((360.0 / lon_span) * (width as f64 / 256.0)).log2();
+    let zoom_lat = ((180.0 / lat_span) * (height as f64 / 256.0)).log2();
+    let zoom = zoom_lon.min(zoom_lat).floor().clamp(2.0, 15.0) as u32;
+    Some(((min_lat + max_lat) / 2.0, (min_lon + max_lon) / 2.0, zoom))
+}
+
+fn map_relief_requested(args: &TArgs) -> bool {
+    matches!(args.get(&["map_relief", "relief", "地形図"])
+        .map(|v| v.trim().to_lowercase()).as_deref(),
+        Some("yes" | "true" | "1" | "relief" | "on"))
+}
+
+fn map_polygons_from_args(args: &TArgs) -> Vec<Vec<(f64, f64)>> {
+    match args.get(&["map_polygon", "boundary_polygon", "map_boundary",
+                     "mapframe-polygon", "polygon", "境界ポリゴン"]) {
+        Some(v) => parse_map_polygons(v),
+        None => Vec::new(),
+    }
+}
+
 /// 戦争Infoboxの地図行（map_type＋coordinatesでOSM位置図、image_mapは画像）。
 /// 座標が無くmap_typeだけの場合は位置説明文を落とさずキャプション行にする。
 fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) -> String {
@@ -3978,7 +4057,9 @@ fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) 
         return s;
     }
     let map_type = args.get(&["map_type", "maptype"]);
-    if map_type.is_none() && args.get(&["mapframe", "地図"]).is_none() {
+    let polygons = map_polygons_from_args(args);
+    if map_type.is_none() && args.get(&["mapframe", "地図"]).is_none()
+        && polygons.is_empty() {
         return String::new();
     }
     let caption_owned;
@@ -3994,22 +4075,30 @@ fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) 
             &caption_owned
         }
     };
-    match infobox_lat_lon(args) {
+    let width: u32 = args.get(&["map_size", "map_width"])
+        .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+            .collect::<String>().parse::<u32>().ok())
+        .map(|n| n.clamp(180, 300)).unwrap_or(280);
+    let height = width * 3 / 4;
+    // 座標が無くても境界ポリゴンがあればその範囲へ自動フィットする
+    let fitted = polygon_fit(&polygons, width, height);
+    let center = infobox_lat_lon(args)
+        .or_else(|| fitted.map(|(lat, lon, _)| (lat, lon)));
+    match center {
         Some((lat, lon)) => {
-            let width: u32 = args.get(&["map_size", "map_width"])
-                .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
-                    .collect::<String>().parse::<u32>().ok())
-                .map(|n| n.clamp(180, 300)).unwrap_or(280);
             let label = args.get(&["map_label"]).unwrap_or(heading);
-            // map_type が国・地域名なら地域が見える倍率、無指定は戦場周辺
-            let zoom = args.get(&["map_zoom", "zoom"])
+            // map_type が国・地域名なら地域が見える倍率、無指定は戦場周辺。
+            // ポリゴン指定時は範囲フィット倍率を優先する。
+            let zoom = args.get(&["map_zoom", "zoom", "mapframe-zoom"])
                 .and_then(|v| v.trim().parse::<u32>().ok())
+                .or_else(|| fitted.map(|(_, _, z)| z))
                 .unwrap_or(if map_type.is_some() { 6 } else { 10 })
                 .clamp(2, 18);
             format!(
                 "<tr><td colspan=\"{cols}\" class=\"infobox-map\">{}</td></tr>",
-                osm_map_html(lat, lon, zoom, width, width * 3 / 4, label,
-                             caption, "none", ctx))
+                osm_map_html_ex(lat, lon, zoom, width, height, label,
+                                caption, "none", map_relief_requested(args),
+                                &polygons, ctx))
         }
         None => format!(
             "<tr><td colspan=\"{cols}\" class=\"infobox-caption infobox-map-caption\">{}</td></tr>",
@@ -4219,6 +4308,8 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "map_type", "maptype", "map_relief", "map_size", "map_width",
         "map_marksize", "map_mark", "map_caption", "map_label", "map_zoom",
         "mapframe", "image_map", "地図画像", "map_image", "地図説明",
+        "map_polygon", "boundary_polygon", "map_boundary",
+        "mapframe-polygon", "mapframe-zoom", "境界ポリゴン", "relief",
         "latitude", "longitude",
         "ja_kanji", "ja_romaji",
     ];
@@ -5044,7 +5135,9 @@ fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
     }.clamp(2, 18);
     let caption = args.get(&["caption", "説明"]).map(|s| s.to_string())
         .unwrap_or_else(|| format!("緯度 {lat}、経度 {lon}"));
-    osm_map_html(lat, lon, zoom, width, height, label, &caption, float, ctx)
+    let polygons = map_polygons_from_args(args);
+    osm_map_html_ex(lat, lon, zoom, width, height, label, &caption, float,
+                    map_relief_requested(args), &polygons, ctx)
 }
 
 fn zoom_from_span(span: f64) -> u32 {
@@ -5056,6 +5149,16 @@ fn zoom_from_span(span: f64) -> u32 {
 /// OSMタイルを並べた静的地図（初期表示はReact版と同一、操作はOSMリンクで代替）。
 fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
                 label: &str, caption: &str, float: &str, ctx: &RenderCtx) -> String {
+    osm_map_html_ex(lat, lon, zoom, width, height, label, caption, float,
+                    false, &[], ctx)
+}
+
+/// 地形図（relief=OpenTopoMapタイル）と境界ポリゴン重ね描き付き地図。
+/// polygons は (緯度, 経度) の頂点列の集合。
+#[allow(clippy::too_many_arguments)]
+fn osm_map_html_ex(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
+                   label: &str, caption: &str, float: &str, relief: bool,
+                   polygons: &[Vec<(f64, f64)>], ctx: &RenderCtx) -> String {
     let n = 2f64.powi(zoom as i32);
     let lat_c = lat.clamp(-85.0511, 85.0511);
     let world_x = (lon + 180.0) / 360.0 * n * 256.0;
@@ -5076,10 +5179,47 @@ fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
             let wrapped = tx.rem_euclid(max_tile);
             let x = tx as f64 * 256.0 - left;
             let y = ty as f64 * 256.0 - top;
+            let tile_url = if relief {
+                format!("https://tile.opentopomap.org/{zoom}/{wrapped}/{ty}.png")
+            } else {
+                format!("https://tile.openstreetmap.de/{zoom}/{wrapped}/{ty}.png")
+            };
             tiles.push_str(&format!(
-                "<img src=\"https://tile.openstreetmap.de/{zoom}/{wrapped}/{ty}.png\" alt=\"\" width=\"256\" height=\"256\" loading=\"lazy\" style=\"position:absolute;left:{x:.0}px;top:{y:.0}px\" />"));
+                "<img src=\"{tile_url}\" alt=\"\" width=\"256\" height=\"256\" loading=\"lazy\" style=\"position:absolute;left:{x:.0}px;top:{y:.0}px\" />"));
         }
     }
+    // 境界ポリゴン（本家 mapframe-shape 相当）をタイル座標へ投影して重ねる
+    let mut polygon_svg = String::new();
+    if !polygons.is_empty() {
+        let project = |plat: f64, plon: f64| -> (f64, f64) {
+            let px = (plon + 180.0) / 360.0 * n * 256.0 - left;
+            let prad = plat.clamp(-85.0511, 85.0511).to_radians();
+            let py = (1.0 - (prad.tan() + 1.0 / prad.cos()).ln()
+                / std::f64::consts::PI) / 2.0 * n * 256.0 - top;
+            (px, py)
+        };
+        let mut shapes = String::new();
+        for poly in polygons {
+            if poly.len() < 3 { continue; }
+            let points: Vec<String> = poly.iter()
+                .map(|(plat, plon)| {
+                    let (x, y) = project(*plat, *plon);
+                    format!("{x:.1},{y:.1}")
+                }).collect();
+            shapes.push_str(&format!(
+                "<polygon class=\"map-boundary-polygon\" points=\"{}\" />",
+                points.join(" ")));
+        }
+        if !shapes.is_empty() {
+            polygon_svg = format!(
+                "<svg class=\"map-polygon-overlay\" width=\"{width}\"                  height=\"{height}\" viewBox=\"0 0 {width} {height}\"                  aria-hidden=\"true\">{shapes}</svg>");
+        }
+    }
+    let attribution = if relief {
+        "© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)"
+    } else {
+        "© OpenStreetMap contributors"
+    };
     let label_html = if label.is_empty() { String::new() } else {
         format!("<span class=\"map-label\">{}</span>", esc_html(label))
     };
@@ -5092,12 +5232,12 @@ fn osm_map_html(lat: f64, lon: f64, zoom: u32, width: u32, height: u32,
     format!(
         "<figure class=\"{cls}\" style=\"width:{}px\">\
          <div class=\"osm-map\" style=\"position:relative;width:{width}px;height:{height}px;overflow:hidden\">\
-         {tiles}\
+         {tiles}{polygon_svg}\
          <span class=\"map-pin\" style=\"position:absolute;left:50%;top:50%\">\
          <svg width=\"28\" height=\"40\" viewBox=\"0 0 28 40\" aria-hidden=\"true\">\
          <path d=\"M14 39C14 39 2 24 2 14a12 12 0 1 1 24 0c0 10-12 25-12 25z\" fill=\"#d33\" stroke=\"#fff\" stroke-width=\"2\"/>\
          <circle cx=\"14\" cy=\"14\" r=\"5\" fill=\"#fff\"/></svg>{label_html}</span>\
-         <span class=\"map-attribution\">© OpenStreetMap contributors</span></div>\
+         <span class=\"map-attribution\">{attribution}</span></div>\
          <figcaption>{} <a href=\"https://www.openstreetmap.org/?mlat={lat}&amp;mlon={lon}#map={zoom}/{lat}/{lon}\" class=\"external\" rel=\"noopener noreferrer\" target=\"_blank\">OpenStreetMapで開く</a></figcaption></figure>",
         width + 8, render_inline(ctx, caption))
 }
@@ -6711,6 +6851,24 @@ mod render_tests {
             "{{Infobox軍事紛争|conflict=X|map_type=Scotland|combatant1=A|combatant2=B}}\n\n本文。");
         assert!(html.contains("Scotlandにおける位置"), "{html}");
         assert!(!html.contains("tile.openstreetmap"), "{html}");
+        // map_relief=yes: 地形図タイル（OpenTopoMap）＋帰属
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=山岳戦|coordinates={{coord|36.5|138.0}}|map_type=日本|map_relief=yes|combatant1=A|combatant2=B}}\n\n本文。");
+        assert!(html.contains("tile.opentopomap.org/"), "{html}");
+        assert!(html.contains("OpenTopoMap (CC-BY-SA)"), "{html}");
+        assert!(!html.contains("map_relief"), "{html}");
+        // 境界ポリゴン: 座標なしでも範囲へ自動フィットして重ね描き
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=包囲戦|map_polygon=35.0,136.0; 35.0,137.0; 36.0,137.0; 36.0,136.0|map_caption=戦域|combatant1=A|combatant2=B}}\n\n本文。");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
+        assert!(html.contains("map-polygon-overlay"), "{html}");
+        assert!(html.contains("戦域"), "{html}");
+        assert!(!html.contains("map_polygon"), "{html}");
+        // GeoJSON風 [[経度,緯度],…] と地形図の併用（Location map）
+        let html = render_blocks(&ctx(),
+            "{{Location map|lat=35.5|lon=136.5|relief=yes|polygon=[[136.0,35.0],[137.0,35.0],[137.0,36.0]]|label=戦域}}");
+        assert!(html.contains("tile.opentopomap.org/"), "{html}");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
     }
 
     #[test]
@@ -6751,6 +6909,47 @@ mod render_tests {
         assert!(html.contains("説明文"), "{html}");
         assert!(html.contains("<h2"), "{html}");
         assert!(!html.contains("告知本体"), "{html}");
+    }
+
+    #[test]
+    fn era_and_discipline_infobox_types() {
+        // 時代（Infobox historical era）: 見出しは記事名、時期→地域→政権→
+        // 主な出来事の順、空欄は行を出さない
+        let mut c = ctx();
+        c.title = "江戸時代".into();
+        let html = render_blocks(&c,
+            "{{Infobox時代|title=江戸時代|主な出来事=大政奉還|政権=徳川幕府|地域=日本|時期=1603年〜1868年|文化=町人文化}}\n\n本文。");
+        assert!(html.contains(">江戸時代<"), "{html}");
+        let pos = |needle: &str| html.find(needle).unwrap();
+        assert!(pos("時期") < pos("地域") && pos("地域") < pos("政権")
+            && pos("政権") < pos("文化") && pos("文化") < pos("主な出来事"), "{html}");
+        assert!(html.contains("--infobox-tint:#e8dcc3"), "{html}");
+        // 英語名でも同じ型へ寄せる（start/end/key_eventsのラベル変換）
+        let html = render_blocks(&c,
+            "{{Infobox historical era|name=Edo period|start=1603|end=1868|location=Japan|key_events=Meiji Restoration}}\n\n本文。");
+        assert!(html.contains("<th scope=\"row\">起点</th>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">主な出来事</th>"), "{html}");
+        // 学問分野・自然現象・技術・文化・社会制度・地形・施設・メディア・思想
+        for (tpl, label) in [
+            ("{{Infobox学問分野|分野=数学|研究対象=数と図形|主な下位分野=代数学}}", "研究対象"),
+            ("{{Infobox自然現象|分野=気象学|分類=大気現象|主な原因=水蒸気の凝結}}", "主な原因"),
+            ("{{Infobox技術|分野=情報工学|原理=公開鍵暗号|課題=鍵管理}}", "原理"),
+            ("{{Infobox文化|分類=伝統芸能|起源=江戸時代|流派=裏千家}}", "流派"),
+            ("{{Infobox社会制度|分類=社会保険|目的=老後の生活保障|財源=保険料}}", "財源"),
+            ("{{Infobox地形|位置=北海道|面積=約100平方キロメートル|最高峰=羅臼岳}}", "最高峰"),
+            ("{{Infobox施設|分類=水族館|所在地=札幌市|運営者=市}}", "運営者"),
+            ("{{Infoboxメディア|分類=雑誌|発行頻度=月刊|発行元=出版社}}", "発行頻度"),
+            ("{{Infobox思想|分類=思想運動|主張=理性の重視|影響=近代民主主義}}", "主張"),
+            ("{{Infoboxトンネル|所在地=青森県と北海道の間|全長=約53.85キロメートル|開通=1988年}}", "全長"),
+            ("{{Infobox宇宙機|分類=宇宙ステーション|運用者=各国宇宙機関|打上げ=1998年}}", "打上げ"),
+            ("{{Infobox医薬品|分類=抗菌薬|作用機序=細胞壁合成阻害|副作用=アレルギー}}", "作用機序"),
+            ("{{Infobox文字|分類=表意文字|使用言語=日本語・中国語|起源=古代中国}}", "使用言語"),
+        ] {
+            let html = render_blocks(&ctx(), &format!("{tpl}\n\n本文。"));
+            assert!(html.contains(&format!("<th scope=\"row\">{label}</th>")),
+                "{tpl}: {html}");
+            assert!(!html.contains("Infobox"), "{tpl}: {html}");
+        }
     }
 
     #[test]
