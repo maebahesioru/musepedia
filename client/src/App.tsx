@@ -3133,12 +3133,167 @@ function enhanceCollapsible(root: HTMLElement, lang: string) {
   }
 }
 
+/**
+ * 記事リンクのプレビュー（WikipediaのPage Previews相当）:
+ * 本文中の他記事へのリンクにマウスを合わせる／フォーカスすると、
+ * 記事名・冒頭抜粋・代表画像をポップアップ表示する。
+ * 赤リンク（未作成）と名前空間ページ（特別:・カテゴリ:等）では出さない。
+ * タッチ端末では1回目のタップでプレビュー、2回目で記事へ移動する。
+ */
+type PagePreviewData = { title: string; extract: string; image_url: string | null };
+const pagePreviewCache = new Map<string, Promise<PagePreviewData | null>>();
+function fetchPagePreview(slug: string): Promise<PagePreviewData | null> {
+  let cached = pagePreviewCache.get(slug);
+  if (!cached) {
+    cached = fetch(`/api/preview/${encodeURIComponent(slug)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .catch(() => null);
+    pagePreviewCache.set(slug, cached);
+  }
+  return cached;
+}
+function enhanceLinkPreviews(root: HTMLElement): (() => void)[] {
+  const anchors = Array.from(
+    root.querySelectorAll<HTMLAnchorElement>('a[href^="/wiki/"]:not(.new)'),
+  ).filter((a) => {
+    if (a.querySelector("img")) return false;
+    if (a.closest(".mw-editsection, .toc, sup.reference")) return false;
+    const slug = decodeURIComponent(
+      (a.getAttribute("href") ?? "").slice("/wiki/".length).split("#")[0] ?? "",
+    ).replace(/_/g, " ");
+    // 名前空間ページ（特別:・カテゴリ:・ファイル:・Template:等）は対象外
+    if (!slug || slug.includes(":")) return false;
+    a.dataset.previewSlug = slug;
+    return true;
+  });
+  if (anchors.length === 0) return [];
+  const popup = document.createElement("div");
+  popup.className = "page-preview";
+  popup.setAttribute("role", "tooltip");
+  popup.id = `page-preview-${Math.random().toString(36).slice(2, 9)}`;
+  popup.hidden = true;
+  root.appendChild(popup);
+  let shownFor: HTMLAnchorElement | null = null;
+  let showTimer: number | undefined;
+  let hideTimer: number | undefined;
+  const cancelTimers = () => {
+    if (showTimer !== undefined) window.clearTimeout(showTimer);
+    if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+    showTimer = undefined;
+    hideTimer = undefined;
+  };
+  const hide = () => {
+    cancelTimers();
+    popup.hidden = true;
+    shownFor?.removeAttribute("aria-describedby");
+    shownFor = null;
+  };
+  const scheduleHide = () => {
+    if (showTimer !== undefined) window.clearTimeout(showTimer);
+    showTimer = undefined;
+    if (hideTimer !== undefined) window.clearTimeout(hideTimer);
+    hideTimer = window.setTimeout(hide, 200);
+  };
+  const place = (anchor: HTMLAnchorElement) => {
+    const rect = anchor.getBoundingClientRect();
+    const pw = popup.offsetWidth;
+    const ph = popup.offsetHeight;
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - pw - 8));
+    let top = rect.bottom + 6;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, rect.top - ph - 6);
+    popup.style.left = `${left}px`;
+    popup.style.top = `${top}px`;
+  };
+  const show = async (anchor: HTMLAnchorElement) => {
+    const slug = anchor.dataset.previewSlug;
+    if (!slug) return;
+    const data = await fetchPagePreview(slug);
+    if (!data || shownFor !== anchor) return;
+    popup.replaceChildren();
+    if (data.image_url) {
+      const img = document.createElement("img");
+      img.src = data.image_url;
+      img.alt = "";
+      img.loading = "lazy";
+      img.addEventListener("load", () => { if (shownFor === anchor) place(anchor); });
+      img.addEventListener("error", () => img.remove());
+      popup.appendChild(img);
+    }
+    const body = document.createElement("div");
+    body.className = "page-preview-body";
+    const title = document.createElement("div");
+    title.className = "page-preview-title";
+    title.textContent = data.title;
+    const extract = document.createElement("div");
+    extract.className = "page-preview-extract";
+    extract.textContent = data.extract;
+    body.append(title, extract);
+    popup.appendChild(body);
+    popup.hidden = false;
+    anchor.setAttribute("aria-describedby", popup.id);
+    place(anchor);
+  };
+  const armShow = (anchor: HTMLAnchorElement, delay: number) => {
+    cancelTimers();
+    shownFor?.removeAttribute("aria-describedby");
+    shownFor = anchor;
+    showTimer = window.setTimeout(() => { void show(anchor); }, delay);
+  };
+  const cleanups: (() => void)[] = [() => { hide(); popup.remove(); }];
+  for (const anchor of anchors) {
+    const onEnter = () => armShow(anchor, 350);
+    const onLeave = () => scheduleHide();
+    const onFocus = () => armShow(anchor, 0);
+    const onBlur = () => scheduleHide();
+    const onClick = (e: MouseEvent) => {
+      if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
+        e.preventDefault();
+        armShow(anchor, 0);
+      } else {
+        hide();
+      }
+    };
+    anchor.addEventListener("mouseenter", onEnter);
+    anchor.addEventListener("mouseleave", onLeave);
+    anchor.addEventListener("focus", onFocus);
+    anchor.addEventListener("blur", onBlur);
+    anchor.addEventListener("click", onClick);
+    cleanups.push(() => {
+      anchor.removeEventListener("mouseenter", onEnter);
+      anchor.removeEventListener("mouseleave", onLeave);
+      anchor.removeEventListener("focus", onFocus);
+      anchor.removeEventListener("blur", onBlur);
+      anchor.removeEventListener("click", onClick);
+    });
+  }
+  popup.addEventListener("mouseenter", cancelTimers);
+  popup.addEventListener("mouseleave", scheduleHide);
+  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") hide(); };
+  const onScroll = () => { if (!popup.hidden) hide(); };
+  const onPointerDown = (e: PointerEvent) => {
+    if (popup.hidden) return;
+    const t = e.target as Node;
+    if (!popup.contains(t) && shownFor !== t && !shownFor?.contains(t)) hide();
+  };
+  document.addEventListener("keydown", onKey);
+  window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+  window.addEventListener("resize", onScroll);
+  document.addEventListener("pointerdown", onPointerDown);
+  cleanups.push(() => {
+    document.removeEventListener("keydown", onKey);
+    window.removeEventListener("scroll", onScroll, { capture: true });
+    window.removeEventListener("resize", onScroll);
+    document.removeEventListener("pointerdown", onPointerDown);
+  });
+  return cleanups;
+}
+
 function enhanceServerHtml(root: HTMLElement, lang: string): () => void {
   enhanceNavboxes(root, lang);
   enhanceToc(root, lang);
   enhanceSortableTables(root, lang);
   enhanceMaps(root, lang);
-  const cleanups = [...enhanceReferences(root, lang), ...enhanceReferencePopups(root)];
+  const cleanups = [...enhanceReferences(root, lang), ...enhanceReferencePopups(root), ...enhanceLinkPreviews(root)];
   enhanceCollapsible(root, lang);
   return () => { for (const fn of cleanups) fn(); };
 }

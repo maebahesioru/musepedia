@@ -1490,6 +1490,145 @@ async fn api_home(State(app): State<Shared>, headers: HeaderMap) -> R<Response> 
           if hit { "hit".to_string() } else { "miss".to_string() })],
         (*entry.home_json).clone()).into_response())
 }
+/// Page Previews 用: 本文冒頭のプレーンテキスト抜粋。
+/// テンプレート（入れ子含む）・ファイル/カテゴリリンク・見出し・脚注を除き、
+/// 最初の段落群から最大 max_chars 文字を返す。
+fn lead_extract(body: &str, max_chars: usize) -> String {
+    // {{...}} を入れ子対応で除去
+    let mut no_tpl = String::with_capacity(body.len());
+    let mut depth = 0usize;
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '{' && chars.peek() == Some(&'{') {
+            chars.next();
+            depth += 1;
+            continue;
+        }
+        if c == '}' && chars.peek() == Some(&'}') {
+            chars.next();
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth == 0 {
+            no_tpl.push(c);
+        }
+    }
+    let mut out = String::new();
+    for para in no_tpl.split("\n\n") {
+        let mut text = para.trim().to_string();
+        if text.is_empty() { continue; }
+        // 見出し・表・リスト・水平線の段落で打ち切り（冒頭部のみ）
+        let first = text.lines().next().unwrap_or("").trim();
+        if first.starts_with('#') || first.starts_with("==") || first.starts_with('|')
+            || first.starts_with("{|") || first == "---" || first == "----" {
+            if !out.is_empty() { break; }
+            continue;
+        }
+        // [[ファイル:...]] [[カテゴリ:...]] を除去、[[記事|表示]] は表示名に
+        for inner in scan_between(&text.clone(), "[[", "]]") {
+            let head = inner.split('|').next().unwrap_or("");
+            let disp = if head.starts_with("ファイル:") || head.starts_with("File:")
+                || head.starts_with("カテゴリ:") || head.starts_with("Category:") {
+                ""
+            } else {
+                inner.rsplit('|').next().unwrap_or(inner)
+            };
+            text = text.replace(&format!("[[{inner}]]"), disp);
+        }
+        // 脚注・HTMLタグ・強調記法を除去
+        for inner in scan_between(&text.clone(), "<ref", "</ref>") {
+            text = text.replace(&format!("<ref{inner}</ref>"), "");
+        }
+        let mut plain = String::new();
+        let mut in_tag = false;
+        for c in text.chars() {
+            match c {
+                '<' => in_tag = true,
+                '>' => in_tag = false,
+                _ if !in_tag => plain.push(c),
+                _ => {}
+            }
+        }
+        let plain = plain.replace("**", "").replace("'''", "").replace("''", "")
+            .replace("~~", "").replace('`', "");
+        let plain: String = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+        if plain.is_empty() { continue; }
+        if !out.is_empty() { out.push(' '); }
+        out.push_str(&plain);
+        if out.chars().count() >= max_chars { break; }
+    }
+    let mut result: String = out.chars().take(max_chars).collect();
+    if out.chars().count() > max_chars {
+        result.push('…');
+    }
+    result
+}
+
+/// GET /api/preview/{slug}: 記事リンクのホバープレビュー（Page Previews 相当）。
+/// 記事名・冒頭抜粋・代表画像URLだけを返す軽量エンドポイント。
+async fn api_preview(State(app): State<Shared>, Path(slug): Path<String>) -> R<Json<Value>> {
+    let mut art = load_art(&app, &slug).await?;
+    if art.page_type == "redirect" {
+        if let Some(target) = art.redirect_to.clone() {
+            if let Ok(t) = load_art(&app, &target).await {
+                art = t;
+            }
+        }
+    }
+    let extract = if art.body_hidden {
+        plain_summary(&art.summary)
+    } else {
+        let lead = lead_extract(&art.body, 280);
+        if lead.chars().count() >= 40 { lead } else { plain_summary(&art.summary) }
+    };
+    // 代表画像: 添付画像 → 本文のファイルリンク → Infobox画像フィールド
+    let mut image_url: Option<String> = None;
+    if let Ok(Some(row)) = app.one(
+        "SELECT f.blob_key, f.external_url FROM article_files af JOIN files f ON f.id=af.file_id \
+         WHERE af.article_id=$1 AND f.mime_type LIKE 'image/%' ORDER BY af.sort_order, af.id LIMIT 1",
+        &[&art.id]).await {
+        image_url = match (os(&row, "blob_key"), os(&row, "external_url")) {
+            (Some(k), _) => Some(format!("/blobs/{k}")),
+            (None, ext) => ext,
+        };
+    }
+    if image_url.is_none() && !art.body_hidden {
+        let mut wanted: Vec<String> = Vec::new();
+        for inner in scan_between(&art.body, "[[", "]]") {
+            let head = inner.split('|').next().unwrap_or("").trim();
+            if let Some(name) = head.strip_prefix("ファイル:").or_else(|| head.strip_prefix("File:")) {
+                wanted.push(name.trim().to_string());
+                break;
+            }
+        }
+        if wanted.is_empty() {
+            for key in ["|画像=", "|image="] {
+                if let Some(at) = art.body.find(key) {
+                    let value: String = art.body[at + key.len()..].chars()
+                        .take_while(|c| *c != '|' && *c != '}' && *c != '\n').collect();
+                    let value = value.trim().to_string();
+                    if !value.is_empty() { wanted.push(value); }
+                    break;
+                }
+            }
+        }
+        for filename in wanted {
+            if let Ok(Some(row)) = app.one(
+                "SELECT blob_key, external_url FROM files WHERE filename=$1 AND mime_type LIKE 'image/%'",
+                &[&filename]).await {
+                image_url = match (os(&row, "blob_key"), os(&row, "external_url")) {
+                    (Some(k), _) => Some(format!("/blobs/{k}")),
+                    (None, ext) => ext,
+                };
+            }
+        }
+    }
+    Ok(Json(json!({
+        "title": art.title, "slug": art.slug, "language": art.language,
+        "extract": extract, "image_url": image_url,
+    })))
+}
+
 async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R<Value> {
     let slug = req_str(args, "slug", 1, 500)?;
     let art = load_art(app, &slug).await?;
@@ -4571,6 +4710,7 @@ async fn main() {
         .route("/api/me", get(me))
         .route("/api/home", get(api_home))
         .route("/api/stats", get(api_stats))
+        .route("/api/preview/{slug}", get(api_preview))
         .route("/api/articles", get(list_articles_rest).post(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Json(body): Json<Value>| async move {
                 rest_action(&app, &headers, addr, "createArticle", body).await
@@ -4712,6 +4852,17 @@ include!("extra2.rs");
 #[cfg(test)]
 mod ssr_tests {
     use super::*;
+
+    #[test]
+    fn lead_extract_for_page_preview() {
+        let body = "{{Infobox 国|画像=flag.png|首都=[[東京]]}}\n{{about|同名の記事}}\n\n'''日本'''は[[東アジア]]の島国である。<ref>出典</ref>首都は[[東京|東京都]]。\n\n[[ファイル:map.png|thumb|地図]]\n\n== 歴史 ==\n\n歴史の本文。";
+        let lead = lead_extract(body, 280);
+        assert!(lead.starts_with("日本は東アジアの島国である。"), "{lead}");
+        assert!(lead.contains("首都は東京都。"), "{lead}");
+        assert!(!lead.contains("Infobox"), "{lead}");
+        assert!(!lead.contains("歴史の本文"), "{lead}");
+        assert!(!lead.contains("出典"), "{lead}");
+    }
 
     #[test]
     fn stub_notice_and_category_line() {

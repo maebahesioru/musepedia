@@ -280,6 +280,46 @@ mark {
 }
 .reference-popup[hidden] { display: none; }
 
+/* ---- Page preview (記事リンクホバー時のポップアップ) ---- */
+.page-preview {
+  position: fixed;
+  z-index: 60;
+  width: min(20rem, calc(100vw - 1rem));
+  max-height: min(60dvh, 24rem);
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.22);
+  font-size: 0.875rem;
+  line-height: 1.55;
+}
+.page-preview[hidden] { display: none; }
+.page-preview img {
+  display: block;
+  width: 100%;
+  height: 8.5rem;
+  object-fit: cover;
+  background: var(--surface-2);
+}
+.page-preview .page-preview-body { padding: 0.625rem 0.75rem 0.75rem; }
+.page-preview .page-preview-title {
+  font-weight: 700;
+  font-size: 1rem;
+  line-height: 1.35;
+  margin-bottom: 0.25rem;
+  overflow-wrap: anywhere;
+}
+.page-preview .page-preview-extract {
+  color: var(--text);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 6;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
 /* ---- Sticky header shrink + left TOC ---- */
 header {
   transition: min-height 0.2s ease, padding-block 0.2s ease,
