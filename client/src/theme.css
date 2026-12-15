@@ -1290,3 +1290,9 @@ header {
 .home-portal-more { color: var(--dim); }
 .home-ext-icon { width: 0.85em; height: 0.85em; display: inline-block; vertical-align: baseline; }
 .home-note { margin-top: 0.5rem; border-top: 1px solid var(--border-subtle); padding-top: 0.75rem; font-size: 0.85em; color: var(--dim); }
+
+/* Chembox: GHSピクトグラム・NFPA 704ダイヤモンド（白地図形はダークでも白地のまま） */
+.mw-parser-output.ssr-body .ghs-pictograms { display: inline-flex; flex-wrap: wrap; gap: 0.25em; }
+.mw-parser-output.ssr-body .ghs-pictogram svg { display: block; }
+.mw-parser-output.ssr-body figure.nfpa-diamond { margin: 0.2em auto; text-align: center; }
+.mw-parser-output.ssr-body figure.nfpa-diamond figcaption { font-size: 0.82em; }

@@ -1605,6 +1605,23 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
     if is_infobox(&name) {
         return infobox_html(ctx, &name, &args);
     }
+    // {{GHS01}}〜{{GHS09}} 単体ピクトグラム、{{NFPA 704|H=|F=|R=|S=}}
+    if name.len() == 5 && name.starts_with("GHS")
+        && name[3..].chars().all(|c| c.is_ascii_digit()) {
+        if let Ok(code) = name[3..].parse::<u8>() {
+            if (1..=9).contains(&code) {
+                return ghs_pictogram_html(code, &ctx.lang);
+            }
+        }
+    }
+    if name.eq_ignore_ascii_case("NFPA 704") || name.eq_ignore_ascii_case("NFPA704") {
+        return nfpa_diamond_html(
+            args.get(&["H", "health", "NFPA-H"]).unwrap_or(""),
+            args.get(&["F", "fire", "flammability", "NFPA-F"]).unwrap_or(""),
+            args.get(&["R", "reactivity", "NFPA-R"]).unwrap_or(""),
+            args.get(&["S", "special", "NFPA-S"]).unwrap_or(""),
+            &ctx.lang);
+    }
     match name.as_str() {
         "hatnote" | "dablink" => {
             let text = args.pos(0).unwrap_or("");
@@ -3811,6 +3828,15 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                     s.push_str(&format!(
                         "<tr><td colspan=\"2\">{}</td></tr>", render_inline(ctx, text)));
                 }
+                InfoboxRow::PairRaw(label, html) => {
+                    s.push_str(&format!(
+                        "<tr><th scope=\"row\">{}</th><td>{html}</td></tr>",
+                        esc_html(label)));
+                }
+                InfoboxRow::Raw(html) => {
+                    s.push_str(&format!(
+                        "<tr><td colspan=\"2\">{html}</td></tr>"));
+                }
             }
         }
     }
@@ -3994,7 +4020,175 @@ fn military_map_html(ctx: &RenderCtx, args: &TArgs, heading: &str, cols: usize) 
 enum InfoboxRow {
     Header(String),
     Pair(String, String),
+    /// ラベル＋生成済みHTML（GHSピクトグラム等）
+    PairRaw(String, String),
     Full(String),
+    /// 全幅の生成済みHTML（NFPA 704ダイヤモンド等）
+    Raw(String),
+}
+
+
+/// GHS絵表示（GHS01〜GHS09）の名称（日本語, 英語）。
+fn ghs_name(code: u8) -> (&'static str, &'static str) {
+    match code {
+        1 => ("爆発物", "Exploding bomb"),
+        2 => ("可燃性・引火性", "Flame"),
+        3 => ("酸化性", "Flame over circle"),
+        4 => ("高圧ガス", "Gas cylinder"),
+        5 => ("腐食性", "Corrosion"),
+        6 => ("急性毒性", "Skull and crossbones"),
+        7 => ("感嘆符（警告）", "Exclamation mark"),
+        8 => ("健康有害性", "Health hazard"),
+        _ => ("環境有害性", "Environment"),
+    }
+}
+
+/// GHSピクトグラム1枚（赤菱形＋黒記号のSVG。本家は画像だが記号を描画する）。
+fn ghs_pictogram_html(code: u8, lang: &str) -> String {
+    let symbol = match code {
+        // 爆発物: 爆弾＋爆発の放射線
+        1 => "<circle cx=\"40\" cy=\"62\" r=\"17\" fill=\"#000\"/>\
+              <g stroke=\"#000\" stroke-width=\"5\" stroke-linecap=\"round\">\
+              <path d=\"M58 40 L70 26\"/><path d=\"M64 48 L80 42\"/>\
+              <path d=\"M52 34 L56 18\"/><path d=\"M70 58 L84 60\"/></g>",
+        // 炎
+        2 => "<path d=\"M50 14 C58 30 72 38 72 58 a22 22 0 1 1 -44 0 \
+              C28 44 38 36 42 26 C46 34 50 36 52 38 C50 30 48 22 50 14 Z\" fill=\"#000\"/>",
+        // 円の上の炎
+        3 => "<circle cx=\"50\" cy=\"66\" r=\"17\" fill=\"none\" stroke=\"#000\" stroke-width=\"6\"/>\
+              <path d=\"M50 12 C56 24 66 29 66 40 a16 14 0 1 1 -32 0 \
+              C34 31 42 26 45 19 C48 25 51 26 52 27 C51 22 50 17 50 12 Z\" fill=\"#000\"/>",
+        // ガスボンベ
+        4 => "<g fill=\"#000\"><rect x=\"42\" y=\"30\" width=\"18\" height=\"52\" rx=\"8\"/>\
+              <rect x=\"46\" y=\"20\" width=\"10\" height=\"12\"/>\
+              <rect x=\"38\" y=\"14\" width=\"26\" height=\"7\" rx=\"3\"/></g>",
+        // 腐食性: 試験管から滴る液と腐食面
+        5 => "<g fill=\"#000\"><path d=\"M24 18 L44 44 L36 52 L16 26 Z\"/>\
+              <path d=\"M58 18 L78 44 L70 52 L50 26 Z\"/>\
+              <circle cx=\"42\" cy=\"60\" r=\"4\"/><circle cx=\"74\" cy=\"60\" r=\"4\"/>\
+              <rect x=\"16\" y=\"76\" width=\"68\" height=\"7\"/></g>",
+        // どくろ
+        6 => "<g fill=\"#000\"><path d=\"M28 78 L72 34 M28 34 L72 78\" \
+              stroke=\"#000\" stroke-width=\"7\" stroke-linecap=\"round\"/>\
+              <circle cx=\"50\" cy=\"44\" r=\"20\"/><rect x=\"39\" y=\"56\" width=\"22\" height=\"14\" rx=\"4\"/></g>\
+              <circle cx=\"42\" cy=\"44\" r=\"5\" fill=\"#fff\"/>\
+              <circle cx=\"58\" cy=\"44\" r=\"5\" fill=\"#fff\"/>",
+        // 感嘆符
+        7 => "<g fill=\"#000\"><rect x=\"44\" y=\"16\" width=\"12\" height=\"46\" rx=\"5\"/>\
+              <circle cx=\"50\" cy=\"78\" r=\"8\"/></g>",
+        // 健康有害性: 人体シルエット＋胸の星形
+        8 => "<g fill=\"#000\"><circle cx=\"50\" cy=\"26\" r=\"13\"/>\
+              <path d=\"M24 88 C24 60 36 46 50 46 C64 46 76 60 76 88 Z\"/></g>\
+              <path d=\"M50 56 L54 66 L64 66 L56 72 L59 82 L50 76 L41 82 L44 72 L36 66 L46 66 Z\" fill=\"#fff\"/>",
+        // 環境: 木＋魚
+        _ => "<g fill=\"#000\"><path d=\"M34 16 L52 48 L42 48 L56 72 L24 72 L36 48 L27 48 Z\"/>\
+              <rect x=\"36\" y=\"72\" width=\"8\" height=\"12\"/>\
+              <path d=\"M52 82 C62 74 76 74 84 82 C76 90 62 90 52 82 Z\"/>\
+              <path d=\"M52 82 L44 76 L44 88 Z\"/></g>",
+    };
+    let (ja, en) = ghs_name(code);
+    let label = if lang == "ja" { ja } else { en };
+    format!(
+        "<span class=\"ghs-pictogram\" title=\"GHS{code:02}: {label}\">\
+         <svg width=\"48\" height=\"48\" viewBox=\"0 0 100 100\" role=\"img\" \
+         aria-label=\"GHS{code:02} {label}\">\
+         <rect x=\"14\" y=\"14\" width=\"72\" height=\"72\" fill=\"#fff\" \
+         stroke=\"#e30613\" stroke-width=\"7\" \
+         transform=\"rotate(45 50 50)\"/>{symbol}</svg></span>")
+}
+
+/// GHSPictograms引数値からGHSコードを取り出す。
+/// {{GHS01}}{{GHS05}} / "GHS01, GHS05" / 英語名・日本語名のいずれも受ける。
+fn ghs_codes(value: &str) -> Vec<u8> {
+    let mut codes: Vec<u8> = Vec::new();
+    let upper = value.to_uppercase();
+    let bytes = upper.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if &bytes[i..i + 3] == b"GHS"
+            && bytes[i + 3].is_ascii_digit() && bytes[i + 4].is_ascii_digit() {
+            if let Ok(n) = upper[i + 3..i + 5].parse::<u8>() {
+                if (1..=9).contains(&n) && !codes.contains(&n) { codes.push(n); }
+            }
+            i += 5;
+        } else { i += 1; }
+    }
+    if codes.is_empty() {
+        let lower = value.to_lowercase();
+        for (code, keys) in [
+            (1u8, &["exploding", "爆発"][..]),
+            (2, &["flame", "炎", "可燃", "引火"][..]),
+            (4, &["gas cylinder", "ガスボンベ", "高圧ガス"][..]),
+            (5, &["corrosion", "腐食"][..]),
+            (6, &["skull", "どくろ", "急性毒性"][..]),
+            (7, &["exclamation", "感嘆符"][..]),
+            (8, &["health hazard", "健康有害"][..]),
+            (9, &["environment", "環境"][..]),
+        ] {
+            if keys.iter().any(|k| lower.contains(k) || value.contains(k))
+                && !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
+        // 「円の上の炎」は炎(2)と区別して3にする
+        if lower.contains("flame over circle") || value.contains("酸化性") {
+            codes.retain(|c| *c != 2);
+            if !codes.contains(&3) { codes.push(3); }
+        }
+        codes.sort_unstable();
+    }
+    codes
+}
+
+fn ghs_pictograms_html(value: &str, lang: &str) -> Option<String> {
+    let codes = ghs_codes(value);
+    if codes.is_empty() { return None; }
+    let icons: String = codes.iter()
+        .map(|c| ghs_pictogram_html(*c, lang)).collect();
+    Some(format!("<span class=\"ghs-pictograms\">{icons}</span>"))
+}
+
+/// NFPA 704ファイア・ダイヤモンド（上=可燃性F赤、左=健康H青、
+/// 右=反応性R黄、下=特殊S白）。値は0〜4、SはW/OX/SA等。
+fn nfpa_diamond_html(h: &str, f: &str, r: &str, s: &str, lang: &str) -> String {
+    let num = |v: &str| -> String {
+        let t = plain_field_text(v);
+        let t = t.trim();
+        if t.len() == 1 && ('0'..='4').contains(&t.chars().next().unwrap()) {
+            t.to_string()
+        } else { esc_html(t) }
+    };
+    let special = {
+        let t = plain_field_text(s);
+        let t = t.trim().trim_matches('~');
+        // 特殊記号は英字・記号のみ（W, OX, SA, W+OX等）を通す
+        let cleaned: String = t.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || "+-".contains(*c))
+            .take(4).collect();
+        cleaned
+    };
+    let (h, f, r) = (num(h), num(f), num(r));
+    let caption = if lang == "ja" {
+        "NFPA 704（左: 健康・上: 可燃性・右: 反応性・下: 特殊）"
+    } else {
+        "NFPA 704 (health / flammability / reactivity / special)"
+    };
+    format!(
+        "<figure class=\"nfpa-diamond\">\
+         <svg width=\"96\" height=\"96\" viewBox=\"0 0 100 100\" role=\"img\" \
+         aria-label=\"NFPA 704: H{h} F{f} R{r} {special}\">\
+         <g stroke=\"#202122\" stroke-width=\"1.5\" font-family=\"sans-serif\" \
+         font-weight=\"bold\" font-size=\"20\" text-anchor=\"middle\">\
+         <polygon points=\"50,2 74,26 50,50 26,26\" fill=\"#e30613\"/>\
+         <polygon points=\"26,26 50,50 26,74 2,50\" fill=\"#0057a8\"/>\
+         <polygon points=\"74,26 98,50 74,74 50,50\" fill=\"#ffd200\"/>\
+         <polygon points=\"50,50 74,74 50,98 26,74\" fill=\"#fff\"/>\
+         <text x=\"50\" y=\"34\" fill=\"#fff\" stroke=\"none\">{f}</text>\
+         <text x=\"26\" y=\"58\" fill=\"#fff\" stroke=\"none\">{h}</text>\
+         <text x=\"74\" y=\"58\" fill=\"#202122\" stroke=\"none\">{r}</text>\
+         <text x=\"50\" y=\"82\" fill=\"#202122\" stroke=\"none\" \
+         font-size=\"15\">{special}</text></g></svg>\
+         <figcaption>{caption}</figcaption></figure>")
 }
 
 /// Infobox行の構築（除外キー・ラベル変換・順序・座標統合・汎用header/label/data）。
@@ -4178,6 +4372,35 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
                     current_section = Some(label);
                 }
             }
+        }
+        // Chembox危険性: GHS絵表示はピクトグラム図形、NFPA-*は
+        // 4項目をまとめてファイア・ダイヤモンド1図にする（本家形式）
+        if ["GHSPictograms", "GHS絵表示", "GHSピクトグラム"].contains(&k.as_str()) {
+            if let Some(html) = ghs_pictograms_html(&v, &ctx.lang) {
+                let label = if ctx.lang == "ja" { "GHS絵表示" } else { "GHS pictograms" };
+                rows.push(InfoboxRow::PairRaw(label.to_string(), html));
+                continue;
+            }
+        }
+        if ["NFPA-H", "NFPA-F", "NFPA-R", "NFPA-S",
+            "NFPAHealth", "NFPAFire", "NFPAReactivity", "NFPASpecial"]
+            .contains(&k.as_str()) {
+            // 最初のNFPA項目の位置にダイヤモンドを1回だけ出す。
+            // 他の3項目は fields から直接拾う（出現順に依らない）。
+            if !rows.iter().any(|r| matches!(r, InfoboxRow::Raw(h)
+                if h.contains("nfpa-diamond"))) {
+                let pick = |keys: &[&str]| -> String {
+                    if keys.contains(&k.as_str()) { return v.clone(); }
+                    args.get(keys).unwrap_or("").to_string()
+                };
+                rows.push(InfoboxRow::Raw(nfpa_diamond_html(
+                    &pick(&["NFPA-H", "NFPAHealth"]),
+                    &pick(&["NFPA-F", "NFPAFire"]),
+                    &pick(&["NFPA-R", "NFPAReactivity"]),
+                    &pick(&["NFPA-S", "NFPASpecial"]),
+                    &ctx.lang)));
+            }
+            continue;
         }
         if military && MILITARY_FIELD_KEYS.contains(&k.as_str()) {
             rows.push(InfoboxRow::Pair(k, v));
@@ -4386,7 +4609,9 @@ fn chembox_section_of(key: &str) -> Option<&'static str> {
         | "HeatCapacity" | "熱容量" => "Thermochemistry",
         "MainHazards" | "主な危険性" | "FlashPt" | "引火点" | "AutoignitionPt"
         | "発火点" | "LD50" | "LC50" | "NFPA-F" | "NFPA-H" | "NFPA-R" | "NFPA-S"
-        | "GHSPictograms" | "HPhrases" | "PPhrases" | "危険性" => "Hazards",
+        | "GHSPictograms" | "GHS絵表示" | "GHSピクトグラム" | "HPhrases"
+        | "PPhrases" | "NFPAHealth" | "NFPAFire" | "NFPAReactivity"
+        | "NFPASpecial" | "危険性" => "Hazards",
         "OtherAnions" | "OtherCations" | "OtherCompounds" | "OtherFunction"
         | "関連物質" => "Related",
         _ => return None,
@@ -6440,6 +6665,24 @@ mod render_tests {
             "{{Infobox化学物質|CASNo=7732-18-5|Formula=H2O|BoilingPt=100°C}}\n\n本文。");
         assert!(html.contains(">識別情報<"), "{html}");
         assert!(html.contains(">性質<"), "{html}");
+        // NFPA 704ダイヤモンド＋GHSピクトグラム（Hazardsモジュール内）
+        let html = render_blocks(&ctx(),
+            "{{Chembox|Section1={{Chembox Hazards|MainHazards=有毒・腐食性|GHSPictograms={{GHS05}}{{GHS06}}|NFPA-H=3|NFPA-F=1|NFPA-R=0|NFPA-S=W}}}}\n\n本文。");
+        assert!(html.contains("nfpa-diamond"), "{html}");
+        assert_eq!(html.matches("nfpa-diamond").count(), 1, "{html}");
+        assert!(html.contains("aria-label=\"NFPA 704: H3 F1 R0 W\""), "{html}");
+        assert!(html.contains("ghs-pictograms"), "{html}");
+        assert!(html.contains("GHS05: 腐食性"), "{html}");
+        assert!(html.contains("GHS06: 急性毒性"), "{html}");
+        assert!(!html.contains("NFPA-H"), "{html}");
+        assert!(!html.contains("GHSPictograms"), "{html}");
+        // 平坦形式・コード列挙・単体テンプレート
+        let html = render_blocks(&ctx(),
+            "{{Infobox化学物質|Formula=NaOH|GHSPictograms=GHS05|NFPA-H=3|NFPA-F=0|NFPA-R=1}}\n\n{{GHS02}} {{NFPA 704|H=2|F=4|R=1|S=OX}}");
+        assert!(html.contains(">危険性<"), "{html}");
+        assert_eq!(html.matches("nfpa-diamond").count(), 2, "{html}");
+        assert!(html.contains("GHS02: 可燃性・引火性"), "{html}");
+        assert!(html.contains("H2 F4 R1 OX"), "{html}");
         // animangaモジュール: Header＋Manga＋Anime＋Footer
         let html = render_blocks(&ctx(),
             "{{Infobox animanga/Header|name=テスト作品|genre=少年漫画|creator=作者A}}\n{{Infobox animanga/Manga|author=作者A|publisher=出版社|magazine=週刊誌|demographic=少年|volumes=10巻}}\n{{Infobox animanga/Anime|director=監督B|studio=制作会社|episodes=12話}}\n{{Infobox animanga/Footer}}\n\n本文。");
