@@ -2976,6 +2976,8 @@ function enhanceReferencePopups(_root: HTMLElement): (() => void)[] {
   popup.hidden = true;
   document.body.appendChild(popup);
   let shownFor: HTMLAnchorElement | null = null;
+  let shownAt = 0;
+  let lastPointerType = "";
   let hideTimer: number | undefined;
   const cancelHide = () => {
     if (hideTimer !== undefined) window.clearTimeout(hideTimer);
@@ -3002,6 +3004,7 @@ function enhanceReferencePopups(_root: HTMLElement): (() => void)[] {
     popup.hidden = false;
     shownFor?.removeAttribute("aria-describedby");
     shownFor = anchor;
+    shownAt = Date.now();
     anchor.setAttribute("aria-describedby", popup.id);
     const rect = anchor.getBoundingClientRect();
     const pw = popup.offsetWidth;
@@ -3026,15 +3029,25 @@ function enhanceReferencePopups(_root: HTMLElement): (() => void)[] {
   document.addEventListener("focusout", (e) => {
     if (anchorOf(e)) scheduleHide();
   });
+  document.addEventListener("pointerdown", (e) => { lastPointerType = e.pointerType; }, true);
   document.addEventListener("click", (e) => {
     const anchor = anchorOf(e);
     if (!anchor) return;
-    if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
-      e.preventDefault();
-      show(anchor);
-    } else {
-      hide();
+    // タッチでは mouseover が先に発火して表示済みになるため、
+    // 表示直後のタップは「1回目」としてポップアップを保持する
+    if (lastPointerType === "touch" || lastPointerType === "pen" ||
+        window.matchMedia("(hover: none)").matches) {
+      if (shownFor !== anchor) {
+        e.preventDefault();
+        show(anchor);
+        return;
+      }
+      if (Date.now() - shownAt < 1000) {
+        e.preventDefault();
+        return;
+      }
     }
+    hide();
   });
   popup.addEventListener("mouseenter", cancelHide);
   popup.addEventListener("mouseleave", scheduleHide);
