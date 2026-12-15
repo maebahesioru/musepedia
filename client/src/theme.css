@@ -1305,3 +1305,37 @@ header {
   fill: rgba(211, 47, 47, 0.18); stroke: #d32f2f; stroke-width: 2;
   stroke-linejoin: round;
 }
+
+/* animanga（本家: 作品名#CCF斜体・原題#DDF・モジュール帯#CCF・モジュール題名#EEF斜体） */
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-title,
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-header {
+  background: #ccccff; color: #202122; text-align: center;
+}
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-subtitle {
+  background: #ddddff; color: #202122; text-align: center; font-weight: normal;
+}
+.mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-module-title {
+  background: #eeeeff; color: #202122; text-align: center; font-weight: normal;
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-title,
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-header {
+  background: color-mix(in srgb, #ccccff 32%, var(--bg)); color: var(--text);
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-subtitle {
+  background: color-mix(in srgb, #ddddff 28%, var(--bg)); color: var(--text);
+}
+:root[data-theme="dark"] .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-module-title {
+  background: color-mix(in srgb, #eeeeff 24%, var(--bg)); color: var(--text);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-title,
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-header {
+    background: color-mix(in srgb, #ccccff 32%, var(--bg)); color: var(--text);
+  }
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-subtitle {
+    background: color-mix(in srgb, #ddddff 28%, var(--bg)); color: var(--text);
+  }
+  :root:not([data-theme="light"]) .mw-parser-output.ssr-body table.infobox-animanga .infobox-animanga-module-title {
+    background: color-mix(in srgb, #eeeeff 24%, var(--bg)); color: var(--text);
+  }
+}

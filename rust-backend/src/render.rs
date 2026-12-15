@@ -230,9 +230,13 @@ fn canonical_template(name: &str) -> String {
     if let Some(rest) = lower.strip_prefix("infobox animanga/") {
         let module = match rest.trim() {
             "header" => "Header", "header2" => "Header2", "footer" => "Footer",
+            // 本家現行モジュール
+            "print" => "Print", "video" => "Video", "audio" => "Audio",
+            "video game" => "Video game", "other" => "Other",
+            // 旧モジュール名（Print/Video分割前）も受ける
             "manga" => "Manga", "anime" => "Anime", "ova" => "OVA",
             "film" | "movie" => "Film", "drama" => "Drama", "game" => "Game",
-            "novel" => "Novel", "other" => "Other",
+            "novel" => "Novel",
             _ => return "Infobox漫画".to_string(),
         };
         return format!("Infobox animanga/{module}");
@@ -3625,10 +3629,274 @@ fn infobox_image_inner(ctx: &RenderCtx, value: &str, caption: &str,
     }
 }
 
+
+/// animangaモジュールの種別見出し（本家 Print/Video の type 別）。
+fn animanga_kind(ctx: &RenderCtx, module: &str, args: &TArgs) -> String {
+    let ja = ctx.lang == "ja";
+    let ty = args.get(&["type"]).unwrap_or("")
+        .trim().to_lowercase();
+    let kind = match (module, ty.as_str()) {
+        ("Print", "" | "manga") => ("Manga", "漫画"),
+        ("Print", "novel") => ("Novel", "小説"),
+        ("Print", "novel series") => ("Novel series", "小説シリーズ"),
+        ("Print", "serial novel") => ("Serial novel", "連載小説"),
+        ("Print", "light novel") => ("Light novel", "ライトノベル"),
+        ("Print", "film comic") => ("Film comic", "フィルムコミック"),
+        ("Print", "mook") => ("Mook", "ムック"),
+        ("Print", "other") => ("Other", "その他"),
+        ("Video", "" | "tv series" | "anime") =>
+            ("Anime television series", "テレビアニメ"),
+        ("Video", "tv film") => ("Anime television film", "テレビアニメ映画"),
+        ("Video", "drama") => ("Television drama", "テレビドラマ"),
+        ("Video", "live tv film") =>
+            ("Live-action television film", "実写テレビ映画"),
+        ("Video", "ova") => ("Original video animation", "OVA"),
+        ("Video", "oad") => ("Original animation DVD", "OAD"),
+        ("Video", "ona") => ("Original net animation", "ONA"),
+        ("Video", "live video") => ("Live-action video", "実写ビデオ"),
+        ("Video", "film") => ("Anime film", "アニメ映画"),
+        ("Video", "film series") => ("Anime film series", "アニメ映画シリーズ"),
+        ("Video", "live film") => ("Live-action film", "実写映画"),
+        ("Audio", _) => ("Audio drama", "オーディオドラマ"),
+        ("Video game" | "Game", _) => ("Video game", "ゲーム"),
+        // 旧モジュール名
+        ("Manga", _) => ("Manga", "漫画"),
+        ("Anime", _) => ("Anime", "アニメ"),
+        ("OVA", _) => ("OVA", "OVA"),
+        ("Film", _) => ("Film", "映画"),
+        ("Drama", _) => ("Drama", "ドラマ"),
+        ("Novel", _) => ("Novel", "小説"),
+        _ => ("Other", "その他"),
+    };
+    if ja { kind.1.to_string() } else { kind.0.to_string() }
+}
+
+/// animangaのラベル（英語版形式 / 日本語版形式を分離）。
+fn animanga_label(ctx: &RenderCtx, key: &str, module: &str) -> String {
+    let ja = ctx.lang == "ja";
+    let pair: (&str, &str) = match key {
+        "genre" => ("Genre", "ジャンル"),
+        "creator" => ("Created by", "原作者"),
+        "author" => ("Written by", "著者"),
+        "illustrator" => ("Illustrated by", "イラスト"),
+        "publisher" => if module == "Video game" || module == "Game" {
+            ("Publisher", "発売元")
+        } else { ("Published by", "出版社") },
+        "publisher_en" => ("English publisher", "英語版出版社"),
+        "imprint" => ("Imprint", "レーベル"),
+        "magazine" => ("Magazine", "掲載誌"),
+        "magazine_en" => ("English magazine", "英語版掲載誌"),
+        "demographic" => ("Demographic", "対象読者"),
+        "published" => ("Published", "発行日"),
+        "original_run" => ("Original run",
+            if module == "Print" || module == "Manga" || module == "Novel" {
+                "発表期間"
+            } else { "放送期間" }),
+        "volumes" => ("Volumes", "巻数"),
+        "director" => ("Directed by", "監督"),
+        "producer" => ("Produced by", "製作"),
+        "writer" => ("Written by", "脚本"),
+        "music" => ("Music by", "音楽"),
+        "studio" => ("Studio", "アニメーション制作"),
+        "licensee" => ("Licensed by", "ライセンシー"),
+        "network" => ("Original network", "放送局"),
+        "network_en" => ("English network", "英語版放送局"),
+        "station" => ("Station", "放送局"),
+        "released" => ("Released", "公開日"),
+        "runtime" => ("Runtime", "上映時間"),
+        "budget" => ("Budget", "製作費"),
+        "gross" => ("Box office", "興行収入"),
+        "films" => ("Films", "映画数"),
+        "episodes" => ("Episodes", "話数"),
+        "developer" => ("Developer", "開発元"),
+        "designer" => ("Designed by", "デザイナー"),
+        "engine" => ("Engine", "エンジン"),
+        "platforms" => ("Platform", "対応機種"),
+        _ => return INFOBOX_LABELS.iter().find(|(k, _)| *k == key)
+            .map(|(_, l)| l.to_string()).unwrap_or_else(|| key.to_string()),
+    };
+    if ja { pair.1.to_string() } else { pair.0.to_string() }
+}
+
+/// animangaモジュール1つ分の描画。本家は Header〜Footer で1箱を挟むため、
+/// 各モジュールは同じ class の表を出し、連続する表は本文組立時に1箱へ
+/// 結合する（render_blocks_split の animanga 結合）。単体使用でも崩れない。
+fn animanga_html(ctx: &RenderCtx, module: &str, args: &TArgs) -> String {
+    let ja = ctx.lang == "ja";
+    if module == "Footer" {
+        // 本家 Footer: portal=yes のときだけポータル行を出す
+        if matches!(args.get(&["portal"]), Some("yes" | "true" | "1")) {
+            let label = if ja { "アニメ・漫画ポータル" }
+                else { "Anime and manga portal" };
+            return format!(
+                "<table class=\"infobox infobox-animanga\"><tbody>\
+                 <tr><td colspan=\"2\" class=\"infobox-below\">\
+                 <a href=\"/wiki/{}\">{label}</a></td></tr></tbody></table>",
+                encode_uri_component(if ja { "ポータル:アニメ・漫画" }
+                    else { "Portal:Anime and manga" }));
+        }
+        return String::new();
+    }
+    let mut s = String::from(
+        "<table class=\"infobox infobox-animanga\"><tbody>");
+    if module == "Header" || module == "Header2" {
+        let name = args.get(&["name", "名前", "title"])
+            .map(|v| v.to_string()).unwrap_or_else(|| ctx.title.clone());
+        // 本家 Header: 作品名は斜体・#CCF帯
+        s.push_str(&format!(
+            "<tr><th colspan=\"2\" class=\"infobox-title infobox-animanga-title\">\
+             <i>{}</i></th></tr>", render_inline(ctx, &name)));
+        if let Some(image) = args.get(&["image", "画像"]) {
+            let caption = args.get(&["caption", "説明"]).unwrap_or("");
+            let size = args.get(&["imagesize", "image_size"])
+                .and_then(|v| v.chars().filter(|c| c.is_ascii_digit())
+                    .collect::<String>().parse::<u32>().ok())
+                .map(|n| n.clamp(40, 400));
+            s.push_str(&format!(
+                "<tr><td colspan=\"2\" class=\"infobox-image\">{}</td></tr>",
+                infobox_image_inner(ctx, image, caption, size)));
+            if !caption.is_empty() {
+                let insert_at = s.len() - "</td></tr>".len();
+                s.insert_str(insert_at, &format!(
+                    "<div class=\"infobox-caption\">{}</div>",
+                    render_inline(ctx, caption)));
+            }
+        }
+        // 原題行（ja_kanji (ja_romaji)）は #DDF の副見出し
+        let kanji = args.get(&["ja_kanji"]);
+        let romaji = args.get(&["ja_romaji"]);
+        if kanji.is_some() || romaji.is_some() {
+            let mut line = String::new();
+            if let Some(k) = kanji {
+                line.push_str(&format!("<i>{}</i>", render_inline(ctx, k)));
+            }
+            if let Some(r) = romaji {
+                if !line.is_empty() { line.push(' '); }
+                line.push_str(&format!("(<i>{}</i>)", render_inline(ctx, r)));
+            }
+            s.push_str(&format!(
+                "<tr><th colspan=\"2\" class=\"infobox-animanga-subtitle\">\
+                 {line}</th></tr>"));
+        }
+    } else if module == "Other" {
+        let title = args.get(&["title", "題名"])
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| if ja { "その他".into() } else { "Other".into() });
+        s.push_str(&format!(
+            "<tr><th colspan=\"2\" class=\"infobox-header infobox-animanga-header\">\
+             {}</th></tr>", render_inline(ctx, &title)));
+        if let Some(content) = args.get(&["content", "内容"]) {
+            s.push_str(&format!(
+                "<tr><td colspan=\"2\">{}</td></tr>",
+                render_inline(ctx, content)));
+        }
+        s.push_str("</tbody></table>");
+        return s;
+    } else {
+        // モジュール種別帯（#CCF）＋作品名が記事名と違うときだけ副見出し（#EEF斜体）
+        s.push_str(&format!(
+            "<tr><th colspan=\"2\" class=\"infobox-header infobox-animanga-header\">\
+             {}</th></tr>",
+            esc_html(&animanga_kind(ctx, module, args))));
+        if let Some(title) = args.get(&["title", "題名"]) {
+            if title.trim() != ctx.title.trim() {
+                s.push_str(&format!(
+                    "<tr><th colspan=\"2\" class=\"infobox-animanga-module-title\">\
+                     <i>{}</i></th></tr>", render_inline(ctx, title)));
+            }
+        }
+    }
+    // フィールド順序（本家モジュール定義順）
+    let order: &[&str] = match module {
+        "Header" | "Header2" => &["genre", "creator"],
+        "Print" | "Manga" | "Novel" => &[
+            "author", "illustrator", "publisher", "publisher_en", "imprint",
+            "magazine", "magazine_en", "demographic", "published",
+            "original_run", "volumes"],
+        "Audio" => &[
+            "director", "producer", "writer", "music", "studio", "station",
+            "released", "original_run", "episodes"],
+        "Video game" | "Game" => &[
+            "developer", "publisher", "director", "producer", "designer",
+            "music", "genre", "engine", "platforms", "released"],
+        _ => &[
+            "director", "producer", "writer", "music", "studio", "licensee",
+            "network", "network_en", "released", "original_run", "runtime",
+            "budget", "gross", "films", "episodes"],
+    };
+    let mut emitted: Vec<&str> = Vec::new();
+    let mut row = |s: &mut String, key: &str, value_html: String| {
+        s.push_str(&format!(
+            "<tr><th scope=\"row\">{}</th><td>{value_html}</td></tr>",
+            esc_html(&animanga_label(ctx, key, module))));
+    };
+    for key in order {
+        // Original run は first–last 合成（published/released がある場合はそちら）
+        if *key == "original_run" {
+            if args.get(&["original_run"]).is_none() {
+                if let Some(first) = args.get(&["first"]) {
+                    let last = args.get(&["last"]);
+                    let ongoing = if ja {
+                        if module == "Print" || module == "Manga" {
+                            "連載中"
+                        } else { "継続中" }
+                    } else { "present" };
+                    let value = format!("{} – {}",
+                        render_inline(ctx, first),
+                        last.map(|l| render_inline(ctx, l))
+                            .unwrap_or_else(|| ongoing.to_string()));
+                    row(&mut s, key, value);
+                    emitted.push(key);
+                    continue;
+                }
+            }
+        }
+        if let Some(value) = args.get(&[key]) {
+            // volumes/episodes は一覧記事へのリンクを張る（本家 volume_list 等）
+            let value_html = match *key {
+                "volumes" => match args.get(&["volume_list"]) {
+                    Some(list) => render_inline(ctx,
+                        &format!("[[{list}|{value}]]")),
+                    None => render_inline(ctx, value),
+                },
+                "episodes" => match args.get(&["episode_list"]) {
+                    Some(list) => render_inline(ctx,
+                        &format!("[[{list}|{value}]]")),
+                    None => render_inline(ctx, value),
+                },
+                // 掲載誌名は斜体（本家 Print）
+                "magazine" | "magazine_en" =>
+                    format!("<i>{}</i>", render_inline(ctx, value)),
+                _ => render_inline(ctx, value),
+            };
+            row(&mut s, key, value_html);
+            emitted.push(key);
+        }
+    }
+    // 未知・追加フィールドも落とさない（制御引数は除く）
+    const SKIP: &[&str] = &[
+        "name", "名前", "title", "題名", "type", "image", "画像", "caption",
+        "説明", "imagesize", "image_size", "alt", "ja_kanji", "ja_romaji",
+        "first", "last", "volume_list", "episode_list", "portal",
+        "italic title", "child", "content", "内容",
+    ];
+    for (k, v) in &args.named {
+        if SKIP.contains(&k.as_str()) || emitted.contains(&k.as_str())
+            || v.trim().is_empty() {
+            continue;
+        }
+        row(&mut s, k, render_inline(ctx, v));
+    }
+    s.push_str("</tbody></table>");
+    s
+}
+
 /// Infobox描画（ラベル変換・順序・軍事紛争2列対比・画像）。
 fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
-    // animanga Footer は箱を閉じるだけのモジュール（単体では何も出さない）
-    if name == "Infobox animanga/Footer" { return String::new(); }
+    // animangaモジュールは本家構造で描画（連続モジュールは1箱へ結合）
+    if let Some(module) = name.strip_prefix("Infobox animanga/") {
+        return animanga_html(ctx, module, args);
+    }
     let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
             "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
             "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名"])
@@ -3893,27 +4161,18 @@ fn module_header_text(ctx: &RenderCtx, name: &str, args: &TArgs) -> Option<Strin
         return Some(label.to_string());
     }
     if let Some(module) = name.strip_prefix("Infobox animanga/") {
-        let ja = ctx.lang == "ja";
         // Header/Header2 は記事名（name引数優先）を帯見出しにする
         if module == "Header" || module == "Header2" {
             return Some(args.get(&["name", "名前", "title"])
                 .map(|s| s.to_string()).unwrap_or_else(|| ctx.title.clone()));
         }
-        let kind = match module {
-            "Manga" => if ja { "漫画" } else { "Manga" },
-            "Anime" => if ja { "アニメ" } else { "Anime" },
-            "OVA" => "OVA",
-            "Film" => if ja { "映画" } else { "Film" },
-            "Drama" => if ja { "ドラマ" } else { "Drama" },
-            "Game" => if ja { "ゲーム" } else { "Game" },
-            "Novel" => if ja { "小説" } else { "Novel" },
-            _ => if ja { "その他" } else { "Other" },
-        };
-        // 本家: 「Manga: 作品名」形式（titleが記事名と違うときだけ作品名を付ける）
-        return Some(match args.get(&["title", "題名"]) {
-            Some(t) if t.trim() != ctx.title.trim() => format!("{kind}: {t}"),
-            _ => kind.to_string(),
-        });
+        if module == "Other" {
+            return Some(args.get(&["title", "題名"])
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| if ctx.lang == "ja" { "その他".into() }
+                    else { "Other".into() }));
+        }
+        return Some(animanga_kind(ctx, module, args));
     }
     None
 }
@@ -5891,6 +6150,11 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
         }
         out.push_str(&b.html);
     }
+    // animanga: Header〜Footer の連続モジュール表を本家どおり1箱へ結合する
+    let joiner = "</tbody></table><table class=\"infobox infobox-animanga\"><tbody>";
+    while out.contains(joiner) {
+        out = out.replace(joiner, "");
+    }
     (out, tail)
 }
 
@@ -6826,12 +7090,38 @@ mod render_tests {
         // animangaモジュール: Header＋Manga＋Anime＋Footer
         let html = render_blocks(&ctx(),
             "{{Infobox animanga/Header|name=テスト作品|genre=少年漫画|creator=作者A}}\n{{Infobox animanga/Manga|author=作者A|publisher=出版社|magazine=週刊誌|demographic=少年|volumes=10巻}}\n{{Infobox animanga/Anime|director=監督B|studio=制作会社|episodes=12話}}\n{{Infobox animanga/Footer}}\n\n本文。");
-        assert!(html.contains("infobox-module"), "{html}");
-        assert!(html.contains(">テスト作品<"), "{html}");
+        // Header〜Footer は1箱（表1つ）に結合される
+        assert_eq!(html.matches("<table").count(), 1, "{html}");
+        assert!(html.contains("infobox-animanga-title"), "{html}");
+        assert!(html.contains("<i>テスト作品</i>"), "{html}");
         assert!(html.contains(">漫画<"), "{html}");
         assert!(html.contains(">アニメ<"), "{html}");
         assert!(html.contains("出版社"), "{html}");
-        assert!(!html.contains("animanga"), "{html}");
+        // 本家現行モジュール Print/Video/Audio/Video game/Other
+        let html = render_blocks(&ctx(),
+            "{{Infobox animanga/Header|name=作品X|ja_kanji=作品エックス|ja_romaji=Sakuhin X|genre=冒険|creator=作者A}}\n{{Infobox animanga/Print|type=light novel|title=作品X 小説版|author=作者A|illustrator=絵師B|publisher=出版社|imprint=レーベル|first=2020年|volumes=5巻|volume_list=作品Xの巻数一覧}}\n{{Infobox animanga/Video|type=tv series|director=監督B|studio=制作会社|network=放送局|first=2024年4月|last=2024年6月|episodes=12話}}\n{{Infobox animanga/Audio|director=監督C|station=ラジオ局|episodes=6回}}\n{{Infobox animanga/Video game|developer=開発会社|publisher=発売会社|platforms=Switch|released=2025年}}\n{{Infobox animanga/Other|title=関連作品|content=[[続編]]}}\n{{Infobox animanga/Footer|portal=yes}}\n\n本文。");
+        assert_eq!(html.matches("<table").count(), 1, "{html}");
+        for text in ["作品エックス", "Sakuhin X", "ライトノベル",
+                     "作品X 小説版", "テレビアニメ", "オーディオドラマ",
+                     "ゲーム", "関連作品", "アニメ・漫画ポータル",
+                     "2020年 – 連載中", "2024年4月 – 2024年6月"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(html.contains("infobox-animanga-subtitle"), "{html}");
+        assert!(html.contains("infobox-animanga-module-title"), "{html}");
+        // 英語版は英語ラベル・種別名（日本語版と分離）
+        let mut en = ctx();
+        en.lang = "en".into();
+        en.title = "Work X".into();
+        let html = render_blocks(&en,
+            "{{Infobox animanga/Header|name=Work X|genre=Adventure|creator=Author A}}\n{{Infobox animanga/Print|type=manga|author=Author A|publisher=Publisher|magazine=Weekly|first=2020|volumes=5}}\n{{Infobox animanga/Video|type=film|director=Director B|studio=Studio|released=2025|runtime=90 minutes|gross=$10 million}}\n{{Infobox animanga/Footer}}\n\nBody.");
+        assert_eq!(html.matches("<table").count(), 1, "{html}");
+        for text in ["Genre", "Created by", "Manga", "Written by",
+                     "Published by", "Magazine", "Original run",
+                     "2020 – present", "Volumes", "Anime film",
+                     "Directed by", "Box office"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
     }
 
     #[test]
