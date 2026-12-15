@@ -295,7 +295,7 @@ fn canonical_template(name: &str) -> String {
         "infobox animanga" => Some("Infobox漫画"),
         "infobox character" => Some("Infobox人物"),
         // 時代・学問分野等の新規型（英語版の対応テンプレート名）
-        "infobox historical era" => Some("Infobox時代"),
+        "infobox historical era" | "infobox era" => Some("Infobox時代"),
         "infobox academic discipline" => Some("Infobox学問分野"),
         "infobox landform" => Some("Infobox地形"),
         "infobox tunnel" => Some("Infoboxトンネル"),
@@ -5570,8 +5570,12 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         } else if name == "Infobox都道府県" && k == "ISO 3166-2" {
             "ISO 3166-2:JP".to_string()
         } else {
-            INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
-                .map(|(_, l)| l.to_string()).unwrap_or(k)
+            INFOBOX_TYPE_LABELS.iter()
+                .find(|(t, key, _)| *t == name && *key == k)
+                .map(|(_, _, l)| l.to_string())
+                .or_else(|| INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
+                    .map(|(_, l)| l.to_string()))
+                .unwrap_or(k)
         };
         rows.push(InfoboxRow::Pair(label, v));
     }
@@ -8106,8 +8110,8 @@ mod render_tests {
         // 英語名でも同じ型へ寄せる（start/end/key_eventsのラベル変換）
         let html = render_blocks(&c,
             "{{Infobox historical era|name=Edo period|start=1603|end=1868|location=Japan|key_events=Meiji Restoration}}\n\n本文。");
-        assert!(html.contains("<th scope=\"row\">起点</th>"), "{html}");
-        assert!(html.contains("<th scope=\"row\">主な出来事</th>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">開始</th>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">主要な出来事</th>"), "{html}");
         // 学問分野・自然現象・技術・文化・社会制度・地形・施設・メディア・思想
         for (tpl, label) in [
             ("{{Infobox学問分野|分野=数学|研究対象=数と図形|主な下位分野=代数学}}", "研究対象"),
@@ -8129,6 +8133,35 @@ mod render_tests {
                 "{tpl}: {html}");
             assert!(!html.contains("Infobox"), "{tpl}: {html}");
         }
+    }
+
+
+    #[test]
+    fn era_landform_home_template_fields() {
+        // 時代: 本家 Infobox historical era / Infobox era（enリダイレクト実名）。
+        // duration→location→including→monarch→key_events→before/after の順、
+        // ラベルは ja本家（期間・場所・含まれる領域・君主・主要な出来事・前代・次代）
+        let html = render_blocks(&ctx(),
+            "{{Infobox era|name=Edo|after=Meiji|key_events=大政奉還|monarch=孝明天皇|including=幕末|location=日本|duration=265年|before=安土桃山時代|start=1603年|end=1868年}}\n\n本文。");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("開始") < pos("終了") && pos("終了") < pos("期間")
+            && pos("期間") < pos("場所") && pos("場所") < pos("含まれる領域")
+            && pos("含まれる領域") < pos("君主") && pos("君主") < pos("主要な出来事")
+            && pos("主要な出来事") < pos("前代") && pos("前代") < pos("次代"), "{html}");
+        // 地形: 本家 ja/en Infobox landform。length は「時間」でなく「全長」、
+        // range は「音域」でなく「範囲」、water_bodies は ja本家「沖合水域」
+        let html = render_blocks(&ctx(),
+            "{{Infobox landform|name=関東平野|designation=指定地|length=約200km|area=約17000km2|water_bodies=東京湾|range=関東地方|location=日本|coordinates=北緯36度|highest_point=筑波山|geology=沖積層}}\n\n本文。");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("場所") < pos("座標") && pos("座標") < pos("範囲")
+            && pos("範囲") < pos("沖合水域") && pos("沖合水域") < pos("最高地点")
+            && pos("最高地点") < pos("全長") && pos("全長") < pos("面積")
+            && pos("面積") < pos("地質") && pos("地質") < pos("指定"), "{html}");
+        assert!(!html.contains(">時間<") && !html.contains(">音域<"), "{html}");
+        // 既存の日本語引数も従来どおり表示される（後方互換）
+        let html = render_blocks(&ctx(),
+            "{{Infobox地形|位置=北海道|面積=約100平方キロメートル|最高峰=羅臼岳|気候=冷帯}}\n\n本文。");
+        assert!(html.contains("羅臼岳") && html.contains("冷帯"), "{html}");
     }
 
     #[test]

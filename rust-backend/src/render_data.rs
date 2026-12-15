@@ -294,6 +294,81 @@ const INFOBOX_LABELS: &[(&str, &str)] = &[
     ("drug_class", "分類"), ("routes", "投与経路"),
     ("writing_system", "文字体系"), ("scripts", "文字"),
 ];
+
+// 型別ラベル（本家で引数名と表示ラベルが異なり、汎用ラベル表と衝突するもの。
+// 例: length は曲では「時間」だが地形・トンネルでは「全長」、range は楽器では
+// 「音域」だが地形では「範囲」。原典: ja/en.wikipedia.org 各Infobox、CC BY-SA）
+// (型名, 引数名, ラベル)
+const INFOBOX_TYPE_LABELS: &[(&str, &str, &str)] = &[
+    // 時代（ja/en Infobox historical era）
+    ("Infobox時代", "start", "開始"), ("Infobox時代", "end", "終了"),
+    ("Infobox時代", "duration", "期間"), ("Infobox時代", "location", "場所"),
+    ("Infobox時代", "including", "含まれる領域"),
+    ("Infobox時代", "monarch", "君主"), ("Infobox時代", "monarch title", "君主の肩書"),
+    ("Infobox時代", "leader", "指導者"), ("Infobox時代", "leaders", "指導者"),
+    ("Infobox時代", "leader title", "指導者の肩書"),
+    ("Infobox時代", "presidents", "大統領"),
+    ("Infobox時代", "primeministers", "首相"),
+    ("Infobox時代", "key_events", "主要な出来事"),
+    ("Infobox時代", "before", "前代"), ("Infobox時代", "after", "次代"),
+    ("Infobox時代", "next", "次代"), ("Infobox時代", "timeline", "年表"),
+    ("Infobox時代", "timeline_name", "年代区分"),
+    // 地形（ja/en Infobox landform）
+    ("Infobox地形", "location", "場所"), ("Infobox地形", "other_name", "別名"),
+    ("Infobox地形", "native_name", "現地名"),
+    ("Infobox地形", "grid_ref_UK", "OS grid"), ("Infobox地形", "grid_ref", "OS grid"),
+    ("Infobox地形", "grid_ref_Ireland", "OSI/OSNI grid"),
+    ("Infobox地形", "coordinates", "座標"), ("Infobox地形", "coords", "座標"),
+    ("Infobox地形", "range", "範囲"), ("Infobox地形", "part_of", "所属"),
+    ("Infobox地形", "water_bodies", "沖合水域"),
+    ("Infobox地形", "elevation", "標高"), ("Infobox地形", "elevation_m", "標高"),
+    ("Infobox地形", "elevation_ft", "標高"),
+    ("Infobox地形", "highest_point", "最高地点"),
+    ("Infobox地形", "highest_elevation", "最高標高"),
+    ("Infobox地形", "highest_coords", "最高地点の座標"),
+    ("Infobox地形", "surface_elevation", "水面の高さ"),
+    ("Infobox地形", "surface_elevation_m", "水面の高さ"),
+    ("Infobox地形", "surface_elevation_ft", "水面の高さ"),
+    ("Infobox地形", "length", "全長"), ("Infobox地形", "length_km", "全長"),
+    ("Infobox地形", "length_mi", "全長"),
+    ("Infobox地形", "width", "幅"), ("Infobox地形", "width_km", "幅"),
+    ("Infobox地形", "width_mi", "幅"),
+    ("Infobox地形", "area", "面積"), ("Infobox地形", "area_km2", "面積"),
+    ("Infobox地形", "area_mi2", "面積"),
+    ("Infobox地形", "area_total_km2", "面積（合計）"),
+    ("Infobox地形", "area_total_ha", "面積（合計）"),
+    ("Infobox地形", "area_total_acre", "面積（合計）"),
+    ("Infobox地形", "area_total_sq_mi", "面積（合計）"),
+    ("Infobox地形", "area_land_km2", "面積（陸地）"),
+    ("Infobox地形", "area_land_ha", "面積（陸地）"),
+    ("Infobox地形", "area_land_acre", "面積（陸地）"),
+    ("Infobox地形", "area_land_sq_mi", "面積（陸地）"),
+    ("Infobox地形", "area_water_km2", "面積（水域）"),
+    ("Infobox地形", "area_water_ha", "面積（水域）"),
+    ("Infobox地形", "area_water_acre", "面積（水域）"),
+    ("Infobox地形", "area_water_sq_mi", "面積（水域）"),
+    ("Infobox地形", "depth", "深さ"), ("Infobox地形", "depth_km", "深さ"),
+    ("Infobox地形", "depth_mi", "深さ"),
+    ("Infobox地形", "drop", "落差"), ("Infobox地形", "drop_km", "落差"),
+    ("Infobox地形", "drop_mi", "落差"),
+    ("Infobox地形", "height", "高さ"), ("Infobox地形", "height_m", "高さ"),
+    ("Infobox地形", "height_ft", "高さ"),
+    ("Infobox地形", "formed_by", "形成"), ("Infobox地形", "geology", "地質"),
+    ("Infobox地形", "type", "地質"), ("Infobox地形", "age", "年代"),
+    ("Infobox地形", "orogeny", "造山運動"),
+    ("Infobox地形", "volcanic_arc", "火山弧"),
+    ("Infobox地形", "volcanic_belt", "火山帯"),
+    ("Infobox地形", "volcanic_arc/belt", "火山弧/火山帯"),
+    ("Infobox地形", "volcanic_field", "火山域"),
+    ("Infobox地形", "volcanic_zone", "火山帯"),
+    ("Infobox地形", "last_eruption", "最新噴火"),
+    ("Infobox地形", "eruption", "最新噴火"),
+    ("Infobox地形", "topo", "地形図"), ("Infobox地形", "etymology", "語源"),
+    ("Infobox地形", "nickname", "愛称"), ("Infobox地形", "authority", "定義機関"),
+    ("Infobox地形", "operator", "運営者"),
+    ("Infobox地形", "designation", "指定"), ("Infobox地形", "Designation", "指定"),
+    ("Infobox地形", "website", "ウェブサイト"),
+];
 const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     ("Infobox人物", &["生誕", "死没", "国籍", "nationality", "民族", "ethnicity", "市民権", "citizenship", "学歴", "education", "出身校", "alma_mater", "職業", "occupation", "活動期間", "years_active", "著名な実績", "known_for", "業績", "代表作", "notable_works", "肩書き", "称号", "title", "在任開始", "term_start", "在任終了", "term_end", "前任者", "predecessor", "後任者", "successor", "政党", "party", "宗教", "religion", "配偶者", "spouse", "パートナー", "partner", "子供", "子女", "children", "親", "父母", "両親", "parents", "父", "father", "母", "mother", "親族", "relatives", "受賞", "受賞歴", "awards", "署名", "signature", "補足"]),
     ("Infobox国", &["公式国名", "official_name", "正式名称", "conventional_long_name", "標語", "motto", "国歌", "anthem", "公用語", "official_languages", "首都", "capital", "最大の都市", "最大都市", "largest_city", "政府", "政体", "government_type", "肩書ラベル:天皇", "元首", "首相", "大統領", "国王", "統計:面積", "水面積率", "面積追記", "統計:人口", "人口密度", "population_density_km2", "人口追記", "GDP（PPP）", "gdp_ppp", "GDP（名目）", "gdp_nominal", "建国", "established", "通貨", "currency", "時間帯", "timezone", "ISO 3166-1", "iso3166code", "ccTLD", "cctld", "国際電話番号", "calling_code", "注記"]),
@@ -353,10 +428,12 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     ("Infobox歌手", &["出生名", "生誕", "出身地", "学歴", "ジャンル", "genre", "職業", "occupation", "活動期間", "years_active", "レーベル", "label", "事務所", "agent", "共同作業者", "担当楽器", "instrument", "公式サイト"]),
     ("Infobox俳優", &["本名", "別名義", "生誕", "死没", "出身地", "国籍", "nationality", "民族", "ethnicity", "身長", "height", "血液型", "blood_type", "職業", "occupation", "ジャンル", "genre", "活動期間", "years_active", "活動内容", "所属劇団", "事務所", "agent", "公式サイト"]),
     ("Infobox作家", &["生誕", "死没", "職業", "occupation", "言語", "language", "国籍", "nationality", "民族", "ethnicity", "ジャンル", "genre", "主題", "代表作", "notable_works"]),
-    // 時代: 本家 Infobox historical era（name/location/start/end/duration/before/
-    // including/after/monarch/leaders/presidents/primeministers/key_events）に
-    // 日本語版の時代記事の項目（政権・首都・天皇・文化・終結等）を続ける
-    ("Infobox時代", &["時期", "期間", "duration", "開始", "start", "終了", "end", "地域", "中心地", "location", "前後の時代", "前元号", "before", "次元号", "after", "含まれる時代", "including", "政権", "政体", "首都・幕府所在地", "首都", "capital", "天皇", "代表的天皇", "monarch", "初代将軍", "最後の将軍", "指導者", "leaders", "大統領", "presidents", "首相", "primeministers", "政治", "政治体制", "外交", "文化", "特徴", "主な出来事", "key_events", "契機", "終結", "読み", "出典", "名称の由来", "名称由来", "住居", "集落", "代表的遺跡", "技術", "関連分野", "関連", "関連項目"]),
+    // 時代: 本家 ja/en Infobox historical era（en別名 Infobox era。jaに
+    // 「Infobox 時代」「基礎情報 時代」は無く英語名のまま使われる）。
+    // 表示順 start/end→duration→location→including→monarch→leader(s)→
+    // presidents→primeministers→key_events→before/after→timeline に、
+    // 日本語記事の項目（時期・政権・首都・天皇・文化・終結等）を併記する
+    ("Infobox時代", &["時期", "開始", "start", "終了", "end", "期間", "duration", "地域", "中心地", "場所", "location", "含まれる時代", "含まれる領域", "including", "政権", "政体", "首都・幕府所在地", "首都", "capital", "天皇", "代表的天皇", "monarch", "monarch title", "初代将軍", "最後の将軍", "指導者", "leader", "leaders", "leader title", "大統領", "presidents", "首相", "primeministers", "政治", "政治体制", "外交", "文化", "特徴", "主な出来事", "主要な出来事", "key_events", "契機", "終結", "読み", "出典", "名称の由来", "名称由来", "住居", "集落", "代表的遺跡", "技術", "前後の時代", "前元号", "前代", "before", "次元号", "次代", "after", "next", "年表", "timeline", "timeline_name", "関連分野", "関連", "関連項目"]),
     // 学問分野: 本家に専用Infoboxは無く Sidebar 系が担うため、分野・研究対象・
     // 下位分野・主要概念・研究方法・代表的人物・関連学問の順で定義する
     ("Infobox学問分野", &["英語名", "分野", "discipline", "fields", "分類", "研究対象", "対象", "主要分野", "主な下位分野", "下位分野", "sub_discipline", "主要概念", "関連概念", "研究方法", "方法", "起源", "創始者", "創始時期", "成立", "代表的人物", "語源", "応用", "応用分野", "概要", "定義", "歴史", "発展", "転機", "関連学問", "関連分野", "関連", "関連項目"]),
@@ -366,9 +443,13 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     // movement / dance の分野・活動時期・地域・主要人物・影響の並びを基礎にする）
     ("Infobox文化", &["英語名", "分野", "分類", "ジャンル", "genre", "主なジャンル", "概要", "定義", "起源", "成立", "大成者", "創始者", "地域", "場所", "location", "主な舞台", "展示の場", "流派", "構成要素", "構成", "基本要素", "中心", "形式", "形態", "素材", "道具", "小道具", "工程", "技法", "代表作", "代表曲", "代表例", "代表的産地", "国際的評価", "登録", "研究学問", "関連分野", "関連", "関連項目"]),
     ("Infobox社会制度", &["分野", "分類", "概要", "定義", "目的", "対象", "仕組み", "制度", "根拠法", "日本の関連法", "実施主体", "運営者", "operator", "財源", "給付", "内容", "歴史", "成立", "課題", "関連分野", "関連", "関連項目"]),
-    // 地形: 本家 Infobox landform（name/native_name/other_name/location/area/
-    // elevation/coordinates/water_bodies/designation）
-    ("Infobox地形", &["位置", "所在地", "location", "座標", "coordinates", "分類", "地形", "面積", "area", "標高", "elevation", "最高標高", "最高峰", "全長", "長さ", "length", "河川", "水域", "water_bodies", "気候", "名称由来", "名称の由来", "国立公園", "登録", "指定", "designation", "名所", "関連分野", "関連", "関連項目"]),
+    // 地形: 本家 ja/en Infobox landform（jaに「Infobox 地形」「基礎情報 地形」
+    // は無く英語名のまま使われる）。ja表示順 location→座標→range→part_of→
+    // water_bodies→elevation→highest_point→length→width→area→depth→drop→
+    // formed_by→geology→age→orogeny→volcanic_*→last_eruption→topo→operator→
+    // designation→website に en項目（etymology/nickname/authority等）と
+    // 既存の日本語引数を併記する
+    ("Infobox地形", &["位置", "所在地", "location", "別名", "other_name", "native_name", "分類", "地形", "英国座標系", "grid_ref_UK", "grid_ref", "grid_ref_Ireland", "座標", "coordinates", "coords", "範囲", "range", "所属", "part_of", "河川", "水域", "water_bodies", "標高", "elevation", "elevation_m", "elevation_ft", "最高標高", "highest_elevation", "最高峰", "最高地点", "highest_point", "highest_coords", "水面の高さ", "surface_elevation", "surface_elevation_m", "surface_elevation_ft", "全長", "長さ", "length", "length_km", "length_mi", "幅", "width", "width_km", "width_mi", "面積", "area", "area_km2", "area_mi2", "area_total_km2", "area_total_ha", "area_total_acre", "area_total_sq_mi", "area_land_km2", "area_land_ha", "area_land_acre", "area_land_sq_mi", "area_water_km2", "area_water_ha", "area_water_acre", "area_water_sq_mi", "深さ", "depth", "depth_km", "depth_mi", "落差", "drop", "drop_km", "drop_mi", "高さ", "height", "height_m", "height_ft", "形成", "formed_by", "地質", "geology", "type", "年代", "age", "造山運動", "orogeny", "volcanic_arc", "volcanic_belt", "volcanic_arc/belt", "volcanic_field", "volcanic_zone", "最新噴火", "last_eruption", "eruption", "地形図", "topo", "語源", "etymology", "名称由来", "名称の由来", "愛称", "nickname", "定義機関", "authority", "運営者", "operator", "気候", "国立公園", "登録", "指定", "designation", "Designation", "名所", "ウェブサイト", "website", "関連分野", "関連", "関連項目"]),
     ("Infobox施設", &["分類", "種類", "type", "概要", "定義", "所在地", "位置", "location", "座標", "coordinates", "設立", "開館", "開園", "開設", "founded", "運営者", "管理", "設置者", "operator", "面積", "収容人員", "定員", "capacity", "展示", "収蔵品", "飼育動物数", "目的", "活動内容", "関連分野", "関連", "関連項目"]),
     // メディア: 本家 Infobox magazine / newspaper（editor/category/frequency/
     // format/circulation/publisher/founded/country/language/website/issn）
