@@ -134,8 +134,32 @@ fn canonical_template(name: &str) -> String {
         "authority control" => Some("Authority control"),
         "harvard citation" | "harvard" => Some("harvard citation"),
         "election box candidate" => Some("election box candidate"),
-        "sister project" | "sisterproject" => Some("sister project"),
-        "flagcountry" | "flag country" => Some("flagcountry"),
+        "sister project" | "sisterproject" | "sister project links" | "sisterlinks"
+        | "sisterlinksn" | "interwiki" => Some("sister project"),
+        "commons" | "commons category" => Some("Commons"),
+        "wiktionary" => Some("Wiktionary"), "wikiquote" => Some("Wikiquote"),
+        "wikisource" => Some("Wikisource"), "wikibooks" => Some("Wikibooks"),
+        "wikinews" => Some("Wikinews"), "wikiversity" => Some("Wikiversity"),
+        "wikivoyage" => Some("Wikivoyage"), "wikispecies" => Some("Wikispecies"),
+        "flagcountry" | "flag country" | "flagcountry2" | "flag" => Some("flagcountry"),
+        "flagicon" | "flagicon2" => Some("flagicon"),
+        "統合提案" => Some("要統合"), "現在編集中" => Some("編集中"),
+        "blp" => Some("存命人物"), "pp" => Some("保護"),
+        "s-start" | "s-end" | "s-bef" | "s-ttl" | "s-aft" | "s-new" | "s-non"
+        | "s-inc" | "s-vac" | "s-tul" | "s-pre" | "s-break" | "s-ref" | "s-hou"
+        | "s-reg" | "s-roy" | "s-pol" | "s-off" | "s-gov" | "s-edu" | "s-ach"
+        | "s-civ" | "s-cul" | "s-rel" | "s-sports" | "s-awd" | "s-award"
+            => Some(match lower.as_str() {
+                "s-start" => "s-start", "s-end" => "s-end", "s-bef" => "s-bef",
+                "s-ttl" => "s-ttl", "s-aft" => "s-aft", "s-new" => "s-new",
+                "s-non" => "s-non", "s-inc" => "s-inc", "s-vac" => "s-vac",
+                "s-tul" => "s-tul", "s-pre" => "s-pre", "s-break" => "s-break",
+                "s-ref" => "s-ref", "s-hou" => "s-hou", "s-reg" => "s-reg",
+                "s-roy" => "s-roy", "s-pol" => "s-pol", "s-off" => "s-off",
+                "s-gov" => "s-gov", "s-edu" => "s-edu", "s-ach" => "s-ach",
+                "s-civ" => "s-civ", "s-cul" => "s-cul", "s-rel" => "s-rel",
+                "s-sports" => "s-sports", "s-awd" => "s-awd", _ => "s-award",
+            }),
         "age" | "年齢" => Some("age"),
         _ => None,
     };
@@ -322,7 +346,13 @@ fn is_block_template(name: &str) -> bool {
         || name.starts_with("notelist")
         || ["告知", "嘘記事", "ユーモア格付け", "要出典", "reflist", "Navbox", "Timeline", "Graph", "Location map",
             "quote", "cquote", "Multiple issues", "clear", "coord", "succession box",
-            "sister project", "Authority control", "hidden begin", "election box candidate",
+            "sister project", "Commons", "Wiktionary", "Wikiquote", "Wikisource",
+            "Wikibooks", "Wikinews", "Wikiversity", "Wikivoyage", "Wikispecies",
+            "s-start", "s-end", "s-bef", "s-ttl", "s-aft", "s-new", "s-non",
+            "s-inc", "s-vac", "s-tul", "s-pre", "s-break", "s-ref", "s-hou",
+            "s-reg", "s-roy", "s-pol", "s-off", "s-gov", "s-edu", "s-ach",
+            "s-civ", "s-cul", "s-rel", "s-sports", "s-awd", "s-award",
+            "Authority control", "hidden begin", "election box candidate",
             "harvard citation"]
             .contains(&name)
         || name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ")
@@ -1013,6 +1043,556 @@ fn country_name(code: &str) -> &str {
     }
 }
 
+/// 国旗ファイル名（Wikimedia Commons、多くはPublic domain）。
+/// 入力は3レターコード・2レターコード・日本語国名・英語国名のいずれか。
+fn flag_commons_file(input: &str) -> Option<&'static str> {
+    let key = input.trim();
+    let upper = key.to_uppercase();
+    Some(match upper.as_str() {
+        "JPN" | "JP" | "JAPAN" => "Flag_of_Japan.svg",
+        "USA" | "US" | "UNITED STATES" | "AMERICA" => "Flag_of_the_United_States.svg",
+        "GBR" | "UK" | "GB" | "UNITED KINGDOM" => "Flag_of_the_United_Kingdom.svg",
+        "FRA" | "FR" | "FRANCE" => "Flag_of_France.svg",
+        "DEU" | "DE" | "GERMANY" => "Flag_of_Germany.svg",
+        "ITA" | "IT" | "ITALY" => "Flag_of_Italy.svg",
+        "ESP" | "ES" | "SPAIN" => "Flag_of_Spain.svg",
+        "CHN" | "CN" | "CHINA" => "Flag_of_the_People%27s_Republic_of_China.svg",
+        "KOR" | "KR" | "SOUTH KOREA" | "KOREA" => "Flag_of_South_Korea.svg",
+        "PRK" | "KP" | "NORTH KOREA" => "Flag_of_North_Korea.svg",
+        "RUS" | "RU" | "RUSSIA" => "Flag_of_Russia.svg",
+        "IND" | "IN" | "INDIA" => "Flag_of_India.svg",
+        "AUS" | "AU" | "AUSTRALIA" => "Flag_of_Australia.svg",
+        "CAN" | "CA" | "CANADA" => "Flag_of_Canada.svg",
+        "BRA" | "BR" | "BRAZIL" => "Flag_of_Brazil.svg",
+        "MEX" | "MX" | "MEXICO" => "Flag_of_Mexico.svg",
+        "TWN" | "TW" | "TAIWAN" => "Flag_of_the_Republic_of_China.svg",
+        "HKG" | "HK" | "HONG KONG" => "Flag_of_Hong_Kong.svg",
+        "THA" | "TH" | "THAILAND" => "Flag_of_Thailand.svg",
+        "VNM" | "VN" | "VIETNAM" => "Flag_of_Vietnam.svg",
+        "IDN" | "ID" | "INDONESIA" => "Flag_of_Indonesia.svg",
+        "PHL" | "PH" | "PHILIPPINES" => "Flag_of_the_Philippines.svg",
+        "MYS" | "MY" | "MALAYSIA" => "Flag_of_Malaysia.svg",
+        "SGP" | "SG" | "SINGAPORE" => "Flag_of_Singapore.svg",
+        "NZL" | "NZ" | "NEW ZEALAND" => "Flag_of_New_Zealand.svg",
+        "CHE" | "CH" | "SWITZERLAND" => "Flag_of_Switzerland.svg",
+        "NLD" | "NL" | "NETHERLANDS" => "Flag_of_the_Netherlands.svg",
+        "SWE" | "SE" | "SWEDEN" => "Flag_of_Sweden.svg",
+        "NOR" | "NO" | "NORWAY" => "Flag_of_Norway.svg",
+        "DNK" | "DK" | "DENMARK" => "Flag_of_Denmark.svg",
+        "FIN" | "FI" | "FINLAND" => "Flag_of_Finland.svg",
+        "POL" | "PL" | "POLAND" => "Flag_of_Poland.svg",
+        "UKR" | "UA" | "UKRAINE" => "Flag_of_Ukraine.svg",
+        "TUR" | "TR" | "TURKEY" | "TÜRKIYE" => "Flag_of_Turkey.svg",
+        "IRN" | "IR" | "IRAN" => "Flag_of_Iran.svg",
+        "IRQ" | "IQ" | "IRAQ" => "Flag_of_Iraq.svg",
+        "ISR" | "IL" | "ISRAEL" => "Flag_of_Israel.svg",
+        "EGY" | "EG" | "EGYPT" => "Flag_of_Egypt.svg",
+        "ZAF" | "ZA" | "SOUTH AFRICA" => "Flag_of_South_Africa.svg",
+        "ARG" | "AR" | "ARGENTINA" => "Flag_of_Argentina.svg",
+        "CHL" | "CL" | "CHILE" => "Flag_of_Chile.svg",
+        "PER" | "PE" | "PERU" => "Flag_of_Peru.svg",
+        "MNG" | "MN" | "MONGOLIA" => "Flag_of_Mongolia.svg",
+        "KAZ" | "KZ" | "KAZAKHSTAN" => "Flag_of_Kazakhstan.svg",
+        "AUT" | "AT" | "AUSTRIA" => "Flag_of_Austria.svg",
+        "BEL" | "BE" | "BELGIUM" => "Flag_of_Belgium.svg",
+        "GRC" | "GR" | "GREECE" => "Flag_of_Greece.svg",
+        "PRT" | "PT" | "PORTUGAL" => "Flag_of_Portugal.svg",
+        "IRL" | "IE" | "IRELAND" => "Flag_of_Ireland.svg",
+        "CZE" | "CZ" | "CZECH REPUBLIC" | "CZECHIA" => "Flag_of_the_Czech_Republic.svg",
+        "HUN" | "HU" | "HUNGARY" => "Flag_of_Hungary.svg",
+        "ROU" | "RO" | "ROMANIA" => "Flag_of_Romania.svg",
+        "BGR" | "BG" | "BULGARIA" => "Flag_of_Bulgaria.svg",
+        "HRV" | "HR" | "CROATIA" => "Flag_of_Croatia.svg",
+        "SRB" | "RS" | "SERBIA" => "Flag_of_Serbia.svg",
+        "SVK" | "SK" | "SLOVAKIA" => "Flag_of_Slovakia.svg",
+        "SVN" | "SI" | "SLOVENIA" => "Flag_of_Slovenia.svg",
+        "LTU" | "LT" | "LITHUANIA" => "Flag_of_Lithuania.svg",
+        "LVA" | "LV" | "LATVIA" => "Flag_of_Latvia.svg",
+        "EST" | "EE" | "ESTONIA" => "Flag_of_Estonia.svg",
+        "ISL" | "IS" | "ICELAND" => "Flag_of_Iceland.svg",
+        "PAK" | "PK" | "PAKISTAN" => "Flag_of_Pakistan.svg",
+        "BGD" | "BD" | "BANGLADESH" => "Flag_of_Bangladesh.svg",
+        "LKA" | "LK" | "SRI LANKA" => "Flag_of_Sri_Lanka.svg",
+        "NPL" | "NP" | "NEPAL" => "Flag_of_Nepal.svg",
+        "MMR" | "MM" | "MYANMAR" => "Flag_of_Myanmar.svg",
+        "KHM" | "KH" | "CAMBODIA" => "Flag_of_Cambodia.svg",
+        "LAO" | "LA" | "LAOS" => "Flag_of_Laos.svg",
+        "SAU" | "SA" | "SAUDI ARABIA" => "Flag_of_Saudi_Arabia.svg",
+        "ARE" | "AE" | "UNITED ARAB EMIRATES" => "Flag_of_the_United_Arab_Emirates.svg",
+        "QAT" | "QA" | "QATAR" => "Flag_of_Qatar.svg",
+        "KWT" | "KW" | "KUWAIT" => "Flag_of_Kuwait.svg",
+        "JOR" | "JO" | "JORDAN" => "Flag_of_Jordan.svg",
+        "LBN" | "LB" | "LEBANON" => "Flag_of_Lebanon.svg",
+        "NGA" | "NG" | "NIGERIA" => "Flag_of_Nigeria.svg",
+        "KEN" | "KE" | "KENYA" => "Flag_of_Kenya.svg",
+        "ETH" | "ET" | "ETHIOPIA" => "Flag_of_Ethiopia.svg",
+        "COL" | "CO" | "COLOMBIA" => "Flag_of_Colombia.svg",
+        "VEN" | "VE" | "VENEZUELA" => "Flag_of_Venezuela.svg",
+        "CUB" | "CU" | "CUBA" => "Flag_of_Cuba.svg",
+        "PAN" | "PA" | "PANAMA" => "Flag_of_Panama.svg",
+        _ => match key {
+            "日本" => "Flag_of_Japan.svg",
+            "アメリカ合衆国" | "アメリカ" | "米国" => "Flag_of_the_United_States.svg",
+            "イギリス" | "英国" => "Flag_of_the_United_Kingdom.svg",
+            "フランス" => "Flag_of_France.svg",
+            "ドイツ" => "Flag_of_Germany.svg",
+            "イタリア" => "Flag_of_Italy.svg",
+            "スペイン" => "Flag_of_Spain.svg",
+            "中華人民共和国" | "中国" => "Flag_of_the_People%27s_Republic_of_China.svg",
+            "大韓民国" | "韓国" => "Flag_of_South_Korea.svg",
+            "朝鮮民主主義人民共和国" | "北朝鮮" => "Flag_of_North_Korea.svg",
+            "ロシア" => "Flag_of_Russia.svg",
+            "インド" => "Flag_of_India.svg",
+            "オーストラリア" => "Flag_of_Australia.svg",
+            "カナダ" => "Flag_of_Canada.svg",
+            "ブラジル" => "Flag_of_Brazil.svg",
+            "メキシコ" => "Flag_of_Mexico.svg",
+            "台湾" => "Flag_of_the_Republic_of_China.svg",
+            "香港" => "Flag_of_Hong_Kong.svg",
+            "タイ" => "Flag_of_Thailand.svg",
+            "ベトナム" => "Flag_of_Vietnam.svg",
+            "インドネシア" => "Flag_of_Indonesia.svg",
+            "フィリピン" => "Flag_of_the_Philippines.svg",
+            "マレーシア" => "Flag_of_Malaysia.svg",
+            "シンガポール" => "Flag_of_Singapore.svg",
+            "ニュージーランド" => "Flag_of_New_Zealand.svg",
+            "スイス" => "Flag_of_Switzerland.svg",
+            "オランダ" => "Flag_of_the_Netherlands.svg",
+            "スウェーデン" => "Flag_of_Sweden.svg",
+            "ノルウェー" => "Flag_of_Norway.svg",
+            "デンマーク" => "Flag_of_Denmark.svg",
+            "フィンランド" => "Flag_of_Finland.svg",
+            "ポーランド" => "Flag_of_Poland.svg",
+            "ウクライナ" => "Flag_of_Ukraine.svg",
+            "トルコ" => "Flag_of_Turkey.svg",
+            "イラン" => "Flag_of_Iran.svg",
+            "イラク" => "Flag_of_Iraq.svg",
+            "イスラエル" => "Flag_of_Israel.svg",
+            "エジプト" => "Flag_of_Egypt.svg",
+            "南アフリカ共和国" | "南アフリカ" => "Flag_of_South_Africa.svg",
+            "アルゼンチン" => "Flag_of_Argentina.svg",
+            "チリ" => "Flag_of_Chile.svg",
+            "ペルー" => "Flag_of_Peru.svg",
+            "モンゴル" => "Flag_of_Mongolia.svg",
+            "カザフスタン" => "Flag_of_Kazakhstan.svg",
+            "オーストリア" => "Flag_of_Austria.svg",
+            "ベルギー" => "Flag_of_Belgium.svg",
+            "ギリシャ" | "ギリシア" => "Flag_of_Greece.svg",
+            "ポルトガル" => "Flag_of_Portugal.svg",
+            "アイルランド" => "Flag_of_Ireland.svg",
+            "チェコ" => "Flag_of_the_Czech_Republic.svg",
+            "ハンガリー" => "Flag_of_Hungary.svg",
+            "ルーマニア" => "Flag_of_Romania.svg",
+            "ブルガリア" => "Flag_of_Bulgaria.svg",
+            "クロアチア" => "Flag_of_Croatia.svg",
+            "セルビア" => "Flag_of_Serbia.svg",
+            "スロバキア" => "Flag_of_Slovakia.svg",
+            "スロベニア" => "Flag_of_Slovenia.svg",
+            "リトアニア" => "Flag_of_Lithuania.svg",
+            "ラトビア" => "Flag_of_Latvia.svg",
+            "エストニア" => "Flag_of_Estonia.svg",
+            "アイスランド" => "Flag_of_Iceland.svg",
+            "パキスタン" => "Flag_of_Pakistan.svg",
+            "バングラデシュ" => "Flag_of_Bangladesh.svg",
+            "スリランカ" => "Flag_of_Sri_Lanka.svg",
+            "ネパール" => "Flag_of_Nepal.svg",
+            "ミャンマー" => "Flag_of_Myanmar.svg",
+            "カンボジア" => "Flag_of_Cambodia.svg",
+            "ラオス" => "Flag_of_Laos.svg",
+            "サウジアラビア" => "Flag_of_Saudi_Arabia.svg",
+            "アラブ首長国連邦" => "Flag_of_the_United_Arab_Emirates.svg",
+            "カタール" => "Flag_of_Qatar.svg",
+            "クウェート" => "Flag_of_Kuwait.svg",
+            "ヨルダン" => "Flag_of_Jordan.svg",
+            "レバノン" => "Flag_of_Lebanon.svg",
+            "ナイジェリア" => "Flag_of_Nigeria.svg",
+            "ケニア" => "Flag_of_Kenya.svg",
+            "エチオピア" => "Flag_of_Ethiopia.svg",
+            "コロンビア" => "Flag_of_Colombia.svg",
+            "ベネズエラ" => "Flag_of_Venezuela.svg",
+            "キューバ" => "Flag_of_Cuba.svg",
+            "パナマ" => "Flag_of_Panama.svg",
+            _ => return None,
+        },
+    })
+}
+
+/// 本番ファイル資産の国旗候補名（「○○国旗.png」形式で18件実在、2026-12-15確認）。
+fn flag_local_candidates(input: &str) -> Vec<String> {
+    let ja = country_name(input);
+    let mut out = vec![format!("{ja}国旗.png")];
+    // 実在ファイル名が正式国名と異なるもの
+    let alias = match ja {
+        "大韓民国" => Some("韓国国旗.png"),
+        "中華人民共和国" => Some("中国国旗.png"),
+        "アメリカ合衆国" => Some("アメリカ国旗.png"),
+        _ => None,
+    };
+    if let Some(a) = alias { out.push(a.to_string()); }
+    if input.trim() != ja { out.push(format!("{}国旗.png", input.trim())); }
+    out
+}
+
+/// {{flagicon|JPN}} / {{flagicon|日本|size=40px|name=日の丸}}。
+/// 本家既定は25x20px・枠付き。画像は本番ファイル資産を優先し、
+/// 無ければWikimedia Commonsの公式Special:FilePath（安定URL）を使う。
+fn flagicon_html(ctx: &RenderCtx, args: &TArgs, link_country: bool) -> String {
+    let code = args.pos(0).unwrap_or("");
+    let ja = country_name(code);
+    let alt = args.get(&["name"]).map(|s| s.to_string())
+        .unwrap_or_else(|| if ctx.lang == "ja" { format!("{ja}の旗") } else { format!("Flag of {ja}") });
+    let size: u32 = args.get(&["size"])
+        .and_then(|s| s.trim().trim_end_matches("px").split('x').next()
+            .and_then(|n| n.trim().parse().ok()))
+        .unwrap_or(25).clamp(10, 100);
+    let local = flag_local_candidates(code).iter()
+        .find_map(|name| ctx.file(name).map(|f| f.url.clone()));
+    let src = match (local, flag_commons_file(code)) {
+        (Some(url), _) => Some(url),
+        // Special:FilePathは公式の安定したリダイレクトURL（widthでサムネイル）
+        (None, Some(file)) => Some(format!(
+            "https://commons.wikimedia.org/wiki/Special:FilePath/{file}?width={}",
+            size * 2)),
+        (None, None) => None,
+    };
+    match src {
+        Some(src) => {
+            let img = format!(
+                "<span class=\"flagicon\"><img src=\"{}\" alt=\"{}\" title=\"{}\" width=\"{size}\" loading=\"lazy\" /></span>",
+                esc_html(&src), esc_html(&alt), esc_html(&alt));
+            if link_country && args.get(&["nolink"]).is_none() {
+                format!("<a href=\"/wiki/{}\" title=\"{}\">{img}</a>",
+                    encode_uri_component(&ja.replace(' ', "_")), esc_html(ja))
+            } else { img }
+        }
+        // 未知の国・組織は壊れた画像にせずコード表示へ落とす
+        None => format!("<span class=\"flagicon flagicon-fallback\" title=\"{}\">{}</span>",
+            esc_html(&alt), esc_html(code)),
+    }
+}
+
+/// 姉妹プロジェクト表（本家 Template:Sisterlinks / Sister project links）。
+/// (引数キー, 日本語名, 英語名, 日本語版ベース, 英語版ベース)
+const SISTER_PROJECTS: &[(&[&str], &str, &str, &str, &str)] = &[
+    (&["wiktionary", "wikt"], "ウィクショナリー", "Wiktionary",
+     "https://ja.wiktionary.org/wiki/", "https://en.wiktionary.org/wiki/"),
+    (&["wikibooks", "b"], "ウィキブックス", "Wikibooks",
+     "https://ja.wikibooks.org/wiki/", "https://en.wikibooks.org/wiki/"),
+    (&["wikiquote", "q"], "ウィキクォート", "Wikiquote",
+     "https://ja.wikiquote.org/wiki/", "https://en.wikiquote.org/wiki/"),
+    (&["wikisource", "s"], "ウィキソース", "Wikisource",
+     "https://ja.wikisource.org/wiki/", "https://en.wikisource.org/wiki/"),
+    (&["wikinews", "n"], "ウィキニュース", "Wikinews",
+     "https://ja.wikinews.org/wiki/", "https://en.wikinews.org/wiki/"),
+    (&["wikiversity", "v"], "ウィキバーシティ", "Wikiversity",
+     "https://ja.wikiversity.org/wiki/", "https://en.wikiversity.org/wiki/"),
+    (&["wikivoyage", "voy"], "ウィキボヤージュ", "Wikivoyage",
+     "https://ja.wikivoyage.org/wiki/", "https://en.wikivoyage.org/wiki/"),
+    (&["commons", "c"], "ウィキメディア・コモンズ", "Wikimedia Commons",
+     "https://commons.wikimedia.org/wiki/", "https://commons.wikimedia.org/wiki/"),
+    (&["species"], "ウィキスピーシーズ", "Wikispecies",
+     "https://species.wikimedia.org/wiki/", "https://species.wikimedia.org/wiki/"),
+    (&["wikidata", "d"], "ウィキデータ", "Wikidata",
+     "https://www.wikidata.org/wiki/", "https://www.wikidata.org/wiki/"),
+    (&["wikifunctions", "f"], "ウィキファンクションズ", "Wikifunctions",
+     "https://www.wikifunctions.org/wiki/", "https://www.wikifunctions.org/wiki/"),
+    (&["meta", "m"], "メタウィキ", "Meta-Wiki",
+     "https://meta.wikimedia.org/wiki/", "https://meta.wikimedia.org/wiki/"),
+    (&["mediawiki", "mw"], "MediaWiki", "MediaWiki",
+     "https://www.mediawiki.org/wiki/", "https://www.mediawiki.org/wiki/"),
+];
+
+/// {{sister project|検索語|wikt=項目|commons=カテゴリ|d=Q123}} 等の引数展開。
+/// 引数なしは主要プロジェクト全部へ記事名でリンク、個別指定時は指定分だけ。
+/// 値が yes/空 は検索語、no/NO は非表示（本家 Sisterlinks 準拠）。
+fn sister_project_html(ctx: &RenderCtx, args: &TArgs, raw_name: &str) -> String {
+    let search = args.pos(0).unwrap_or(&ctx.title).to_string();
+    let display = args.get(&["display"]).unwrap_or(&search).to_string();
+    // 個別テンプレート {{Commons|ページ}} 等は該当プロジェクトだけ
+    let preset: Option<&str> = match raw_name.trim().to_lowercase().as_str() {
+        "commons" | "commons category" => Some("commons"),
+        "wiktionary" => Some("wiktionary"),
+        "wikiquote" => Some("wikiquote"),
+        "wikisource" => Some("wikisource"),
+        "wikibooks" => Some("wikibooks"),
+        "wikinews" => Some("wikinews"),
+        "wikiversity" => Some("wikiversity"),
+        "wikivoyage" => Some("wikivoyage"),
+        "wikispecies" => Some("species"),
+        _ => None,
+    };
+    let raw_named = |keys: &[&str]| -> Option<String> {
+        args.named.iter().rev()
+            .find(|(n, _)| keys.contains(&n.as_str()))
+            .map(|(_, v)| v.trim().to_string())
+    };
+    let any_specified = SISTER_PROJECTS.iter()
+        .any(|(keys, ..)| raw_named(keys).is_some())
+        || raw_named(&["commonscat"]).is_some();
+    let mut items = String::new();
+    for (keys, ja_label, en_label, ja_base, en_base) in SISTER_PROJECTS {
+        if let Some(p) = preset {
+            if !keys.contains(&p) { continue; }
+        }
+        let specified = raw_named(keys);
+        // コモンズは commonscat= だけでも表示する
+        let commonscat = if keys.contains(&"commons") {
+            raw_named(&["commonscat"])
+        } else { None };
+        if preset.is_none() && any_specified && specified.is_none() && commonscat.is_none() {
+            continue;
+        }
+        let page = match (&specified, &commonscat) {
+            (Some(v), _) if v.eq_ignore_ascii_case("no") => continue,
+            (Some(v), _) if !v.is_empty() && !v.eq_ignore_ascii_case("yes") => v.clone(),
+            (None, Some(cat)) if !cat.is_empty() => {
+                if cat.starts_with("Category:") { cat.clone() }
+                else { format!("Category:{cat}") }
+            }
+            _ => {
+                if preset.is_some() { search.clone() }
+                else if any_specified && specified.is_none() { continue; }
+                else { search.clone() }
+            }
+        };
+        let page = if keys.contains(&"commons") {
+            match &commonscat {
+                Some(cat) if specified.is_some() && !cat.is_empty() => page.clone(),
+                _ => page.clone(),
+            }
+        } else { page };
+        let label = if ctx.lang == "ja" { ja_label } else { en_label };
+        let base = if ctx.lang == "ja" { ja_base } else { en_base };
+        let href = format!("{base}{}", encode_uri_component(&page.replace(' ', "_")));
+        items.push_str(&format!(
+            "<li><a class=\"external\" href=\"{href}\" rel=\"noopener noreferrer\">{label}</a>「{}</li>",
+            esc_html(&display)));
+        // commons= と commonscat= 両指定時はカテゴリ行も出す（本家）
+        if keys.contains(&"commons") {
+            if let (Some(_), Some(cat)) = (&specified, &commonscat) {
+                if !cat.is_empty() {
+                    let cat_page = if cat.starts_with("Category:") { cat.clone() }
+                        else { format!("Category:{cat}") };
+                    items.push_str(&format!(
+                        "<li><a class=\"external\" href=\"{base}{}\" rel=\"noopener noreferrer\">{label}（カテゴリ）</a>「{}</li>",
+                        encode_uri_component(&cat_page.replace(' ', "_")),
+                        esc_html(cat.trim_start_matches("Category:"))));
+                }
+            }
+        }
+    }
+    if items.is_empty() { return String::new(); }
+    let heading = if ctx.lang == "ja" { "姉妹プロジェクト" } else { "Sister projects" };
+    let horizontal = raw_name.trim().eq_ignore_ascii_case("SisterlinksN")
+        || matches!(args.get(&["position"]), Some("left" | "center"));
+    let class = if horizontal {
+        "sister-project sister-project-horizontal"
+    } else { "sister-project" };
+    format!("<aside class=\"{class}\"><p class=\"sister-project-head\"><strong>{heading}</strong></p><ul>{items}</ul></aside>")
+}
+
+/// 継承表 s-* 系（本家 Template:S-start 一式）。
+/// s-start が表を開き、s-bef/s-ttl/s-aft が1行3セルを組み、s-end が閉じる。
+fn succession_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> Option<String> {
+    let ja = ctx.lang == "ja";
+    let rows_attr = |args: &TArgs| -> String {
+        match args.get(&["rows"]).and_then(|v| v.parse::<u32>().ok()) {
+            Some(n) if n > 1 => format!(" rowspan=\"{}\"", n.min(10)),
+            _ => String::new(),
+        }
+    };
+    let cell = |label: &str, body: &str, args: &TArgs| -> String {
+        let mut s = format!("<td{}>", rows_attr(args));
+        if !label.is_empty() {
+            s.push_str(&format!("<span class=\"succession-label\">{label}</span><br>"));
+        }
+        s.push_str(&render_inline(ctx, body));
+        s.push_str("</td>");
+        s
+    };
+    Some(match name {
+        "s-start" => "<table class=\"wikitable succession-box\"><tbody>".to_string(),
+        "s-end" => "</tbody></table>".to_string(),
+        "s-break" => "<tr class=\"succession-break\"><td colspan=\"3\"></td></tr>".to_string(),
+        "s-ref" => format!(
+            "<tr><td colspan=\"3\" class=\"succession-ref\">{}</td></tr></tbody></table>",
+            render_inline(ctx, args.pos(0).unwrap_or(""))),
+        "s-bef" => format!("<tr>{}",
+            cell(if ja { "先代" } else { "Preceded by" },
+                 args.get(&["before", "先代"]).or_else(|| args.pos(0)).unwrap_or(""), args)),
+        "s-ttl" | "s-tul" | "s-pre" => {
+            let title = args.get(&["title", "称号"]).or_else(|| args.pos(0)).unwrap_or("");
+            let years = args.get(&["years", "在位"]).or_else(|| args.pos(1)).unwrap_or("");
+            let mut body = format!("<strong>{}</strong>", render_inline(ctx, title));
+            if !years.is_empty() {
+                body.push_str(&format!("<br>{}", render_inline(ctx, years)));
+            }
+            format!("<td class=\"succession-title\"{}>{body}</td>", rows_attr(args))
+        }
+        "s-aft" => format!("{}</tr>",
+            cell(if ja { "次代" } else { "Succeeded by" },
+                 args.get(&["after", "次代"]).or_else(|| args.pos(0)).unwrap_or(""), args)),
+        "s-new" => format!("<tr>{}",
+            cell("", if ja { "新設" } else { "New title" }, args)),
+        "s-non" => {
+            let reason = args.pos(0).unwrap_or("");
+            let body = if reason.is_empty() {
+                if ja { "廃止".to_string() } else { "Abolished".to_string() }
+            } else { reason.to_string() };
+            format!("{}</tr>", cell("", &body, args))
+        }
+        "s-inc" => format!("{}</tr>",
+            cell("", if ja { "現職" } else { "Incumbent" }, args)),
+        "s-vac" => {
+            let reason = args.pos(0).unwrap_or("");
+            let label = if ja { "空位" } else { "Vacant" };
+            let body = if reason.is_empty() { label.to_string() }
+                else { format!("{label}（{reason}）") };
+            if let Some(next) = args.get(&["next"]) {
+                format!("{}</tr>", cell("", &format!("{body}<br>{next}"), args))
+            } else if let Some(last) = args.get(&["last"]) {
+                format!("<tr>{}", cell("", &format!("{body}<br>{last}"), args))
+            } else {
+                format!("<tr>{}", cell("", &body, args))
+            }
+        }
+        // 見出し系: s-hou（家）/s-reg（王朝）/s-roy/s-pol（政党）/s-off/s-gov（官職）等
+        "s-hou" | "s-reg" | "s-roy" | "s-pol" | "s-off" | "s-gov" | "s-edu"
+        | "s-ach" | "s-civ" | "s-cul" | "s-rel" | "s-sports" | "s-awd" | "s-award" => {
+            let label = match (name, ja) {
+                ("s-hou", true) => "家", ("s-hou", false) => "House",
+                ("s-reg", true) => "王朝", ("s-reg", false) => "Regnal titles",
+                ("s-roy", true) => "王族", ("s-roy", false) => "Royalty",
+                ("s-pol", true) => "政党", ("s-pol", false) => "Political party offices",
+                ("s-off", true) | ("s-gov", true) => "官職",
+                ("s-off", false) | ("s-gov", false) => "Government offices",
+                ("s-edu", true) => "学術", ("s-edu", false) => "Academic offices",
+                ("s-ach", true) => "業績", ("s-ach", false) => "Achievements",
+                ("s-civ", true) => "市民", ("s-civ", false) => "Civic offices",
+                ("s-cul", true) => "文化", ("s-cul", false) => "Cultural offices",
+                ("s-rel", true) => "宗教", ("s-rel", false) => "Religious titles",
+                ("s-sports", true) => "スポーツ", ("s-sports", false) => "Sporting positions",
+                (_, true) => "受賞", (_, false) => "Awards",
+            };
+            let arg = args.get(&["name", "title"]).or_else(|| args.pos(0)).unwrap_or("");
+            let head = if arg.is_empty() {
+                label.to_string()
+            } else {
+                format!("{label}：{}", render_inline(ctx, arg))
+            };
+            format!("<tr><th colspan=\"3\" class=\"succession-head\">{head}</th></tr>")
+        }
+        _ => return None,
+    })
+}
+
+/// 告知テンプレートの引数展開（本家形式）。base は表の告知文。
+fn ambox_arg_text(ctx: &RenderCtx, name: &str, args: &TArgs, base: &str) -> String {
+    if ctx.lang != "ja" {
+        let mut text = base.to_string();
+        if let Some(date) = args.get(&["date", "日付"]) {
+            text.push_str(&format!(" ({date})"));
+        }
+        return text;
+    }
+    let mut text = base.to_string();
+    let targets: Vec<&str> = args.positional.iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !(s.contains('年') && s.chars().count() <= 12))
+        .collect();
+    match name {
+        "要統合" if !targets.is_empty() => {
+            text = format!("このページは「{}」との統合が提案されています。議論はノートを参照してください。",
+                targets.join("」、「"));
+        }
+        "分割提案" if !targets.is_empty() => {
+            text = format!("このページの一部を「{}」に分割することが提案されています。議論はこのページのノートを参照してください。なお、分割を行う際には履歴不継承にならないように注意してください。",
+                targets.join("」、「"));
+        }
+        "改名提案" if !targets.is_empty() => {
+            text = format!("このページの名前に関して「{}」への改名が提案されています。議論はこのページのノートを参照してください。",
+                targets.join("」、「"));
+        }
+        "暫定記事名" => {
+            text = format!("このページ名「{}」は暫定的なものです。議論はノートを参照してください。",
+                ctx.title);
+        }
+        "記事名の制約" => {
+            if let Some(t) = args.get(&["title"]).or_else(|| args.pos(0)) {
+                text = format!("本来の表記は「{t}」です。この記事に付けられたページ名は技術的な制限または記事名の制約により不正確なものとなっています。");
+            }
+        }
+        "音楽著作権有効" | "URAA音楽著作権存続" => {
+            if let Some(subject) = args.pos(0) {
+                text = text.replacen("本作は", &format!("本作の{subject}は"), 1);
+            }
+        }
+        "実名" => match args.pos(0) {
+            Some("可") => {
+                let reason = args.pos(1).unwrap_or("所定の理由");
+                text = format!("本記事の実名は、{reason}のため、実名を掲載しています。");
+            }
+            Some("否") => {
+                text = "この項目では、この事件の容疑者の実名は記述しないでください。記述した場合、緊急削除の対象となります。出典に実名が含まれている場合は、その部分を伏字（○○）などに差し替えてください。".to_string();
+            }
+            _ => {}
+        },
+        "スポーツ選手の出典明記" => {
+            if let (Some(a), Some(b)) = (args.pos(0), args.pos(1)) {
+                text = format!("この{a}の{b}に関する文献や情報源が必要です。出典を明記するためにご協力をお願いします。");
+            }
+        }
+        "精度" => {
+            if let Some(point) = targets.first() {
+                text = format!("この記事の出典は、信頼できる情報源の基準に合致していないおそれがあります。特に「{point}」との指摘を受けています。そのガイドラインに合致しているか確認し、必要であれば改善して下さい。");
+            }
+        }
+        "実施予定の選挙" => {
+            if let (Some(y), Some(m), Some(d)) = (args.pos(0), args.pos(1), args.pos(2)) {
+                if y.chars().all(|c| c.is_ascii_digit()) {
+                    text = format!("この項目は、{y}年{m}月{d}日（まで）に実施が予定されている投票および選挙候補者・候補予定者・政党等について扱っています。投稿者は特に選挙期間中の投稿には細心の注意を払い、推測や予想、候補者や政党に対する主観的評価を加えないようにしてください。");
+                }
+            }
+        }
+        "翻訳直後" => {
+            text = format!("この項目「{}」は翻訳されたばかりのものです。不自然あるいは曖昧な表現などが含まれる可能性があり、このままでは読みづらいかもしれません。{}修正、加筆に協力し、現在の表現をより自然な表現にして下さる方を求めています。",
+                ctx.title,
+                args.pos(0).map(|s| format!("（原文：{s}）")).unwrap_or_default());
+        }
+        "翻訳中途" => {
+            text = format!("この項目「{}」は途中まで翻訳されたものです。{}翻訳作業に協力して下さる方を求めています。ノートページや履歴、翻訳のガイドラインも参照してください。",
+                ctx.title,
+                args.pos(0).map(|s| format!("（原文：{s}）")).unwrap_or_default());
+        }
+        "Rough translation" => {
+            if let Some(lang) = args.pos(0) {
+                text = format!("この記事は{lang}から大ざっぱに翻訳されたものであり、場合によっては不慣れな翻訳者や機械翻訳によって翻訳されたものかもしれません。翻訳を改善してくださる方を募集しています。");
+            }
+        }
+        _ => {
+            // 日付らしい第1引数は date として扱う（{{出典の明記|2019年1月}}）
+            if let Some(target) = args.pos(0) {
+                if target.contains('年') && target.chars().count() <= 12 {
+                    text.push_str(&format!("（{target}）"));
+                }
+            }
+        }
+    }
+    if args.get(&["section"]).is_some() {
+        text = text
+            .replace("この記事は", "この節は")
+            .replace("この項目は", "この節は")
+            .replace("この記事には", "この節には")
+            .replace("この項目には", "この節には")
+            .replace("この項目では", "この節では")
+            .replace("この記事の", "この節の");
+    }
+    if let Some(date) = args.get(&["date", "日付"]) {
+        text.push_str(&format!("（{date}）"));
+    }
+    text
+}
+
 fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
     let parts = ssr_split_template_parts(inner);
     let raw_name = parts.first().map(|s| s.trim().to_string()).unwrap_or_default();
@@ -1202,11 +1782,8 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             s
         }
         "clear" => "<div class=\"clear-both\"></div>".to_string(),
-        "flagicon" => {
-            let code = args.pos(0).unwrap_or("");
-            format!("<span class=\"flagicon\" title=\"{}\">{}</span>",
-                esc_html(country_name(code)), esc_html(country_name(code)))
-        }
+        "flagicon" => flagicon_html(ctx, &args,
+            raw_name.trim().eq_ignore_ascii_case("flagicon2")),
         "chem" => {
             let f = args.positional.join("");
             let mut s = String::new();
@@ -1540,11 +2117,13 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             s
         }
         "flagcountry" => {
+            // 本家 {{flagcountry|JPN}}: 旗アイコン＋国名リンク
             let country = args.pos(0).unwrap_or("");
             let name_jp = country_name(country);
             let target = args.get(&["name"]).unwrap_or(name_jp);
             let label = args.pos(1).unwrap_or(target);
-            wiki_link_html(ctx, target, label)
+            format!("{}&nbsp;{}", flagicon_html(ctx, &args, false),
+                wiki_link_html(ctx, target, label))
         }
         "party color" => {
             // 本家は色コード自体を返す（style属性内で使う）
@@ -1559,9 +2138,12 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             format!("<table class=\"wikitable election-box\"><tbody><tr><td style=\"background-color:{color};width:0.5em\"></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr></tbody></table>",
                 render_inline(ctx, party), esc_html(votes), esc_html(pct), esc_html(seats))
         }
-        "sister project" => {
-            let label = if ctx.lang == "ja" { "姉妹プロジェクト" } else { "Sister projects" };
-            format!("<div class=\"sister-project\"><strong>{label}</strong></div>")
+        "sister project" | "Commons" | "Wiktionary" | "Wikiquote" | "Wikisource"
+        | "Wikibooks" | "Wikinews" | "Wikiversity" | "Wikivoyage" | "Wikispecies" => {
+            sister_project_html(ctx, &args, &raw_name)
+        }
+        _ if name.starts_with("s-") => {
+            succession_html(ctx, &name, &args).unwrap_or_default()
         }
         "Authority control" => {
             // 典拠管理: 各データベースへのリンク表
@@ -1588,25 +2170,8 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
         }
         _ => {
             if let Some((_, tone, icon, ja, en)) = AMBOX_TEMPLATES.iter().find(|(n, ..)| *n == name) {
-                // 本家: 第1無名引数は統合先・新名等の対象であり告知文を置換しない。
-                // date= は末尾に（○年○月）、section=1 で「この記事は→この節は」
-                let mut text = if ctx.lang == "ja" { ja.to_string() } else { en.to_string() };
-                if args.get(&["section"]).is_some() {
-                    text = text.replace("この記事は", "この節は").replace("この項目は", "この節は");
-                }
-                if let Some(target) = args.pos(0) {
-                    // 日付らしい引数は date として扱う（{{出典の明記|2019年1月}}）
-                    if target.contains('年') && target.chars().count() <= 12 {
-                        text.push_str(&format!("（{target}）"));
-                    } else if ["要統合", "改名提案", "分割提案"].contains(&name.as_str()) {
-                        text.push_str(&format!("（対象：{target}）"));
-                    } else if name == "記事名の制約" {
-                        text = format!("本来の表記は「{target}」です。この記事に付けられたページ名は技術的な制限または記事名の制約により不正確なものとなっています。");
-                    }
-                }
-                if let Some(date) = args.get(&["date", "日付"]) {
-                    text.push_str(&format!("（{date}）"));
-                }
+                let base = if ctx.lang == "ja" { *ja } else { *en };
+                let text = ambox_arg_text(ctx, &name, &args, base);
                 return ambox_html_icon(ctx, tone, icon, &text);
             }
             if name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ") {
@@ -4638,6 +5203,39 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
                     - lt.matches("}}").count() as i32;
                 j += 1;
             }
+            // 同一行に連結された複数ブロックテンプレート
+            // （例: {{s-start}}{{s-bef|...}}{{s-ttl|...}}{{s-end}}）
+            if depth <= 0 && acc.ends_with("}}") {
+                let mut parts: Vec<&str> = Vec::new();
+                let mut rest = acc.as_str();
+                let mut ok = true;
+                while !rest.trim().is_empty() {
+                    let r = rest.trim_start();
+                    match ssr_template_end(r) {
+                        Some(end) if r.starts_with("{{") => {
+                            parts.push(&r[2..end - 2]);
+                            rest = &r[end..];
+                        }
+                        _ => { ok = false; break; }
+                    }
+                }
+                if ok && parts.len() > 1 && parts.iter().all(|inner| {
+                    let n = canonical_template(
+                        ssr_split_template_parts(inner).first()
+                            .map(|x| x.trim()).unwrap_or(""));
+                    is_block_template(&n) || ctx.templates.contains_key(&n)
+                }) {
+                    flush_para(&mut blocks, &mut para);
+                    flush_list(&mut blocks, &mut list_items);
+                    let html: String = parts.iter()
+                        .map(|inner| render_template(ctx, inner, true)).collect();
+                    blocks.push(Block {
+                        kind: "other", level: 0, heading_text: String::new(), html,
+                    });
+                    li = j;
+                    continue;
+                }
+            }
             if depth <= 0 && acc.ends_with("}}") {
                 let inner = &acc[2..acc.len() - 2];
                 let name = canonical_template(
@@ -6210,6 +6808,92 @@ mod render_tests {
         assert!(html.contains("ten miles (16 km)"), "{html}");
     }
 
+    #[test]
+    fn sister_project_args_expand() {
+        // 個別指定時は指定分だけ、値がページ名・commonscat・noを展開する
+        let html = render_blocks(&ctx(),
+            "{{Sisterlinks|東京|wikt=東京|commonscat=Tokyo|n=no}}\n\n本文。");
+        assert!(html.contains("ja.wiktionary.org/wiki/%E6%9D%B1%E4%BA%AC"), "{html}");
+        assert!(html.contains("commons.wikimedia.org/wiki/Category%3ATokyo"), "{html}");
+        assert!(!html.contains("wikinews"), "{html}");
+        assert!(html.contains("姉妹プロジェクト"), "{html}");
+        // 引数なしは主要プロジェクトへ記事名でリンク
+        let html = render_blocks(&ctx(), "{{sister project}}\n\n本文。");
+        assert!(html.contains("ja.wikiquote.org"), "{html}");
+        assert!(html.contains("wikidata.org"), "{html}");
+        // 横長版と個別テンプレート
+        let html = render_blocks(&ctx(), "{{SisterlinksN|東京}}\n\n本文。");
+        assert!(html.contains("sister-project-horizontal"), "{html}");
+        let html = render_blocks(&ctx(), "{{Commons|Category:Tokyo}}\n\n本文。");
+        assert!(html.contains("commons.wikimedia.org"), "{html}");
+        assert!(!html.contains("wiktionary"), "{html}");
+    }
+
+    #[test]
+    fn succession_s_start_to_s_end_bundles() {
+        let body = "{{s-start}}\n{{s-hou|徳川家}}\n{{s-bef|before=[[徳川家康]]}}\n\
+            {{s-ttl|title=征夷大将軍|years=1603年–1605年}}\n{{s-aft|after=徳川秀忠}}\n\
+            {{s-bef|新設}}\n{{s-ttl|title=内大臣|years=1603年}}\n{{s-inc}}\n{{s-end}}\n\n本文。";
+        let html = render_blocks(&ctx(), body);
+        assert!(html.contains("succession-box"), "{html}");
+        assert!(html.contains("先代") && html.contains("次代"), "{html}");
+        assert!(html.contains("征夷大将軍") && html.contains("1603年–1605年"), "{html}");
+        assert!(html.contains("家：徳川家"), "{html}");
+        assert!(html.contains("現職"), "{html}");
+        assert_eq!(html.matches("<tr>").count() + html.matches("<tr ").count(), 3, "{html}");
+        // 同一行連結でも束ねる
+        let html = render_blocks(&ctx(),
+            "{{s-start}}{{s-new}}{{s-ttl|title=称号|years=2000年}}{{s-non}}{{s-end}}\n\n本文。");
+        assert!(html.contains("新設") && html.contains("廃止"), "{html}");
+        assert!(!html.contains("template-missing"), "{html}");
+    }
+
+    #[test]
+    fn flagicon_renders_flag_image() {
+        // 本番ファイルが無ければCommons公式Special:FilePath
+        let html = render_blocks(&ctx(), "{{flagicon|JPN}} 日本。");
+        assert!(html.contains("Special:FilePath/Flag_of_Japan.svg"), "{html}");
+        assert!(html.contains("alt=\"日本の旗\""), "{html}");
+        // 本番国旗ファイルがあれば自前ホスト優先（韓国=韓国国旗.png）
+        let mut c = ctx();
+        c.files = vec![SsrFile {
+            filename: "韓国国旗.png".into(), caption: String::new(),
+            url: "/blobs/files/韓国国旗.png".into(), width: None, height: None,
+            placement: String::new(),
+        }];
+        let html = render_blocks(&c, "{{flagicon|KOR}} 韓国。");
+        assert!(html.contains("/blobs/files/韓国国旗.png"), "{html}");
+        // flagcountryは旗＋国名リンク、未知コードは壊れた画像にしない
+        let html = render_blocks(&ctx(), "{{flagcountry|FRA}}");
+        assert!(html.contains("Flag_of_France.svg") && html.contains(">フランス</a>"), "{html}");
+        let html = render_blocks(&ctx(), "{{flagicon|XXX}}");
+        assert!(!html.contains("<img"), "{html}");
+        assert!(html.contains("flagicon-fallback"), "{html}");
+        // wanted_file_namesが本番国旗候補を拾う
+        let names = wanted_file_names("{{flagicon|KOR}}{{flagcountry|日本}}");
+        assert!(names.iter().any(|n| n == "韓国国旗.png"), "{names:?}");
+        assert!(names.iter().any(|n| n == "日本国旗.png"), "{names:?}");
+    }
+
+    #[test]
+    fn ambox_args_match_honke_forms() {
+        let html = render_blocks(&ctx(), "{{要統合|対象記事}}\n\n本文。");
+        assert!(html.contains("「対象記事」との統合が提案されています"), "{html}");
+        let html = render_blocks(&ctx(), "{{改名提案|新名称}}\n\n本文。");
+        assert!(html.contains("「新名称」への改名が提案されています"), "{html}");
+        let html = render_blocks(&ctx(), "{{暫定記事名}}\n\n本文。");
+        assert!(html.contains("このページ名「テスト」は暫定的なもの"), "{html}");
+        let html = render_blocks(&ctx(), "{{実名|否}}\n\n本文。");
+        assert!(html.contains("実名は記述しないでください"), "{html}");
+        let html = render_blocks(&ctx(), "{{出典の明記|section=1}}\n\n本文。");
+        assert!(html.contains("この節は"), "{html}");
+        // 本家照合済み文面の代表例
+        let html = render_blocks(&ctx(), "{{中立的な観点}}\n\n本文。");
+        assert!(html.contains("中立的な観点に基づく疑問が提出されているか、議論中です"), "{html}");
+        let html = render_blocks(&ctx(), "{{削除依頼}}\n\n本文。");
+        assert!(html.contains("削除の方針に従って"), "{html}");
+    }
+
 }
 
 /// カテゴリページ情報（act_get_article と SSR で共用、派生インデックス利用）。
@@ -6356,6 +7040,20 @@ fn wanted_file_names(body: &str) -> Vec<String> {
             || inner.starts_with("画像:") {
             let name = inner.split('|').next().unwrap_or("");
             push(name, &mut out);
+        }
+    }
+    // {{flagicon|JPN}} / {{flagcountry|日本}} の本番国旗ファイル候補
+    for pat in ["{{flagicon|", "{{flagicon2|", "{{flagcountry|", "{{flag|"] {
+        let lower = body.to_lowercase();
+        let mut from = 0;
+        while let Some(rel) = lower[from..].find(pat) {
+            let at = from + rel + pat.len();
+            let value: String = body[at..].chars()
+                .take_while(|c| *c != '|' && *c != '}' && *c != '\n').collect();
+            for cand in flag_local_candidates(value.trim()) {
+                push(&cand, &mut out);
+            }
+            from = at;
         }
     }
     for key in ["|画像=", "|image=", "|国旗=", "|image_flag=", "|画像2=", "|image2="] {
