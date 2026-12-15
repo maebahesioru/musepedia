@@ -3891,12 +3891,99 @@ fn animanga_html(ctx: &RenderCtx, module: &str, args: &TArgs) -> String {
     s
 }
 
+
+/// 数値を3桁区切りへ。
+fn fmt_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(','); }
+        out.push(c);
+    }
+    out
+}
+
+/// 基礎情報 都道府県のデータ自動入力（本家: 読み仮名・座標・面積・人口・
+/// 知事などが自動入力）。引数で明示された値は上書きしない。
+fn prefecture_autofill(ctx: &RenderCtx, args: &TArgs) -> TArgs {
+    let mut out = args.clone();
+    let name = args.get(&["都道府県名", "名前", "name"])
+        .map(|v| plain_field_text(v))
+        .unwrap_or_else(|| ctx.title.clone());
+    let Some((idx, data)) = PREFECTURE_DATA.iter().enumerate()
+        .find(|(_, d)| d.0 == name.trim()) else {
+        return out;
+    };
+    let (_, reading, region, capital, area, pop, governor, lat, lon, adjacent)
+        = *data;
+    let code_no = idx + 1;
+    // 全国地方公共団体コード（5桁＋検査数字）
+    let digits = [code_no / 10, code_no % 10, 0, 0, 0];
+    let weighted: usize = digits.iter().zip([6, 5, 4, 3, 2])
+        .map(|(d, w)| d * w).sum();
+    let mut check = 11 - (weighted % 11);
+    if check >= 10 { check -= 10; }
+    let fill = |out: &mut TArgs, key: &str, value: String| {
+        if out.get(&[key]).is_none() {
+            out.named.push((key.to_string(), value));
+        }
+    };
+    fill(&mut out, "よみがな", reading.to_string());
+    fill(&mut out, "国", "{{flagicon|日本}} [[日本]]".to_string());
+    fill(&mut out, "地方", format!("[[{region}]]"));
+    fill(&mut out, "コード",
+         format!("{:02}000-{check}", code_no));
+    fill(&mut out, "ISO 3166-2", format!("JP-{code_no:02}"));
+    if out.get(&["面積値"]).is_none() {
+        fill(&mut out, "面積",
+             format!("'''{}'''km²", {
+                 let whole = area.trunc() as u64;
+                 format!("{}.{:02}", fmt_thousands(whole),
+                         ((area - whole as f64) * 100.0).round() as u64)
+             }));
+    }
+    if out.get(&["人口", "人口値"]).is_none() {
+        fill(&mut out, "総人口",
+             format!("'''{}'''人（2020年国勢調査）", fmt_thousands(pop)));
+    }
+    if out.get(&["人口密度値"]).is_none() {
+        fill(&mut out, "人口密度",
+             format!("'''{}'''人/km²",
+                     fmt_thousands((pop as f64 / area).round() as u64)));
+    }
+    fill(&mut out, "隣接都道府県",
+         adjacent.split('、')
+             .map(|n| format!("[[{n}]]")).collect::<Vec<_>>().join("、"));
+    fill(&mut out, "知事", format!("[[{governor}]]"));
+    // 所在地: 県庁所在地＋座標（明示所在地に座標が無ければ補う）
+    let coord = format!("{{{{coord|{lat}|{lon}|display=inline}}}}");
+    match out.named.iter_mut().rev()
+        .find(|(k, _)| k == "所在地" || k == "県庁所在地") {
+        Some((_, v)) if !v.trim().is_empty() => {
+            if !v.contains("coord") && !v.contains("北緯") {
+                v.push_str(&format!("<br>{coord}"));
+            }
+        }
+        _ => {
+            out.named.push(("所在地".to_string(),
+                            format!("[[{capital}]]<br>{coord}")));
+        }
+    }
+    out
+}
+
 /// Infobox描画（ラベル変換・順序・軍事紛争2列対比・画像）。
 fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     // animangaモジュールは本家構造で描画（連続モジュールは1箱へ結合）
     if let Some(module) = name.strip_prefix("Infobox animanga/") {
         return animanga_html(ctx, module, args);
     }
+    // 都道府県は本家どおりデータ自動入力（明示引数が優先）
+    let owned_args;
+    let args = if name == "Infobox都道府県" && ctx.lang == "ja" {
+        owned_args = prefecture_autofill(ctx, args);
+        &owned_args
+    } else { args };
     let heading = args.get(&["conflict", "title", "名前", "名称", "題名", "name",
             "日本語国名", "略名", "氏名", "都道府県名", "島名", "番組名", "作品名",
             "空港名", "駅名", "路線名", "大学名", "校名", "社名", "党名", "人名", "城名"])
@@ -3953,6 +4040,14 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                     format!(" style=\"--infobox-tint:{c}\"")),
                 None => ("infobox-title", String::new()),
             };
+            // 都道府県: 読み仮名は見出しの上に小さく（本家 基礎情報 都道府県）
+            if name == "Infobox都道府県" {
+                if let Some(reading) = args.get(&["よみがな", "読み仮名"]) {
+                    s.push_str(&format!(
+                        "<tr><td colspan=\"{cols}\" class=\"infobox-subheader infobox-prefecture-reading\">{}</td></tr>",
+                        render_inline(ctx, reading)));
+                }
+            }
             s.push_str(&format!(
                 "<tr><th colspan=\"{cols}\" class=\"{cls}\"{style}>{}</th></tr>",
                 render_inline(ctx, &heading)));
@@ -3989,7 +4084,8 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
             }
         }
         // 副見出し（原語表記・原題・英文名・ふりがな等）は見出し直下
-        if let Some(sub) = args.get(&["原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな", "ja_kanji"]) {
+        if let Some(sub) = args.get(&["原語表記", "orig_title", "原題", "英文名", "english_name", "ふりがな", "よみがな", "ja_kanji"])
+            .filter(|_| name != "Infobox都道府県") {
             if sub.trim() != heading.trim() {
                 s.push_str(&format!("<tr><td colspan=\"{cols}\" class=\"infobox-subheader\">{}</td></tr>", render_inline(ctx, sub)));
             }
@@ -4055,7 +4151,7 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     }
     // 画像（image/画像、image2/画像2、Chembox ImageFile、ロゴ）
     for (img_keys, cap_keys) in [
-        (&["image", "画像", "ImageFile", "image_file", "symbol", "位置画像"][..],
+        (&["image", "画像", "ImageFile", "image_file", "symbol"][..],
          &["caption", "説明", "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説", "ImageCaption"][..]),
         (&["image2", "画像2", "ImageFile2", "logo", "ロゴ"][..],
          &["caption2", "説明2", "画像説明2", "ロゴ説明", "ImageCaption2"][..]),
@@ -4123,6 +4219,14 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                         "<tr><td colspan=\"2\">{html}</td></tr>"));
                 }
             }
+        }
+    }
+    // 都道府県の位置画像は箱の最下部（本家）
+    if name == "Infobox都道府県" {
+        if let Some(pos_image) = args.get(&["位置画像"]) {
+            s.push_str(&format!(
+                "<tr><td colspan=\"{cols}\" class=\"infobox-image\">{}</td></tr>",
+                render_inline(ctx, pos_image)));
         }
     }
     if let Some(below) = args.get(&["below", "下部", "footnote", "脚注"]) {
@@ -4632,10 +4736,34 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             fields.push(("死没".to_string(), death.join("<br>"), death_i));
         }
     }
-    // 国・都道府県等の構造化（政府の肩書/氏名、面積・人口の統計合成）
-    if ["Infobox国", "Infobox歴史的国家", "Infobox都道府県", "Infobox市区町村"]
-        .contains(&name) {
+    // 国・都道府県等の構造化（政府の肩書/氏名、面積・人口の統計合成）。
+    // 都道府県は本家形式（面積・総人口・人口密度の直接行）なので統計合成しない。
+    if ["Infobox国", "Infobox歴史的国家", "Infobox市区町村"].contains(&name) {
         fields = structure_country_fields(fields, &ctx.lang);
+    }
+    if name == "Infobox都道府県" {
+        // 区分は木/花/鳥ラベルと庁名に使うだけで行には出さない（本家）
+        fields.retain(|(k, _, _)| k != "区分");
+        // シンボル名＋歌など → ラベルがシンボル名の行
+        let sym = fields.iter().position(|(k, _, _)| k == "シンボル名")
+            .map(|i| fields.remove(i));
+        if let Some((_, sym_label, sym_i)) = sym {
+            if let Some(pos) = fields.iter().position(|(k, _, _)| k == "歌など") {
+                let (_, song, _) = fields.remove(pos);
+                fields.push((format!("シンボルラベル:{}", plain_field_text(&sym_label)),
+                             song, sym_i));
+            }
+        }
+        // 旧形式の人口→総人口、面積値/人口値→面積/総人口へ寄せる
+        for (k, _, _) in fields.iter_mut() {
+            match k.as_str() {
+                "人口" => *k = "総人口".to_string(),
+                "面積値" => *k = "面積".to_string(),
+                "人口値" => *k = "総人口".to_string(),
+                "人口密度値" => *k = "人口密度".to_string(),
+                _ => {}
+            }
+        }
     }
     // 言語: fam1〜fam15 を系統の階段表示へ合成（本家 Infobox language）
     if name == "Infobox言語" {
@@ -4669,7 +4797,8 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
     // 順序表で安定ソート
     let rank = |k: &str| {
         // 肩書ラベル行は政体の直後、統計（年）行は統計:人口の位置に置く
-        let probe = if k.starts_with("肩書ラベル:") { "政体" }
+        let probe = if k.starts_with("シンボルラベル:") { "シンボル名" }
+            else if k.starts_with("肩書ラベル:") { "政体" }
             else if k.starts_with("統計:人口") { "統計:人口" }
             else if k.starts_with("統計:面積") { "統計:面積" }
             else { k };
@@ -4765,6 +4894,23 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             "Language family".to_string()
         } else if k.contains("肩書ラベル:") {
             k.trim_start_matches("肩書ラベル:").to_string()
+        } else if let Some(rest) = k.strip_prefix("シンボルラベル:") {
+            rest.to_string()
+        } else if name == "Infobox都道府県"
+            && ["木", "花", "鳥"].contains(&k.as_str()) {
+            // 本家: 都の木・道の花・府の鳥・県の木（区分で変わる）
+            let division = args.get(&["区分"]).map(plain_field_text)
+                .unwrap_or_else(|| {
+                    ["都", "道", "府", "県"].iter()
+                        .find(|s| ctx.title.ends_with(**s))
+                        .map(|s| s.to_string())
+                        .unwrap_or_else(|| "県".to_string())
+                });
+            format!("{division}の{k}")
+        } else if name == "Infobox都道府県" && k == "コード" {
+            "団体コード".to_string()
+        } else if name == "Infobox都道府県" && k == "ISO 3166-2" {
+            "ISO 3166-2:JP".to_string()
         } else {
             INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
                 .map(|(_, l)| l.to_string()).unwrap_or(k)
@@ -4805,6 +4951,18 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
 
 /// 国・都道府県の帯見出し判定。フィールドキーから所属節を返す。
 fn country_section_of(name: &str, key: &str, title: &str, lang: &str) -> Option<String> {
+    // 都道府県の帯は県庁のみ（面積・人口は帯なし直接行が本家形式）
+    if name == "Infobox都道府県" {
+        if ["知事", "所在地", "県庁所在地", "郵便番号", "法人番号"].contains(&key) {
+            return Some(if ["都", "道", "府", "県"].iter()
+                .any(|s| title.ends_with(s)) {
+                format!("{title}庁")
+            } else {
+                "都道府県庁".to_string()
+            });
+        }
+        return None;
+    }
     const GOV: &[&str] = &["政体", "government_type", "政府", "元首", "首相", "大統領",
         "国王", "天皇", "指導者", "最高指導者", "国家元首"];
     const AREA: &[&str] = &["面積", "area_km2", "area_total_km2", "水面積率",
@@ -6973,11 +7131,35 @@ mod render_tests {
         c.title = "東京都".into();
         let html = render_blocks(&c,
             "{{基礎情報 都道府県|都道府県名=東京都|区分=都|面積=2,199.94km²|人口=14,295,440人|人口密度=6,498人/km²|知事=小池百合子|所在地=新宿区}}\n\n本文。");
-        assert!(html.contains(">面積<"), "{html}");
-        assert!(html.contains(">人口<"), "{html}");
+        // 本家形式: 読み仮名が見出し上、国/地方/団体コード/ISO/面積/
+        // 総人口/人口密度/隣接の直接行、帯は東京都庁のみ
+        assert!(html.contains("infobox-prefecture-reading\">とうきょうと<"), "{html}");
         assert!(html.contains(">東京都庁<"), "{html}");
-        assert!(html.contains("<th scope=\"row\">統計</th><td>2,199.94km²</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">面積</th><td>2,199.94km²</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">総人口</th><td>14,295,440人</td>"), "{html}");
         assert!(html.contains("<th scope=\"row\">知事</th><td>小池百合子</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">団体コード</th><td>13000-1</td>"), "{html}");
+        assert!(html.contains("<th scope=\"row\">ISO 3166-2:JP</th><td>JP-13</td>"), "{html}");
+        assert!(html.contains("関東地方"), "{html}");
+        assert!(html.contains("北緯35.69度"), "{html}");
+        assert_eq!(html.matches("総人口").count(), 1, "{html}");
+        // 自動入力のみ（都道府県名だけ）でも全項目が入る
+        let mut c = ctx();
+        c.title = "北海道".into();
+        let html = render_blocks(&c,
+            "{{基礎情報 都道府県|都道府県名=北海道|区分=道|木=エゾマツ|花=ハマナス|鳥=タンチョウ}}\\n\\n本文。");
+        for text in ["ほっかいどう", ">地方<", "01000-6", "JP-01",
+                     "83,424.31", "5,224,614", "2020年国勢調査",
+                     "鈴木直道", "札幌市", "青森県", "道の木", "道の花",
+                     "道の鳥", "北海道庁"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        // 明示引数は自動入力で上書きされない
+        let html = render_blocks(&c,
+            "{{基礎情報 都道府県|都道府県名=北海道|知事=別人|面積=1km²}}\\n\\n本文。");
+        assert!(html.contains("別人"), "{html}");
+        assert!(!html.contains("鈴木直道"), "{html}");
+        assert!(html.contains("<td>1km²</td>"), "{html}");
     }
 
     #[test]

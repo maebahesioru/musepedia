@@ -1339,3 +1339,8 @@ header {
     background: color-mix(in srgb, #eeeeff 24%, var(--bg)); color: var(--text);
   }
 }
+
+/* 都道府県Infoboxの読み仮名（見出し上） */
+.mw-parser-output.ssr-body table.infobox .infobox-prefecture-reading {
+  background: transparent; font-size: 0.85em; padding-bottom: 0;
+}
