@@ -175,6 +175,7 @@ fn is_block_template(name: &str) -> bool {
             "quote", "cquote", "Multiple issues", "clear", "coord"]
             .contains(&name)
         || name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ")
+        || AMBOX_TEMPLATES.iter().any(|(n, ..)| *n == name)
 }
 
 /// 内部リンク1件のHTML（赤リンク判定付き）。
@@ -1864,7 +1865,8 @@ fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
                     let kind = if HATNOTE_TEMPLATES.contains(&name.as_str()) {
                         "hatnote"
                     } else if name == "告知" || name == "要出典"
-                        || name.ends_with("-stub") || name == "Stub" {
+                        || name.ends_with("-stub") || name == "Stub"
+                        || AMBOX_TEMPLATES.iter().any(|(n, ..)| *n == name) {
                         "ambox"
                     } else { "other" };
                     blocks.push(Block {
