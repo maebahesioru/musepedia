@@ -3868,7 +3868,10 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
                 .filter(|a| a.page_type != "redirect"
                     && a.categories.iter().any(|(n, _)| n == &cat_name))
                 .collect();
-            if !members.is_empty() || snap.derived.categories.contains(&cat_name) {
+            let known = !members.is_empty() || snap.derived.categories.contains(&cat_name)
+                || snap.arts.iter().any(|a| a.title == format!("カテゴリ:{cat_name}")
+                    || parent_categories_from_body(&a.body).iter().any(|n| n == &cat_name));
+            if known {
                 let mut items = String::new();
                 for a in members.iter().take(200) {
                     items.push_str(&format!(
