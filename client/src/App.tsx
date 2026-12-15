@@ -2962,18 +2962,19 @@ function enhanceMaps(root: HTMLElement, lang: string) {
  * 本文中の出典番号 [1] にマウスを合わせる／フォーカスすると、
  * 脚注一覧の該当項目をポップアップ表示する。タッチ端末では
  * 1回目のタップでポップアップ、2回目で脚注一覧へ移動する。
+ * 本文HTMLはSSR→React描画で差し替わるため、要素への直接リスナーではなく
+ * document へのイベント委譲で一度だけ設置する（再マウントでも生き残る）。
  */
-function enhanceReferencePopups(root: HTMLElement): (() => void)[] {
-  const anchors = Array.from(
-    root.querySelectorAll<HTMLAnchorElement>('sup.reference a[href^="#cite_note-"]'),
-  );
-  if (anchors.length === 0) return [];
+let referencePopupInstalled = false;
+function enhanceReferencePopups(_root: HTMLElement): (() => void)[] {
+  if (referencePopupInstalled) return [];
+  referencePopupInstalled = true;
   const popup = document.createElement("div");
   popup.className = "reference-popup";
   popup.setAttribute("role", "tooltip");
-  popup.id = `reference-popup-${Math.random().toString(36).slice(2, 9)}`;
+  popup.id = "reference-popup";
   popup.hidden = true;
-  root.appendChild(popup);
+  document.body.appendChild(popup);
   let shownFor: HTMLAnchorElement | null = null;
   let hideTimer: number | undefined;
   const cancelHide = () => {
@@ -3002,7 +3003,6 @@ function enhanceReferencePopups(root: HTMLElement): (() => void)[] {
     shownFor?.removeAttribute("aria-describedby");
     shownFor = anchor;
     anchor.setAttribute("aria-describedby", popup.id);
-    // 位置決め: アンカー直下、画面下端に近ければ直上、左右は画面内に収める
     const rect = anchor.getBoundingClientRect();
     const pw = popup.offsetWidth;
     const ph = popup.offsetHeight;
@@ -3012,53 +3012,41 @@ function enhanceReferencePopups(root: HTMLElement): (() => void)[] {
     popup.style.left = `${left}px`;
     popup.style.top = `${top}px`;
   };
-  const cleanups: (() => void)[] = [() => { hide(); popup.remove(); }];
-  for (const anchor of anchors) {
-    const onEnter = () => show(anchor);
-    const onLeave = () => scheduleHide();
-    const onFocus = () => show(anchor);
-    const onBlur = () => scheduleHide();
-    const onClick = (e: MouseEvent) => {
-      if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
-        e.preventDefault();
-        show(anchor);
-      } else {
-        hide();
-      }
-    };
-    anchor.addEventListener("mouseenter", onEnter);
-    anchor.addEventListener("mouseleave", onLeave);
-    anchor.addEventListener("focus", onFocus);
-    anchor.addEventListener("blur", onBlur);
-    anchor.addEventListener("click", onClick);
-    cleanups.push(() => {
-      anchor.removeEventListener("mouseenter", onEnter);
-      anchor.removeEventListener("mouseleave", onLeave);
-      anchor.removeEventListener("focus", onFocus);
-      anchor.removeEventListener("blur", onBlur);
-      anchor.removeEventListener("click", onClick);
-    });
-  }
+  const anchorOf = (e: Event): HTMLAnchorElement | null =>
+    (e.target as Element | null)?.closest?.('sup.reference a[href^="#cite_note-"]') as HTMLAnchorElement | null;
+  document.addEventListener("mouseover", (e) => {
+    const anchor = anchorOf(e);
+    if (anchor) { if (shownFor !== anchor) show(anchor); else cancelHide(); }
+    else if (!popup.contains(e.target as Node) && !popup.hidden) scheduleHide();
+  });
+  document.addEventListener("focusin", (e) => {
+    const anchor = anchorOf(e);
+    if (anchor) show(anchor);
+  });
+  document.addEventListener("focusout", (e) => {
+    if (anchorOf(e)) scheduleHide();
+  });
+  document.addEventListener("click", (e) => {
+    const anchor = anchorOf(e);
+    if (!anchor) return;
+    if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
+      e.preventDefault();
+      show(anchor);
+    } else {
+      hide();
+    }
+  });
   popup.addEventListener("mouseenter", cancelHide);
   popup.addEventListener("mouseleave", scheduleHide);
-  const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") hide(); };
-  const onScroll = () => { if (!popup.hidden) hide(); };
-  const onPointerDown = (e: PointerEvent) => {
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+  window.addEventListener("scroll", () => { if (!popup.hidden) hide(); }, { capture: true, passive: true });
+  window.addEventListener("resize", () => { if (!popup.hidden) hide(); });
+  document.addEventListener("pointerdown", (e) => {
     if (popup.hidden) return;
     const t = e.target as Node;
     if (!popup.contains(t) && shownFor !== t && !shownFor?.contains(t)) hide();
-  };
-  document.addEventListener("keydown", onKey);
-  window.addEventListener("scroll", onScroll, { capture: true, passive: true });
-  window.addEventListener("resize", onScroll);
-  document.addEventListener("pointerdown", onPointerDown);
-  cleanups.push(() => {
-    document.removeEventListener("keydown", onKey);
-    window.removeEventListener("scroll", onScroll, { capture: true });
-    window.removeEventListener("resize", onScroll);
-    document.removeEventListener("pointerdown", onPointerDown);
   });
-  return cleanups;
+  return [];
 }
 
 /**
