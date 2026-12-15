@@ -260,6 +260,26 @@ mark {
   border-radius: 2px;
 }
 
+/* ---- Reference popup (出典番号ホバー時のポップアップ) ---- */
+.reference-popup {
+  position: fixed;
+  z-index: 60;
+  width: min(22rem, calc(100vw - 1rem));
+  max-height: min(40dvh, 16rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.625rem 0.75rem;
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.22);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.reference-popup[hidden] { display: none; }
+
 /* ---- Sticky header shrink + left TOC ---- */
 header {
   transition: min-height 0.2s ease, padding-block 0.2s ease,
@@ -887,7 +907,15 @@ header {
 .mw-parser-output.ssr-body .timeline li { position: relative; margin: 0.35em 0; }
 .mw-parser-output.ssr-body .timeline-when { font-weight: 700; margin-right: 0.5em; }
 .mw-parser-output.ssr-body .graph { margin: 0.5em 0 1em; max-width: 100%; }
-.mw-parser-output.ssr-body .graph svg { max-width: 100%; height: auto; }
+/* SVGに実寸が無いと本文幅いっぱいに拡大され数値・ラベルが巨大化する。
+   幅はviewBox実寸（棒・折れ線420px／円220px）を上限にし、狭い画面では縮む */
+.mw-parser-output.ssr-body .graph svg { width: 420px; max-width: 100%; height: auto; }
+.mw-parser-output.ssr-body .graph svg.graph-pie { width: 220px; }
+/* ラベル・数値・軸はテーマ色（ダークで黒文字が同化しないよう固定色にしない） */
+.mw-parser-output.ssr-body .graph text { fill: var(--text); }
+.mw-parser-output.ssr-body .graph .graph-axis { stroke: var(--dim); }
+.mw-parser-output.ssr-body .graph .graph-line { stroke: var(--accent); }
+.mw-parser-output.ssr-body .graph .graph-point { fill: var(--accent); }
 .mw-parser-output.ssr-body .graph-title { font-weight: 700; margin-bottom: 0.3em; }
 .mw-parser-output.ssr-body .graph-legend { list-style: none; margin: 0.3em 0; font-size: 0.92em; }
 .mw-parser-output.ssr-body .graph-swatch {

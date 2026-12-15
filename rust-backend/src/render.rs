@@ -1806,7 +1806,7 @@ fn graph_html(ctx: &RenderCtx, args: &TArgs, kind_from_name: &str) -> String {
                 (value / total * 100.0).round() as i64));
         }
         s.push_str(&format!(
-            "<svg viewBox=\"0 0 220 220\" role=\"img\" aria-label=\"{}\">{paths}</svg><ul class=\"graph-legend\">{legend}</ul>",
+            "<svg class=\"graph-pie\" width=\"220\" height=\"220\" viewBox=\"0 0 220 220\" role=\"img\" aria-label=\"{}\">{paths}</svg><ul class=\"graph-legend\">{legend}</ul>",
             esc_html(title)));
     } else {
         let max = points.iter().map(|p| p.1).fold(0.0f64, f64::max);
@@ -1826,22 +1826,22 @@ fn graph_html(ctx: &RenderCtx, args: &TArgs, kind_from_name: &str) -> String {
             } else {
                 line_points.push(format!("{cx:.1},{:.1}", 200.0 - h));
                 shapes.push_str(&format!(
-                    "<circle cx=\"{cx:.1}\" cy=\"{:.1}\" r=\"4\" fill=\"#3366cc\" />",
+                    "<circle cx=\"{cx:.1}\" cy=\"{:.1}\" r=\"4\" class=\"graph-point\" />",
                     200.0 - h));
             }
             labels.push_str(&format!(
-                "<text x=\"{cx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"11\" fill=\"#202122\">{}</text>\
-                 <text x=\"{cx:.1}\" y=\"216\" text-anchor=\"middle\" font-size=\"11\" fill=\"#202122\">{}</text>",
+                "<text x=\"{cx:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"11\">{}</text>\
+                 <text x=\"{cx:.1}\" y=\"216\" text-anchor=\"middle\" font-size=\"11\">{}</text>",
                 192.0 - h, fmt_num(*value), esc_html(label)));
         }
         let line = if kind == "line" && line_points.len() > 1 {
-            format!("<polyline points=\"{}\" fill=\"none\" stroke=\"#3366cc\" stroke-width=\"2.5\" />",
+            format!("<polyline points=\"{}\" fill=\"none\" class=\"graph-line\" stroke-width=\"2.5\" />",
                 line_points.join(" "))
         } else { String::new() };
         s.push_str(&format!(
-            "<svg viewBox=\"0 0 420 240\" role=\"img\" aria-label=\"{}\">\
-             <line x1=\"40\" y1=\"200\" x2=\"400\" y2=\"200\" stroke=\"#54595d\" />\
-             <line x1=\"40\" y1=\"30\" x2=\"40\" y2=\"200\" stroke=\"#54595d\" />\
+            "<svg width=\"420\" height=\"240\" viewBox=\"0 0 420 240\" role=\"img\" aria-label=\"{}\">\
+             <line x1=\"40\" y1=\"200\" x2=\"400\" y2=\"200\" class=\"graph-axis\" />\
+             <line x1=\"40\" y1=\"30\" x2=\"40\" y2=\"200\" class=\"graph-axis\" />\
              {line}{shapes}{labels}</svg>",
             esc_html(title)));
     }
@@ -2965,6 +2965,10 @@ mod render_tests {
         assert!(html.contains("infobox-title"), "{html}");
         assert!(html.contains("timeline-when"), "{html}");
         assert!(html.contains("<svg"), "{html}");
+        // Graph SVGは実寸付き（本文幅へ拡大して数値が巨大化しない）で、
+        // ラベル色は固定の黒にしない（ダークモードで同化する）。
+        assert!(html.contains("width=\"420\" height=\"240\""), "{html}");
+        assert!(!html.contains("#202122"), "{html}");
         assert!(html.contains("tile.openstreetmap.de"), "{html}");
         assert!(html.contains("OpenStreetMap contributors"), "{html}");
     }

@@ -4748,7 +4748,7 @@ mod ssr_tests {
             assert!(html.contains("<svg"), "{name}: {html}");
             assert!(!html.contains("template-missing"), "{name}: {html}");
         }
-        assert_eq!(AMBOX_TEMPLATES.len(), 130);
+        assert_eq!(AMBOX_TEMPLATES.len(), 131);
     }
 
     #[test]
