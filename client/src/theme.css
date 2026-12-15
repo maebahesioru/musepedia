@@ -972,6 +972,7 @@ header {
 .mw-parser-output.ssr-body table.infobox .infobox-header {
   background: var(--surface-2); text-align: center; width: auto;
 }
+.mw-parser-output.ssr-body table.infobox .infobox-subheader { text-align: center; }
 .mw-parser-output.ssr-body table.infobox .infobox-image { text-align: center; }
 .mw-parser-output.ssr-body table.infobox .infobox-image img {
   display: block; margin: 0 auto; max-width: 100%; height: auto;
@@ -1346,5 +1347,5 @@ header {
 
 /* 都道府県Infoboxの読み仮名（見出し上） */
 .mw-parser-output.ssr-body table.infobox .infobox-prefecture-reading {
-  background: transparent; font-size: 0.85em; padding-bottom: 0;
+  background: transparent; font-size: 0.85em; padding-bottom: 0; text-align: center;
 }
