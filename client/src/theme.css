@@ -948,13 +948,12 @@ header {
 .mw-parser-output.ssr-body .toc li { margin: 0.15em 0; }
 .mw-parser-output.ssr-body .tocnumber { color: var(--dim); margin-right: 0.35em; }
 /* 年表・グラフ・地図・数式 */
-.mw-parser-output.ssr-body .timeline { margin: 0.5em 0 1em; }
-.mw-parser-output.ssr-body .timeline ol {
-  list-style: none; margin: 0.3em 0 0.3em 0.4em; padding-left: 1.1em;
-  border-left: 2px solid var(--border);
+/* 年表はシンプルな表形式（時代｜内容）。色はテーマ変数でダークでも読める */
+.mw-parser-output.ssr-body table.timeline { margin: 0.5em 0 1em; max-width: 100%; }
+.mw-parser-output.ssr-body table.timeline caption { text-align: left; }
+.mw-parser-output.ssr-body table.timeline .timeline-when {
+  font-weight: 700; white-space: nowrap; background: var(--surface-2);
 }
-.mw-parser-output.ssr-body .timeline li { position: relative; margin: 0.35em 0; }
-.mw-parser-output.ssr-body .timeline-when { font-weight: 700; margin-right: 0.5em; }
 .mw-parser-output.ssr-body .graph { margin: 0.5em 0 1em; max-width: 100%; }
 /* SVGに実寸が無いと本文幅いっぱいに拡大され数値・ラベルが巨大化する。
    幅はviewBox実寸（棒・折れ線420px／円220px）を上限にし、狭い画面では縮む */

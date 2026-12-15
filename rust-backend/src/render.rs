@@ -1738,12 +1738,18 @@ fn military_rows_html(ctx: &RenderCtx, rows: &[InfoboxRow]) -> String {
     s
 }
 
-/// Timeline（年表）: 左縦線＋マーカーのHTMLリスト。
+/// Timeline（年表）: シンプルな表形式（時代｜内容の2列 wikitable）。
 fn timeline_html(ctx: &RenderCtx, args: &TArgs) -> String {
     let data = args.get(&["data"]).map(|s| s.to_string())
         .unwrap_or_else(|| args.positional.join(";"));
-    let title = args.get(&["title", "題名"]).unwrap_or("年表");
-    let mut items = String::new();
+    let title = args.get(&["title", "題名"])
+        .unwrap_or(if ctx.lang == "ja" { "年表" } else { "Timeline" });
+    let (when_head, what_head) = if ctx.lang == "ja" {
+        ("時代", "内容")
+    } else {
+        ("Era", "Event")
+    };
+    let mut rows = String::new();
     for part in data.split([';', ',']) {
         let part = part.trim();
         if part.is_empty() { continue; }
@@ -1751,12 +1757,20 @@ fn timeline_html(ctx: &RenderCtx, args: &TArgs) -> String {
             Some((w, t)) => (w.trim(), t.trim()),
             None => ("", part),
         };
-        items.push_str(&format!(
-            "<li><span class=\"timeline-when\">{}</span> {}</li>",
-            esc_html(when), render_inline(ctx, what)));
+        if when.is_empty() {
+            rows.push_str(&format!(
+                "<tr><td colspan=\"2\">{}</td></tr>",
+                render_inline(ctx, what)));
+        } else {
+            rows.push_str(&format!(
+                "<tr><th scope=\"row\" class=\"timeline-when\">{}</th><td>{}</td></tr>",
+                render_inline(ctx, when), render_inline(ctx, what)));
+        }
     }
     format!(
-        "<figure class=\"timeline\"><figcaption>{}</figcaption><ol>{items}</ol></figure>",
+        "<table class=\"wikitable timeline\"><caption>{}</caption>\
+         <thead><tr><th scope=\"col\">{when_head}</th><th scope=\"col\">{what_head}</th></tr></thead>\
+         <tbody>{rows}</tbody></table>",
         render_inline(ctx, title))
 }
 
@@ -2581,18 +2595,38 @@ fn render_ext_tag(ctx: &RenderCtx, tag: &str, acc: &str) -> String {
             format!("<pre>{}</pre>", plain_html(inner.trim_matches('\n')))
         }
         "timeline" => {
-            // EasyTimeline簡易版: PlotData の from/to/text を年表として出す
-            let mut items = String::new();
+            // EasyTimeline簡易版: PlotData の from/till/text を年表の表として出す
+            let mut rows = String::new();
             for line in inner.lines() {
                 let line = line.trim();
-                if let Some(rest) = line.strip_prefix("from:") {
-                    items.push_str(&format!("<li>{}</li>", plain_html(rest.trim())));
-                }
+                let field = |key: &str| -> Option<String> {
+                    let start = line.find(key)? + key.len();
+                    let rest = line[start..].trim_start();
+                    if let Some(quoted) = rest.strip_prefix('"') {
+                        quoted.split('"').next().map(|s| s.to_string())
+                    } else {
+                        rest.split_whitespace().next().map(|s| s.to_string())
+                    }
+                };
+                let from = field("from:");
+                let text = field("text:");
+                if from.is_none() && text.is_none() { continue; }
+                let when = match (from, field("till:")) {
+                    (Some(f), Some(t)) if f != t => format!("{f} – {t}"),
+                    (Some(f), _) => f,
+                    _ => String::new(),
+                };
+                rows.push_str(&format!(
+                    "<tr><th scope=\"row\" class=\"timeline-when\">{}</th><td>{}</td></tr>",
+                    plain_html(&when), plain_html(&text.unwrap_or_default())));
             }
-            if items.is_empty() {
+            if rows.is_empty() {
                 format!("<pre>{}</pre>", plain_html(inner.trim()))
             } else {
-                format!("<figure class=\"timeline\"><ol>{items}</ol></figure>")
+                format!(
+                    "<table class=\"wikitable timeline\"><caption>年表</caption>\
+                     <thead><tr><th scope=\"col\">時代</th><th scope=\"col\">内容</th></tr></thead>\
+                     <tbody>{rows}</tbody></table>")
             }
         }
         _ => render_inline(ctx, inner),
@@ -2984,7 +3018,12 @@ mod render_tests {
         let html = render_blocks(&ctx(),
             "{{Infobox都市|title=東京|人口=約1400万人}}\n\n{{Timeline|data=1868:改称;1943:都制}}\n\n{{Graph|type=bar|data=A:3;B:5}}\n\n{{Location map|lat=35.68|lon=139.69|label=東京}}");
         assert!(html.contains("infobox-title"), "{html}");
-        assert!(html.contains("timeline-when"), "{html}");
+        // 年表は表形式（時代｜内容の2列 wikitable）
+        assert!(html.contains("class=\"wikitable timeline\""), "{html}");
+        assert!(html.contains("<th scope=\"col\">時代</th><th scope=\"col\">内容</th>"), "{html}");
+        assert!(html.contains(
+            "<th scope=\"row\" class=\"timeline-when\">1868</th><td>改称</td>"), "{html}");
+        assert!(!html.contains("<figure class=\"timeline\""), "{html}");
         assert!(html.contains("<svg"), "{html}");
         // Graph SVGは実寸付き（本文幅へ拡大して数値が巨大化しない）で、
         // ラベル色は固定の黒にしない（ダークモードで同化する）。
