@@ -253,6 +253,20 @@ fn plain_html(s: &str) -> String {
 
 /// インライン描画。テンプレート・リンク・強調・ファイル・math・許可HTMLタグ。
 fn render_inline(ctx: &RenderCtx, text: &str) -> String {
+    // インポート時にアポストロフィが &apos; 等へエスケープされた記事があり、
+    // そのままでは '''太字''' が記法として認識されず生テキストになる。
+    // 記法解析の前にアポストロフィ系エンティティだけを ' へ戻す
+    // （&lt; 等は plain_html 側で復号するので、ここでは触らない）。
+    if text.contains("&apos;") || text.contains("&#39;") || text.contains("&#039;")
+        || text.contains("&#x27;") || text.contains("&#X27;") {
+        let normalized = text
+            .replace("&apos;", "'")
+            .replace("&#039;", "'")
+            .replace("&#39;", "'")
+            .replace("&#x27;", "'")
+            .replace("&#X27;", "'");
+        return render_inline(ctx, &normalized);
+    }
     let mut out = String::new();
     let mut rest = text;
     while !rest.is_empty() {
@@ -2946,6 +2960,21 @@ mod render_tests {
         assert!(html.contains("<h2"), "{html}");
         assert!(html.contains("<strong>テスト</strong>"), "{html}");
         assert!(html.contains("class=\"new\""), "{html}");
+    }
+
+    #[test]
+    fn entity_escaped_emphasis_renders() {
+        // インポート時に &apos; へエスケープされた太字・斜体・太字斜体も描画する。
+        let html = render_blocks(&ctx(),
+            "&apos;&apos;&apos;iOS&apos;&apos;&apos;は、&apos;&apos;斜体&apos;&apos;と\
+             &apos;&apos;&apos;&apos;&apos;太字斜体&apos;&apos;&apos;&apos;&apos;を含む。\
+             don&apos;t のような単独のアポストロフィはそのまま。");
+        assert!(html.contains("<strong>iOS</strong>"), "{html}");
+        assert!(html.contains("<em>斜体</em>"), "{html}");
+        assert!(html.contains("<strong><em>太字斜体</em></strong>"), "{html}");
+        assert!(html.contains("don't"), "{html}");
+        assert!(!html.contains("&apos;"), "{html}");
+        assert!(!html.contains("'''"), "{html}");
     }
 
     #[test]
