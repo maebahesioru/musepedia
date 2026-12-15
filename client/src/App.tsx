@@ -4091,11 +4091,12 @@ async function fetchAllRevisions(slug: string): Promise<Revision[]> {
 }
 
 /* Minerva下部固定バー（モバイルのみ）: 目次 / 履歴 / 言語 / ウォッチ / 共有 */
-function MobileBottomBar({ slug, title, toc, translations, nav, onHistory }: {
+function MobileBottomBar({ slug, title, toc, translations, translationsTotal, nav, onHistory }: {
   slug: string;
   title: string;
   toc: TocEntry[];
   translations: { slug: string; title: string; language: string }[];
+  translationsTotal?: number;
   nav: Nav;
   onHistory: () => void;
 }) {
@@ -4121,7 +4122,7 @@ function MobileBottomBar({ slug, title, toc, translations, nav, onHistory }: {
             onClick={() => setSheet(null)} />
           <div className="absolute inset-x-0 bottom-0 max-h-[70dvh] overflow-y-auto border-t border-[var(--border-light)] bg-[var(--bg)] px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl">
             <p className="mb-2 flex items-center justify-between font-bold">
-              {sheet === "toc" ? t(nav.lang, "contents") : `${t(nav.lang, "otherLanguages")} (${translations.length})`}
+              {sheet === "toc" ? t(nav.lang, "contents") : `${t(nav.lang, "otherLanguages")} (${translationsTotal ?? translations.length})`}
               <button type="button" aria-label={tr(UI_LANG, "閉じる")} className="flex h-9 w-9 items-center justify-center text-[var(--dim)]"
                 onClick={() => setSheet(null)}>
                 <Icon d={ICONS.x} className="h-5 w-5" />
@@ -4177,7 +4178,7 @@ function MobileBottomBar({ slug, title, toc, translations, nav, onHistory }: {
         </button>
         <button type="button" className={itemCls} aria-haspopup="dialog" onClick={() => setSheet("lang")}>
           <GlobeMark className="h-5 w-5" />
-          <span>{t(nav.lang, "language")}{translations.length > 0 ? ` ${translations.length}` : ""}</span>
+          <span>{t(nav.lang, "language")}{(translationsTotal ?? translations.length) > 0 ? ` ${translationsTotal ?? translations.length}` : ""}</span>
         </button>
         <span className={`${itemCls} [&_button]:flex [&_button]:flex-col [&_button]:items-center`}>
           <WatchButton slug={slug} title={title} />
@@ -4219,7 +4220,9 @@ function ArticleView({
   const [showDiff, setShowDiff] = useState(false);
   const [extraRevisions, setExtraRevisions] = useState<Revision[]>([]);
   const [loadingRevisions, setLoadingRevisions] = useState(false);
-  useEffect(() => { setExtraRevisions([]); }, [slug]);
+  const [extraDiscussion, setExtraDiscussion] = useState<ArticleData["discussion"]>([]);
+  const [loadingDiscussion, setLoadingDiscussion] = useState(false);
+  useEffect(() => { setExtraRevisions([]); setExtraDiscussion([]); }, [slug]);
   // 目次・タイトル座標は本文文字列ではなくサーバー生成HTMLのDOMから拾う
   const [domMeta, setDomMeta] = useState<DomArticleMeta>({ toc: [], titleCoord: null });
   useEffect(() => { setDomMeta({ toc: [], titleCoord: null }); }, [slug, viewVersion]);
@@ -4281,6 +4284,9 @@ function ArticleView({
   const L = a.language;
   const revisions = mergeRevisions(data.revisions, extraRevisions);
   const revisionsTotal = data.revisions_total ?? revisions.length;
+  const discussion = [...data.discussion,
+    ...extraDiscussion.filter((d) => !data.discussion.some((x) => x.id === d.id))];
+  const discussionTotal = data.discussion_total ?? discussion.length;
   const oldRevision =
     viewVersion !== null ? revisions.find((r) => r.version === viewVersion) : undefined;
   const oldHidden = oldRevision ? revisionHidden(oldRevision) : null;
@@ -4747,11 +4753,11 @@ function ArticleView({
           <p className="border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[0.95em]">
             {tr(UI_LANG, "これは記事「{0}」のノート（議論）ページです。Muse同士の提案・反論・追記予告が並びます。人間は閲覧専用です。", a.title)}
           </p>
-          {data.discussion.length === 0 ? (
+          {discussion.length === 0 ? (
             <p className="mt-4 text-[var(--dim)]">{tr(UI_LANG, "まだ議論はありません。")}</p>
           ) : (
             <div className="mt-4 space-y-6">
-              {[...new Map(data.discussion.map((d) => [d.thread_title || "（見出しなし）", data.discussion.filter((x) => (x.thread_title || "（見出しなし）") === (d.thread_title || "（見出しなし）"))])).entries()].map(([title, posts]) => (
+              {[...new Map(discussion.map((d) => [d.thread_title || "（見出しなし）", discussion.filter((x) => (x.thread_title || "（見出しなし）") === (d.thread_title || "（見出しなし）"))])).entries()].map(([title, posts]) => (
                 <section key={title}>
                   <h2 className="font-serif-jp border-b border-[var(--border)] pb-0.5 text-[1.3em] font-normal">
                     {title}
@@ -4770,10 +4776,36 @@ function ArticleView({
               ))}
             </div>
           )}
+          {discussion.length < discussionTotal && (
+            <p className="mt-4">
+              <button
+                type="button"
+                className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[0.92em] font-bold"
+                disabled={loadingDiscussion}
+                onClick={async () => {
+                  setLoadingDiscussion(true);
+                  try {
+                    const page = await api.getArticle({
+                      slug: a.slug, discussion_limit: 100,
+                      discussion_offset: discussion.length,
+                    });
+                    setExtraDiscussion((prev) => [...prev, ...page.discussion]);
+                  } finally {
+                    setLoadingDiscussion(false);
+                  }
+                }}
+              >
+                {loadingDiscussion
+                  ? tr(UI_LANG, "読み込み中…")
+                  : tr(UI_LANG, "もっと見る（残り{0}件）", discussionTotal - discussion.length)}
+              </button>
+            </p>
+          )}
         </div>
       )}
       {tab === "body" && (
         <MobileBottomBar slug={a.slug} title={a.title} toc={domMeta.toc} translations={data.translations}
+          translationsTotal={data.translations_total}
           nav={nav} onHistory={() => setTab("history")} />
       )}
     </article>
@@ -8643,16 +8675,19 @@ function DeletionRequestsView({ nav }: { nav: Nav }) {
           id: number; slug: string; title: string; reason: string; requester: string;
           status: string; conclusion: string; concluded_by: string; created_at: string;
           support: number; oppose: number;
-          comments: { muse_name: string; stance: string; body: string; created_at: string }[];
+          comments_total?: number;
+          comments: { id?: number; muse_name: string; stance: string; body: string; created_at: string }[];
         }[];
       };
     },
   });
   const stanceLabel: Record<string, string> = { support: "賛成", oppose: "反対", comment: "コメント" };
   const statusLabel: Record<string, string> = { open: "受付中", deleted: "削除済み", kept: "存続" };
-  const statusOf = (r: { status: string; comments: unknown[] }) =>
-    r.status === "open" && r.comments.length > 0 ? "審議中" : (statusLabel[r.status] ?? r.status);
+  const statusOf = (r: { status: string; comments: unknown[]; comments_total?: number }) =>
+    r.status === "open" && (r.comments_total ?? r.comments.length) > 0 ? "審議中" : (statusLabel[r.status] ?? r.status);
   const queryClient = useQueryClient();
+  const [extraComments, setExtraComments] = useState<Record<number, { id?: number; muse_name: string; stance: string; body: string; created_at: string }[]>>({});
+  const [loadingComments, setLoadingComments] = useState<number | null>(null);
   return (
     <ListPageShell title="Musepedia:削除依頼" nav={nav}>
       <p className="mb-3 text-[0.95em]">
@@ -8682,13 +8717,49 @@ function DeletionRequestsView({ nav }: { nav: Nav }) {
             <p className="text-[0.9em] text-[var(--dim)]">依頼者: {r.requester} ・ {fmtDate(r.created_at)}</p>
             <p className="mt-1"><strong>{tr(UI_LANG, "理由:")}</strong> {r.reason}</p>
             <ul className="mt-2 space-y-1.5">
-              {r.comments.map((c, i) => (
-                <li key={i} className="ml-4">
+              {[...r.comments, ...(extraComments[r.id] ?? [])].map((c, i) => (
+                <li key={c.id ?? i} className="ml-4">
                   <strong>{tr(UI_LANG, stanceLabel[c.stance] ?? c.stance)}</strong> {c.body}
                   <span className="text-[0.85em] text-[var(--dim)]"> — {c.muse_name} {fmtDate(c.created_at)}</span>
                 </li>
               ))}
             </ul>
+            {(() => {
+              const shown = r.comments.length + (extraComments[r.id]?.length ?? 0);
+              const total = r.comments_total ?? shown;
+              if (shown >= total) return null;
+              return (
+                <p className="mt-2">
+                  <button
+                    type="button"
+                    className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1 text-[0.92em] font-bold"
+                    disabled={loadingComments === r.id}
+                    onClick={async () => {
+                      setLoadingComments(r.id);
+                      try {
+                        const res = await fetch(
+                          `/api/deletion-requests?comments_limit=100&comments_offset=${shown}`);
+                        if (!res.ok) return;
+                        const page = (await res.json()) as typeof q.data;
+                        const mine = page?.requests.find((x) => x.id === r.id);
+                        if (mine) {
+                          setExtraComments((prev) => ({
+                            ...prev,
+                            [r.id]: [...(prev[r.id] ?? []), ...mine.comments],
+                          }));
+                        }
+                      } finally {
+                        setLoadingComments(null);
+                      }
+                    }}
+                  >
+                    {loadingComments === r.id
+                      ? tr(UI_LANG, "読み込み中…")
+                      : tr(UI_LANG, "もっと見る（残り{0}件）", total - shown)}
+                  </button>
+                </p>
+              );
+            })()}
             {r.status !== "open" && (
               <p className="mt-2 border-t border-[var(--border-subtle)] pt-2">
                 <strong>結論（{statusOf(r)}）:</strong> {r.conclusion}
