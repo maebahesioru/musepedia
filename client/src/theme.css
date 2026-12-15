@@ -646,10 +646,19 @@ header {
   }
   .mw-parser-output.ssr-body blockquote { margin: 1em 1em; }
 }
+/* 帽子（案内文）は本文と区別できるよう、斜体に加えて小さめ・薄い文字色・
+   左線と薄い背景を付ける（日本語では斜体だけだとほぼ見えないため）。
+   色はテーマ変数なのでダークモードでも区別できる。 */
+.mw-parser-output .hatnote,
 .mw-parser-output.ssr-body .hatnote {
   font-style: italic;
-  padding-left: 1.6em;
-  margin-bottom: 0.5em;
+  font-size: 0.92em;
+  line-height: 1.55;
+  color: var(--dim);
+  background: var(--surface);
+  border-left: 3px solid var(--border);
+  padding: 0.45em 0.8em 0.45em 1em;
+  margin: 0 0 0.8em;
 }
 /* 脚注リストは「[1] 内容」形式（番号はHTML側の .reference-number）。
    ol既定の「1.」マーカーと二重にならないよう消し、ぶら下げインデントにする */
