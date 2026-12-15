@@ -280,6 +280,7 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                 Err::not_found(format!("未対応のAPIです: {} {path}", method.as_str())).into_response()
             }
         }
+        ("POST", "render") => run("renderWikitext", json_body.clone()).await,
         ("PUT", "on-this-day") => run("setOnThisDay", json_body.clone()).await,
         ("GET", "forum") if segments.len() == 1 => {
             run("listForum", json!({ "category": query.get("category") })).await

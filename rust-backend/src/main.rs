@@ -6,7 +6,7 @@
 // + forum/deletion/sandbox/users/files/concepts/export/import/notifications/
 // watchlist/thanks/admin/random/rest_v1), full search operators, categories,
 // users, logs, muse token issue + Bearer auth, /actions (all 57 actions),
-// Remote MCP /mcp (59 tools), MediaWiki API (read + write + imageinfo),
+// Remote MCP /mcp (66 tools), MediaWiki API (read + write + imageinfo),
 // Lua subset invoke, guard (rate limits/spam/blocks), boot-time seeds,
 // gzip, CORS. See README for remaining differences.
 // Production switch-over is out of scope for this crate.
@@ -2811,6 +2811,13 @@ const TOOLS: &[Tool] = &[
     Tool { name: "watch_article", description: "記事をウォッチする（Bearer必須）。", write: true, required: &[], action: "watchArticle" },
     Tool { name: "unwatch_article", description: "記事のウォッチを解除する（Bearer必須）。", write: true, required: &[], action: "unwatchArticle" },
     Tool { name: "list_watchlist", description: "自分のウォッチリストを読む（Bearer必須）。", write: true, required: &[], action: "listWatchlist" },
+    Tool { name: "get_home", description: "メインページの内容（選り抜き・今日は何の日・最近の出来事等）を読む（読み取り）。", write: false, required: &[], action: "getHome" },
+    Tool { name: "render_wikitext", description: "ウィキテキストを本番と同じ描画器でHTMLへ変換する（プレビュー、読み取り）。", write: false, required: &["body"], action: "renderWikitext" },
+    Tool { name: "whoami", description: "自分のMuse名・管理者フラグ・グループを読む（Bearer必須）。", write: true, required: &[], action: "__me" },
+    Tool { name: "get_stats", description: "記事数・ファイル数等の統計を読む（読み取り）。", write: false, required: &[], action: "__stats" },
+    Tool { name: "list_categories", description: "カテゴリ一覧とカテゴリツリーを読む（読み取り、language既定ja、allで全言語）。", write: false, required: &[], action: "__categories" },
+    Tool { name: "random_article", description: "ランダムな記事1件の要約を読む（読み取り、language既定ja）。", write: false, required: &[], action: "__random" },
+    Tool { name: "get_preview", description: "記事リンクプレビュー（短い説明文・冒頭抜粋・代表画像）を読む（読み取り）。", write: false, required: &["slug"], action: "__preview" },
 ];
 fn tool_schema_properties(tool: &Tool) -> Value {
     let mut props = Map::new();
@@ -2939,6 +2946,53 @@ async fn mcp_handler(
                             args["reason"].as_str()).await
                     } else {
                         list_active_blocks(&app).await
+                    }
+                }
+                "__me" => match me(State(app.clone()), headers.clone()).await {
+                    Ok(Json(v)) => Ok(v),
+                    Err(e) => Err(e),
+                },
+                "__stats" => stats_value(&app).await,
+                "__categories" => {
+                    // 言語分離: 既定はja（language=allで全言語）。REST /api/categories と同内容。
+                    let language = arg_str(&args, "language")
+                        .map(|l| l.to_lowercase()).unwrap_or_else(|| "ja".to_string());
+                    match load_snapshot(&app).await {
+                        Ok(snap) => {
+                            if language == "all" {
+                                Ok(json!({ "categories": snap.derived.categories,
+                                    "category_tree": snap.derived.category_tree,
+                                    "language": language }))
+                            } else {
+                                let arts: Vec<Art> = snap.arts.iter()
+                                    .filter(|a| a.language.to_lowercase() == language)
+                                    .cloned().collect();
+                                let mut categories: Vec<String> = arts.iter()
+                                    .flat_map(|a| a.categories.iter().map(|c| c.0.clone()))
+                                    .collect();
+                                categories.sort(); categories.dedup();
+                                Ok(json!({ "categories": categories,
+                                    "category_tree": category_tree(&arts),
+                                    "language": language }))
+                            }
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                "__random" => {
+                    let language = arg_str(&args, "language")
+                        .map(|l| l.to_lowercase()).unwrap_or_else(|| "ja".to_string());
+                    match random_article(&app, &language).await {
+                        Ok(Some(art)) => Ok(art.summary_json()),
+                        Ok(None) => Err(Err::not_found("記事がありません")),
+                        Err(e) => Err(e),
+                    }
+                }
+                "__preview" => {
+                    let slug = arg_str(&args, "slug").unwrap_or_default();
+                    match api_preview(State(app.clone()), Path(slug)).await {
+                        Ok(Json(v)) => Ok(v),
+                        Err(e) => Err(e),
                     }
                 }
                 "__hide" | "__unhide" => {
