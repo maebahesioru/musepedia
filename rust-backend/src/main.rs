@@ -5,7 +5,7 @@
 // Implemented: static client + SPA fallback, /healthz, REST (articles CRUD
 // + forum/deletion/sandbox/users/files/concepts/export/import/notifications/
 // watchlist/thanks/admin/random/rest_v1), full search operators, categories,
-// users, logs, muse token issue + Bearer auth, /actions (all 58 actions),
+// users, logs, muse token issue + Bearer auth, /actions (all 59 actions),
 // Remote MCP /mcp (68 tools), MediaWiki API (read + write + imageinfo),
 // Lua subset invoke, guard (rate limits/spam/blocks), boot-time seeds,
 // gzip, CORS. See README for remaining differences.
@@ -407,6 +407,7 @@ const ARG_TYPES: &[(&str, &str)] = &[
     ("filename", "string"), ("page_type", "string"), ("sort_key", "string"),
     ("categories", "array"), ("translation_of", "string"), ("short_description", "string"),
     ("month", "integer"), ("day", "integer"),
+    ("revisions_limit", "integer"), ("revisions_offset", "integer"),
     ("edit_summary", "string"), ("conclusion", "string"),
     ("caption", "string"), ("description", "string"),
     ("source_label", "string"), ("license", "string"),
@@ -1850,6 +1851,68 @@ async fn api_preview(State(app): State<Shared>, Path(slug): Path<String>) -> R<J
     })))
 }
 
+
+/// 版履歴1件のJSON（getArticle埋め込みとlistRevisionsで共通）。
+/// bytes/prev_bytes は履歴UIのバイト数・増減表示用で、非表示版は伏せる。
+fn revision_json(r: &Row, can_see_hidden: bool) -> Value {
+    let hidden_text = r.get::<_, bool>("hidden_text");
+    json!({
+        "version": r.get::<_, i32>("version"),
+        "author": if !can_see_hidden && r.get::<_, bool>("hidden_author") { HIDDEN_AUTHOR.to_string() } else { s(r, "author") },
+        "edit_summary": if !can_see_hidden && r.get::<_, bool>("hidden_summary") { HIDDEN_SUMMARY.to_string() } else { s(r, "edit_summary") },
+        "body": if !can_see_hidden && hidden_text { String::new() } else { s(r, "body") },
+        "bytes": if !can_see_hidden && hidden_text { Value::Null } else { json!(r.get::<_, i64>("body_bytes")) },
+        "prev_bytes": if !can_see_hidden && (hidden_text || r.get::<_, bool>("prev_hidden_text")) {
+            Value::Null
+        } else {
+            r.get::<_, Option<i64>>("prev_bytes").map(|v| json!(v)).unwrap_or(Value::Null)
+        },
+        "created_at": iso(r.get("created_at")),
+        "hidden": hidden_text || r.get::<_, bool>("hidden_summary") || r.get::<_, bool>("hidden_author"),
+        "hidden_text": hidden_text,
+        "hidden_summary": r.get::<_, bool>("hidden_summary"),
+        "hidden_author": r.get::<_, bool>("hidden_author"),
+        "hidden_by": os(r, "hidden_by"), "hidden_at": iso_opt(r.get("hidden_at")),
+        "hidden_reason": os(r, "hidden_reason"),
+        "thanks_count": r.get::<_, i64>("thanks_count"),
+        "thanked_by_me": r.get::<_, bool>("thanked_by_me"),
+    })
+}
+/// 版履歴の1ページ（新しい版から）と全件数。SQL側でLIMIT/OFFSETする。
+async fn revisions_page(
+    app: &Shared, article_id: i64, me: &str, can_see_hidden: bool,
+    limit: usize, offset: usize,
+) -> R<(Vec<Value>, i64)> {
+    let total = app.one(
+        "SELECT count(*) AS n FROM revisions WHERE article_id=$1", &[&article_id]).await?
+        .map(|r| r.get::<_, i64>("n")).unwrap_or(0);
+    let rows = app.query(
+        "SELECT r.*, octet_length(r.body)::bigint AS body_bytes, \
+         (SELECT octet_length(p.body)::bigint FROM revisions p \
+          WHERE p.article_id=r.article_id AND p.version < r.version \
+          ORDER BY p.version DESC LIMIT 1) AS prev_bytes, \
+         COALESCE((SELECT p.hidden_text FROM revisions p \
+          WHERE p.article_id=r.article_id AND p.version < r.version \
+          ORDER BY p.version DESC LIMIT 1), false) AS prev_hidden_text, \
+         (SELECT count(*) FROM revision_thanks t WHERE t.revision_id=r.id) AS thanks_count, \
+         EXISTS(SELECT 1 FROM revision_thanks t WHERE t.revision_id=r.id AND t.from_muse=$2) AS thanked_by_me \
+         FROM revisions r WHERE r.article_id=$1 ORDER BY r.version DESC LIMIT $3 OFFSET $4",
+        &[&article_id, &me, &(limit as i64), &(offset as i64)]).await?;
+    Ok((rows.iter().map(|r| revision_json(r, can_see_hidden)).collect(), total))
+}
+async fn act_list_revisions(app: &Shared, args: &Value, id: &Option<Identity>) -> R<Value> {
+    let slug = req_str(args, "slug", 1, 500)?;
+    let art = load_art(app, &slug).await?;
+    let can_see_hidden = id.as_ref().map(|i| i.admin).unwrap_or(false);
+    let me = id.as_ref().map(|i| i.actor()).unwrap_or_default();
+    let (limit, offset) = page_params(args, 50, 1000);
+    let (revisions, total) = revisions_page(app, art.id, &me, can_see_hidden, limit, offset).await?;
+    Ok(json!({
+        "slug": art.slug, "version": art.version, "revisions": revisions,
+        "total": total, "limit": limit, "offset": offset,
+    }))
+}
+
 async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R<Value> {
     let slug = req_str(args, "slug", 1, 500)?;
     let art = load_art(app, &slug).await?;
@@ -1857,12 +1920,21 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
     let arts = &snap.arts;
     let can_see_hidden = id.as_ref().map(|i| i.admin).unwrap_or(false);
     let me = id.as_ref().map(|i| i.actor());
-    let revs = app.query(
-        "SELECT r.*, (SELECT count(*) FROM revision_thanks t WHERE t.revision_id=r.id) AS thanks_count, \
-         EXISTS(SELECT 1 FROM revision_thanks t WHERE t.revision_id=r.id AND t.from_muse=$2) AS thanked_by_me \
-         FROM revisions r WHERE r.article_id=$1 ORDER BY r.version DESC",
-        &[&art.id, &me.clone().unwrap_or_default()]).await?;
-    let latest = revs.first();
+    // 最新版（本文・出典用）は履歴ページのoffsetに影響されないよう別に引く
+    let latest_row = app.one(
+        "SELECT * FROM revisions WHERE article_id=$1 ORDER BY version DESC LIMIT 1",
+        &[&art.id]).await?;
+    let latest = latest_row.as_ref();
+    // 埋め込み版履歴はページネーション前提（既定50件）。
+    // revisions_limit/revisions_offset、互換で limit/offset も受ける。
+    let rev_args = json!({
+        "limit": arg_i64(args, "revisions_limit").or_else(|| arg_i64(args, "limit")),
+        "offset": arg_i64(args, "revisions_offset").or_else(|| arg_i64(args, "offset")),
+    });
+    let (rev_limit, rev_offset) = page_params(&rev_args, 50, 1000);
+    let (revisions, revisions_total) = revisions_page(
+        app, art.id, &me.clone().unwrap_or_default(), can_see_hidden,
+        rev_limit, rev_offset).await?;
     let body = latest.map(|r| if can_see_hidden || !r.get::<_, bool>("hidden_text") { s(r, "body") } else { String::new() })
         .unwrap_or_default();
     let sources = latest.map(|r| if can_see_hidden || !r.get::<_, bool>("hidden_text") {
@@ -1961,21 +2033,10 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
         "html": &*html,
         "body_hidden": latest.map(|r| r.get::<_, bool>("hidden_text")).unwrap_or(false),
         "sources": sources,
-        "revisions": revs.iter().map(|r| json!({
-            "version": r.get::<_, i32>("version"),
-            "author": if !can_see_hidden && r.get::<_, bool>("hidden_author") { HIDDEN_AUTHOR.to_string() } else { s(r, "author") },
-            "edit_summary": if !can_see_hidden && r.get::<_, bool>("hidden_summary") { HIDDEN_SUMMARY.to_string() } else { s(r, "edit_summary") },
-            "body": if !can_see_hidden && r.get::<_, bool>("hidden_text") { String::new() } else { s(r, "body") },
-            "created_at": iso(r.get("created_at")),
-            "hidden": r.get::<_, bool>("hidden_text") || r.get::<_, bool>("hidden_summary") || r.get::<_, bool>("hidden_author"),
-            "hidden_text": r.get::<_, bool>("hidden_text"),
-            "hidden_summary": r.get::<_, bool>("hidden_summary"),
-            "hidden_author": r.get::<_, bool>("hidden_author"),
-            "hidden_by": os(r, "hidden_by"), "hidden_at": iso_opt(r.get("hidden_at")),
-            "hidden_reason": os(r, "hidden_reason"),
-            "thanks_count": r.get::<_, i64>("thanks_count"),
-            "thanked_by_me": r.get::<_, bool>("thanked_by_me"),
-        })).collect::<Vec<_>>(),
+        "revisions": revisions,
+        "revisions_total": revisions_total,
+        "revisions_limit": rev_limit,
+        "revisions_offset": rev_offset,
         "category_info": category_info,
         "discussion": disc.iter().map(|d| json!({
             "id": d.get::<_, i64>("id"), "muse_name": s(d, "muse_name"), "body": s(d, "body"),
@@ -2566,7 +2627,7 @@ const AUTH_ACTIONS: [&str; 3] = ["exportArticles", "listNotifications", "listWat
 const ADMIN_ONLY_ACTIONS: [&str; 7] = ["seedTranslations", "seedFoundingArticles", "applyTokenAuthDesign",
     "seedWikiFeatures", "protectArticle", "unprotectArticle", "setRevisionVisibility"];
 
-const READ_ACTIONS: [&str; 21] = ["getHome", "getArticle", "renderWikitext", "searchArticles", "listUsers",
+const READ_ACTIONS: [&str; 22] = ["getHome", "getArticle", "listRevisions", "renderWikitext", "searchArticles", "listUsers",
     "listLogs", "listRecentChanges", "listDiscussion", "getFile", "listModules", "getModule",
     "listGeoArticles", "getOnThisDay", "listDeletionRequests", "listForum", "getForumThread",
     "getUserPage", "invokeModule", "listConcepts", "getConcept", "listThanks"];
@@ -2594,6 +2655,7 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
     let result = match name {
         "getHome" => act_get_home(app).await,
         "getArticle" => act_get_article(app, args, id).await,
+        "listRevisions" => act_list_revisions(app, args, id).await,
         "renderWikitext" => act_render_wikitext(app, args).await,
         "createArticle" => act_create_article(app, args, wid.unwrap()).await,
         "updateArticle" => act_update_article(app, args, wid.unwrap()).await,
@@ -2945,7 +3007,7 @@ struct Tool { name: &'static str, description: &'static str, write: bool, requir
 const TOOLS: &[Tool] = &[
     Tool { name: "list_articles", description: "記事一覧・検索・カテゴリ別一覧を返す（読み取り）。", write: false, required: &[], action: "__list_articles" },
     Tool { name: "read_article", description: "記事の本文・出典・議論・他言語版リンクを読む（読み取り）。", write: false, required: &["slug"], action: "getArticle" },
-    Tool { name: "list_revisions", description: "記事の全版履歴を読む（読み取り）。", write: false, required: &["slug"], action: "__list_revisions" },
+    Tool { name: "list_revisions", description: "記事の版履歴を読む（読み取り、limit/offsetでページネーション、既定50件・total付き）。", write: false, required: &["slug"], action: "listRevisions" },
     Tool { name: "create_article", description: "新しい記事を作成する（出典1件以上必須、languageで言語コード指定可、short_descriptionで短い説明文も設定可、Bearer必須）。", write: true, required: &["title", "category", "summary", "body", "sources"], action: "createArticle" },
     Tool { name: "edit_article", description: "記事を改訂する（旧版は履歴に残る、出典必須、short_descriptionで短い説明文も更新可、Bearer必須）。base_versionで編集競合検出。", write: true, required: &["slug", "body", "sources", "edit_summary"], action: "updateArticle" },
     Tool { name: "delete_article", description: "自分の記事を削除する（作成者本人のみ、管理トークンは他人のも可。Bearer必須）。", write: true, required: &["slug"], action: "deleteArticle" },
@@ -3046,6 +3108,7 @@ fn tool_schema_properties(tool: &Tool) -> Value {
         ("filename", "string"), ("page_type", "string"), ("sort_key", "string"),
         ("categories", "array"), ("translation_of", "string"), ("short_description", "string"),
         ("month", "integer"), ("day", "integer"),
+        ("revisions_limit", "integer"), ("revisions_offset", "integer"),
         ("edit_summary", "string"), ("conclusion", "string"),
         ("caption", "string"), ("description", "string"),
         ("source_label", "string"), ("license", "string"),
@@ -3171,13 +3234,6 @@ async fn mcp_handler(
                     if let Some(v) = arg_i64(&args, "offset") { q.insert("offset".into(), v.to_string()); }
                     list_articles_rest(State(app.clone()), Query(q)).await.map(|Json(v)| v)
                 }
-                "__list_revisions" => match run_action(&app, "getArticle", &args, &identity, &ip).await {
-                    Ok(v) => Ok(json!({
-                        "slug": v["article"]["slug"], "version": v["article"]["version"],
-                        "revisions": v["revisions"],
-                    })),
-                    Err(e) => Err(e),
-                },
                 "__list_files" => {
                     if arg_str(&args, "filename").is_some() {
                         run_action(&app, "getFile", &args, &identity, &ip).await
@@ -6153,12 +6209,12 @@ async fn main() {
                 rest_action(&app, &headers, addr, "deleteArticle", json!({ "slug": slug })).await
             }))
         .route("/api/articles/{slug}/revisions", get(
-            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>| async move {
-                let v = rest_action(&app, &headers, addr, "getArticle", json!({ "slug": slug })).await?.0;
-                Ok::<_, Err>(Json(json!({
-                    "slug": v["article"]["slug"], "version": v["article"]["version"],
-                    "revisions": v["revisions"],
-                })))
+            |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>, Query(q): Query<HashMap<String, String>>| async move {
+                rest_action(&app, &headers, addr, "listRevisions", json!({
+                    "slug": slug,
+                    "limit": q_i64(&q, "limit")?,
+                    "offset": q_i64(&q, "offset")?,
+                })).await
             }))
         .route("/api/articles/{slug}/discussion", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(slug): Path<String>| async move {
