@@ -568,6 +568,10 @@ fn render_html_tag(ctx: &RenderCtx, rest: &str) -> Option<(String, usize)> {
     let inner = &rest[gt + 1..close];
     let consumed = close + close_pat.len();
     let html = match tag_name.as_str() {
+        // <includeonly> はテンプレート展開時にだけ出す。自ページ表示では隠す
+        // （展開経路では strip_noinclude がタグを外して中身を残す）。
+        "includeonly" => String::new(),
+        "noinclude" | "onlyinclude" => render_inline(ctx, inner),
         "nowiki" => plain_html(inner),
         "math" => {
             let block = tag_inner.contains("display=\"block\"") || tag_inner.contains("display='block'");
@@ -896,6 +900,26 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             let to = args.pos(0).unwrap_or("");
             format!("<p class=\"hatnote\">同名の別人物については「{}」をご覧ください。</p>",
                 wiki_link_html(ctx, to, to))
+        }
+        // {{tl|名前}} はテンプレート名へのリンク表示（説明文で使う。本家 Template:Tl）
+        "tl" | "tlx" | "tlu" => {
+            let target = args.pos(0).unwrap_or("").trim();
+            if target.is_empty() {
+                String::new()
+            } else {
+                let mut label = format!("{{{{{target}");
+                if name == "tlx" {
+                    for extra in args.positional.iter().skip(1) {
+                        label.push('|');
+                        label.push_str(extra.trim());
+                    }
+                }
+                label.push_str("}}");
+                // ラベル内の {{…}} を展開しないよう、リンクは直接組み立てる
+                format!("<a href=\"/wiki/{}\">{}</a>",
+                    encode_uri_component(&format!("Template:{}", target.replace(' ', "_"))),
+                    esc_html(&label))
+            }
         }
         // 短い説明文は記事名の下・検索・プレビューに出すメタ情報。本文には出さない
         "短い説明" | "short description" | "shortdescription" => String::new(),
@@ -1396,6 +1420,14 @@ fn expand_template_params(body: &str, args: &TArgs) -> String {
 }
 
 fn strip_noinclude(body: &str) -> String {
+    // <onlyinclude>…</onlyinclude> がある場合はその中身だけを展開する（本家仕様）。
+    // テンプレートページの説明文が記事本文へ混入しないための要。
+    if let Some(start) = ssr_find_ci(body, "<onlyinclude>") {
+        if let Some(end) = ssr_find_ci(&body[start..], "</onlyinclude>") {
+            let inner = &body[start + "<onlyinclude>".len()..start + end];
+            return strip_noinclude(inner);
+        }
+    }
     let mut out = body.to_string();
     loop {
         let Some(start) = ssr_find_ci(&out, "<noinclude>") else { break };
@@ -2073,6 +2105,17 @@ fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
 fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
     // 前処理: 脚注定義・スイッチ・数式ブロック
     let mut work = body.to_string();
+    // 自ページ表示: <includeonly>…</includeonly> は隠し（展開時のみ出す）、
+    // <noinclude>/<onlyinclude> はタグだけ外して中身を通常描画する。
+    // これでテンプレート説明文を <noinclude> で囲めば記事へ混入しない。
+    loop {
+        let Some(start) = ssr_find_ci(&work, "<includeonly>") else { break };
+        let Some(end) = ssr_find_ci(&work[start..], "</includeonly>") else { break };
+        work.replace_range(start..start + end + "</includeonly>".len(), "");
+    }
+    for tag in ["<noinclude>", "</noinclude>", "<onlyinclude>", "</onlyinclude>"] {
+        work = work.replace(tag, "");
+    }
     let force_toc = work.contains("__FORCETOC__");
     let no_toc = work.contains("__NOTOC__");
     let toc_marker = work.contains("__TOC__");
@@ -3224,6 +3267,36 @@ mod render_tests {
         assert!(html.contains("この記事は嘘（パロディ）です"), "{html}");
         assert!(html.contains("ユーモア格付け"), "{html}");
         assert!(!html.contains("{{嘘記事}}"), "{html}");
+        assert!(!html.contains("Template:ユーモア格付け"), "{html}");
+    }
+
+    #[test]
+    fn template_doc_does_not_leak_into_article() {
+        // {{tl|名前}} はリンク表示になり、Template:tl の生テキストにならない
+        let html = render_blocks(&ctx(),
+            "別名として{{tl|アンサイクロペディア}}、格付けには{{tl|ユーモア格付け}}を使う。");
+        assert!(html.contains("{{アンサイクロペディア}}"), "{html}");
+        assert!(html.contains("{{ユーモア格付け}}"), "{html}");
+        assert!(!html.contains("Template:tl"), "{html}");
+        // ユーザーテンプレートの説明文（noinclude）は展開先へ混入しない
+        let mut c = ctx();
+        let mut templates = HashMap::new();
+        templates.insert("説明付き".to_string(),
+            "<includeonly>告知本体</includeonly><noinclude>使い方の説明文</noinclude>".to_string());
+        templates.insert("only付き".to_string(),
+            "説明文<onlyinclude>本体だけ</onlyinclude>末尾の説明".to_string());
+        c.templates = Arc::new(templates);
+        let html = render_blocks(&c, "{{説明付き}}\n\n{{only付き}}\n\n本文。");
+        assert!(html.contains("告知本体"), "{html}");
+        assert!(html.contains("本体だけ"), "{html}");
+        assert!(!html.contains("使い方の説明文"), "{html}");
+        assert!(!html.contains("末尾の説明"), "{html}");
+        // テンプレート自ページでは説明文が出て、includeonly は隠れる
+        let html = render_blocks(&ctx(),
+            "<includeonly>告知本体</includeonly><noinclude>\n== 使い方 ==\n説明文。\n</noinclude>");
+        assert!(html.contains("説明文"), "{html}");
+        assert!(html.contains("<h2"), "{html}");
+        assert!(!html.contains("告知本体"), "{html}");
     }
 
     #[test]
