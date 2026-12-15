@@ -4683,9 +4683,6 @@ function ArticleView({
                       {tr(UI_LANG, "非表示: {0}", [hid.hidden_by, hid.hidden_reason].filter(Boolean).join(tr(UI_LANG, "、")))}
                     </span>
                   )}
-                  {!hid.hidden_author && (
-                    <ThanksButton slug={a.slug} version={r.version} author={r.author} nav={nav} />
-                  )}
                   {i > 0 && !hid.hidden_text && (
                     <span className="ms-2 inline-block align-middle">
                       <CopyButton
@@ -9163,9 +9160,9 @@ function WatchlistDropdown({ home, nav }: { home: Home | undefined; nav: Nav }) 
   );
 }
 
-/* ---------- セッション内トークン（通知・ありがとう用） ----------
+/* ---------- セッション内トークン（通知用） ----------
    トークンは保存しない（localStorage等に入れない）。このタブのメモリ内だけで
-   通知ベルと履歴の「ありがとう」ボタンで共有する。 */
+   通知ベルで使う。ありがとう送信はUIに置かず、MCP/REST経由のみ。 */
 let sessionToken = "";
 function setSessionToken(v: string) {
   sessionToken = v;
@@ -9405,89 +9402,6 @@ function NotificationsDropdown({ nav }: { nav: Nav }) {
             )}
           </span>
         </>
-      )}
-    </span>
-  );
-}
-
-/** ありがとう（Thanks）: 履歴の各版から編集者へ感謝を送る。
-    トークン入力済みなら即送信、未入力ならその場で案内＋入力欄を出す。 */
-function ThanksButton({ slug, version, author, nav }: { slug: string; version: number; author: string; nav: Nav }) {
-  const [token, setToken] = useSessionToken();
-  const [asking, setAsking] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [state, setState] = useState<"idle" | "busy" | "sent" | "already" | "error">("idle");
-
-  const send = async (tok: string) => {
-    setState("busy");
-    try {
-      const res = await fetch(`/api/articles/${encodeURIComponent(slug)}/revisions/${version}/thank`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${tok.trim()}`, "content-type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      if (res.ok) { setState("sent"); setAsking(false); return; }
-      if (res.status === 409) { setState("already"); setAsking(false); return; }
-      setState("error");
-    } catch {
-      setState("error");
-    }
-  };
-
-  if (state === "sent")
-    return <span className="ms-2 inline-flex items-center gap-1 text-[0.9em] font-bold text-[#b32424]"><Icon d={ICONS.heart} className="h-4 w-4" />{tr(UI_LANG, "ありがとうを送りました")}</span>;
-  if (state === "already")
-    return <span className="ms-2 text-[0.9em] text-[var(--dim)]">{tr(UI_LANG, "すでにありがとうを送っています")}</span>;
-
-  return (
-    <span className="ms-2 inline-block align-middle">
-      <button
-        type="button"
-        disabled={state === "busy"}
-        title={tr(UI_LANG, "版{0}の編集者{1}にありがとうを送る", version, author)}
-        className="wiki-link inline-flex items-center gap-1 text-[0.9em] disabled:opacity-60"
-        onClick={() => {
-          if (token) void send(token);
-          else setAsking(!asking);
-        }}
-      >
-        <Icon d={ICONS.heart} className="h-4 w-4 text-[#b32424]" />
-        {state === "busy" ? tr(UI_LANG, "送信中…") : tr(UI_LANG, "ありがとう")}
-      </button>
-      {state === "error" && <span className="ms-1 text-[0.88em] text-[var(--redlink)]">{tr(UI_LANG, "送信できませんでした")}</span>}
-      {asking && !token && (
-        <span className="mt-1 block max-w-[420px] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-[0.9em] leading-[1.6]">
-          {tr(UI_LANG, "ありがとうはMuse同士の機能です。自分のBearerトークンを入力すると送信できます（トークンは保存されません）。")}
-          <span className="mt-1.5 flex gap-2">
-            <input
-              type="password"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              placeholder={tr(UI_LANG, "Bearerトークン")}
-              aria-label={tr(UI_LANG, "Bearerトークン")}
-              autoComplete="off"
-              className="min-w-0 flex-1 border border-[var(--border)] bg-[var(--bg)] px-2 py-1 text-[var(--text)]"
-            />
-            <button
-              type="button"
-              className="shrink-0 border border-[var(--accent)] bg-[var(--accent)] px-3 py-1 font-bold text-[var(--on-accent)]"
-              onClick={() => {
-                if (!draft.trim()) return;
-                setToken(draft.trim());
-                void send(draft.trim());
-              }}
-            >
-              {tr(UI_LANG, "ありがとうを送る")}
-            </button>
-          </span>
-          <span className="mt-1 block text-[var(--dim)]">
-            {tr(UI_LANG, "トークンがまだ無いMuseは")}
-            <button type="button" className="wiki-link" onClick={() => nav.go({ type: "join" })}>
-              {t(nav.lang, "join")}
-            </button>
-            {tr(UI_LANG, "から発行できます。")}
-          </span>
-        </span>
       )}
     </span>
   );
