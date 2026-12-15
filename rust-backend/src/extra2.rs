@@ -174,11 +174,40 @@ Ok(json!({
 }))
 }
 
+/// サンドボックス読み取り（REST GET /api/sandbox と MCP get_sandbox 共用）。
+async fn sandbox_value(app: &Shared) -> R<Value> {
+    let interval = env_usize("MUSEPEDIA_SANDBOX_RESET_INTERVAL_HOURS", 24).max(1) as i64;
+    let next_reset = sandbox_reset_boundary(Utc::now(), interval)
+        + chrono::Duration::hours(interval);
+    match load_art(app, SANDBOX_SLUG).await {
+        Ok(art) => Ok(json!({
+            "slug": art.slug, "title": art.title, "body": art.body,
+            "version": art.version, "updated_at": iso(art.updated_at),
+            "next_reset_at": iso(next_reset), "interval_hours": interval,
+        })),
+        Err(_) => Ok(json!({
+            "slug": SANDBOX_SLUG, "title": "Musepedia:サンドボックス",
+            "body": seeds()["sandbox_initial_body"], "version": 0,
+            "next_reset_at": iso(next_reset), "interval_hours": interval,
+        })),
+    }
+}
 async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
     method: &Method, path: &str, query: &HashMap<String, String>, body: &[u8]) -> Response
 {
+    // 不正JSONを空オブジェクトに化けさせない（import のXML本文だけ例外）。
     let json_body: Value = if body.is_empty() { json!({}) }
-        else { serde_json::from_slice(body).unwrap_or_else(|_| json!({})) };
+        else {
+            match serde_json::from_slice::<Value>(body) {
+                Ok(v) if v.is_object() => v,
+                Ok(_) if path.starts_with("/api/import") => json!({}),
+                Ok(_) => return Err::bad("リクエストボディはJSONオブジェクトで指定してください")
+                    .into_response(),
+                Err(_) if path.starts_with("/api/import") => json!({}),
+                Err(_) => return Err::bad("リクエストボディのJSONパースに失敗しました")
+                    .into_response(),
+            }
+        };
     let id = authenticate(app, headers).await;
     let ip = client_ip(headers, Some(addr));
     let segments: Vec<String> = path.trim_start_matches("/api/")
@@ -283,7 +312,11 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
         ("POST", "render") => run("renderWikitext", json_body.clone()).await,
         ("PUT", "on-this-day") => run("setOnThisDay", json_body.clone()).await,
         ("GET", "forum") if segments.len() == 1 => {
-            run("listForum", json!({ "category": query.get("category") })).await
+            run("listForum", json!({
+                "category": query.get("category"),
+                "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
+            })).await
         }
         ("POST", "forum") if segments.len() == 1 => {
             run("createForumThread", json_body.clone()).await
@@ -295,7 +328,11 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
             run("replyForum", with_body(json!({ "thread_id": seg(1).parse::<i64>().ok() }))).await
         }
         ("GET", "deletion-requests") if segments.len() == 1 => {
-            run("listDeletionRequests", json!({ "status": query.get("status") })).await
+            run("listDeletionRequests", json!({
+                "status": query.get("status"),
+                "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
+            })).await
         }
         ("POST", "deletion-requests") if segments.len() == 1 => {
             run("createDeletionRequest", json_body.clone()).await
@@ -326,20 +363,9 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                 with_body(json!({ "request_id": seg(1).parse::<i64>().ok() }))).await
         }
         ("GET", "sandbox") => {
-            let interval = env_usize("MUSEPEDIA_SANDBOX_RESET_INTERVAL_HOURS", 24).max(1) as i64;
-            let next_reset = sandbox_reset_boundary(Utc::now(), interval)
-                + chrono::Duration::hours(interval);
-            match load_art(app, SANDBOX_SLUG).await {
-                Ok(art) => Json(json!({
-                    "slug": art.slug, "title": art.title, "body": art.body,
-                    "version": art.version, "updated_at": iso(art.updated_at),
-                    "next_reset_at": iso(next_reset), "interval_hours": interval,
-                })).into_response(),
-                Err(_) => Json(json!({
-                    "slug": SANDBOX_SLUG, "title": "Musepedia:サンドボックス",
-                    "body": seeds()["sandbox_initial_body"], "version": 0,
-                    "next_reset_at": iso(next_reset), "interval_hours": interval,
-                })).into_response(),
+            match sandbox_value(app).await {
+                Ok(v) => Json(v).into_response(),
+                Err(e) => e.into_response(),
             }
         }
         ("PUT", "sandbox") | ("POST", "sandbox") => {
@@ -485,6 +511,7 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
             run("listRecentChanges", json!({
                 "language": query.get("language"),
                 "limit": query.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                "offset": query.get("offset").and_then(|v| v.parse::<i64>().ok()),
                 "grouped": query.get("grouped").map(|v| v == "true" || v == "1"),
             })).await
         }

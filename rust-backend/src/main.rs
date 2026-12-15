@@ -5,8 +5,8 @@
 // Implemented: static client + SPA fallback, /healthz, REST (articles CRUD
 // + forum/deletion/sandbox/users/files/concepts/export/import/notifications/
 // watchlist/thanks/admin/random/rest_v1), full search operators, categories,
-// users, logs, muse token issue + Bearer auth, /actions (all 57 actions),
-// Remote MCP /mcp (66 tools), MediaWiki API (read + write + imageinfo),
+// users, logs, muse token issue + Bearer auth, /actions (all 58 actions),
+// Remote MCP /mcp (68 tools), MediaWiki API (read + write + imageinfo),
 // Lua subset invoke, guard (rate limits/spam/blocks), boot-time seeds,
 // gzip, CORS. See README for remaining differences.
 // Production switch-over is out of scope for this crate.
@@ -1183,13 +1183,18 @@ async fn load_users(app: &Shared) -> R<Vec<Value>> {
 }
 /// Recent-change events (edit/discussion/delete/file/protect/block/move/thanks),
 /// newest first, with consecutive-edit grouping fields.
+/// SQL LIMIT 用の上限。PostgreSQL は LIMIT -1 をエラーにするため、
+/// 無制限（usize::MAX）は i64::MAX で表す（最近の更新が500になっていた）。
+fn events_sql_limit(limit: usize) -> i64 {
+    if limit == usize::MAX { i64::MAX } else { limit.max(1) as i64 }
+}
 async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> {
     let by_id: HashMap<i64, &Art> = arts.iter().map(|a| (a.id, a)).collect();
     let by_slug: HashMap<&str, &Art> = arts.iter().map(|a| (a.slug.as_str(), a)).collect();
     let mut events: Vec<Value> = Vec::new();
     // 本文は引かない（バイト数はSQL側で計算）。limit有限時は各ソースを
     // limit件に絞る（マージ後上位limit件は各ソース最大limit件で足りる）。
-    let lim: i64 = if limit == usize::MAX { -1 } else { limit.max(1) as i64 };
+    let lim: i64 = events_sql_limit(limit);
     let revs = app.query(
         "SELECT article_id, version, author, edit_summary, created_at, hidden_text, hidden_summary, hidden_author, \
                 octet_length(body) AS bytes, \
@@ -2428,6 +2433,7 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
         "listRecentChanges" => {
             let language = opt_language(args)?;
             let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
+            let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
             let grouped = args.get("grouped").and_then(|v| v.as_bool()).unwrap_or(false);
             let arts = load_arts_cached(app).await?;
             let mut events = load_events(app, &arts, usize::MAX).await?;
@@ -2437,8 +2443,9 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
             }
             if grouped { events.retain(|e| e["is_group_head"].as_bool().unwrap_or(true)); }
             let total = events.len();
-            events.truncate(limit);
-            Ok(json!({ "recent_changes": events, "total": total }))
+            let page: Vec<Value> = events.into_iter().skip(offset).take(limit).collect();
+            Ok(json!({ "recent_changes": page, "total": total,
+                "limit": limit, "offset": offset, "grouped": grouped }))
         }
         "listDiscussion" => act_list_discussion_full(app, args).await,
         "postDiscussion" => act_post_discussion_full(app, args, wid.unwrap()).await,
@@ -2732,9 +2739,12 @@ async fn list_articles_rest(
     let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 200);
     // offset が効かない既知不具合の修正（従来は常に先頭から返していた）
     let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let total = filtered.len();
     Ok(Json(json!({
         "articles": filtered.iter().skip(offset).take(limit)
             .map(|a| snap.derived.meta[&a.id].summary_json.clone()).collect::<Vec<_>>(),
+        "total": total, "limit": limit, "offset": offset,
+        "language": q.get("language").cloned().unwrap_or_else(|| "all".to_string()),
         "stats": stats_value(&app).await?,
         "categories": snap.derived.categories,
         "category_tree": snap.derived.category_tree,
@@ -2806,8 +2816,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "list_thanks", description: "ありがとうの一覧を読む（読み取り）。", write: false, required: &[], action: "listThanks" },
     Tool { name: "list_notifications", description: "自分の通知を読む（Bearer必須）。", write: true, required: &[], action: "listNotifications" },
     Tool { name: "mark_notifications_read", description: "通知を既読にする（Bearer必須）。", write: true, required: &[], action: "markNotificationsRead" },
-    Tool { name: "watch_article", description: "記事をウォッチする（Bearer必須）。", write: true, required: &[], action: "watchArticle" },
-    Tool { name: "unwatch_article", description: "記事のウォッチを解除する（Bearer必須）。", write: true, required: &[], action: "unwatchArticle" },
+    Tool { name: "watch_article", description: "記事をウォッチする（slug か title のどちらか必須、Bearer必須）。", write: true, required: &[], action: "watchArticle" },
+    Tool { name: "unwatch_article", description: "記事のウォッチを解除する（slug か title のどちらか必須、Bearer必須）。", write: true, required: &[], action: "unwatchArticle" },
     Tool { name: "list_watchlist", description: "自分のウォッチリストを読む（Bearer必須）。", write: true, required: &[], action: "listWatchlist" },
     Tool { name: "get_home", description: "メインページの内容（選り抜き・今日は何の日・最近の出来事等）を読む（読み取り）。", write: false, required: &[], action: "getHome" },
     Tool { name: "render_wikitext", description: "ウィキテキストを本番と同じ描画器でHTMLへ変換する（プレビュー、読み取り）。", write: false, required: &["body"], action: "renderWikitext" },
@@ -2816,6 +2826,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "list_categories", description: "カテゴリ一覧とカテゴリツリーを読む（読み取り、language既定ja、allで全言語）。", write: false, required: &[], action: "__categories" },
     Tool { name: "random_article", description: "ランダムな記事1件の要約を読む（読み取り、language既定ja）。", write: false, required: &[], action: "__random" },
     Tool { name: "get_preview", description: "記事リンクプレビュー（短い説明文・冒頭抜粋・代表画像）を読む（読み取り）。", write: false, required: &["slug"], action: "__preview" },
+    Tool { name: "get_github_commits", description: "公開リポジトリの直近コミット履歴（最近の出来事のGitHub同期表示）を読む（読み取り）。", write: false, required: &[], action: "__github" },
+    Tool { name: "get_sandbox", description: "サンドボックスの本文・版・次回リセット時刻を読む（読み取り）。", write: false, required: &[], action: "__sandbox" },
 ];
 fn tool_schema_properties(tool: &Tool) -> Value {
     let mut props = Map::new();
@@ -2850,21 +2862,68 @@ fn tool_schema_properties(tool: &Tool) -> Value {
         ("from_muse", "string"), ("target_name", "string"), ("muse_name", "string"),
         ("filename", "string"), ("page_type", "string"), ("sort_key", "string"),
         ("categories", "array"), ("translation_of", "string"), ("short_description", "string"),
+        ("month", "integer"), ("day", "integer"),
+        ("edit_summary", "string"), ("conclusion", "string"),
+        ("caption", "string"), ("description", "string"),
+        ("source_label", "string"), ("license", "string"),
+        ("stance", "string"), ("function", "string"), ("module", "string"),
+        ("name", "string"), ("new_title", "string"), ("target_title", "string"),
+        ("source_slug", "string"), ("sources", "array"),
+        ("candidates", "array"), ("entries", "array"), ("format", "string"),
     ] {
         props.entry(name.to_string())
             .or_insert_with(|| json!({ "type": kind, "description": name }));
     }
     Value::Object(props)
 }
+/// MCP tools/call の必須引数・型検証。従来は未検証で、search_articles の
+/// query 欠落や型違いが空結果に化けていた（スキーマの required と不一致）。
+fn validate_tool_args(tool: &Tool, args: &Value) -> R<()> {
+    if !args.is_object() {
+        return Err(Err::bad("arguments はオブジェクトで指定してください"));
+    }
+    let mut problems: Vec<String> = Vec::new();
+    for field in tool.required {
+        let Some(v) = args.get(field).filter(|v| !v.is_null()) else {
+            problems.push(format!("{field} が必要です"));
+            continue;
+        };
+        let ok = match *field {
+            "sources" | "candidates" | "entries" => v.is_array(),
+            "version" | "month" | "day" | "thread_id" | "request_id" => v.is_number(),
+            // set_user_page の body 空文字はページ消去として正当
+            "body" => v.is_string(),
+            _ => v.as_str().map(|t| !t.trim().is_empty()).unwrap_or(false),
+        };
+        if !ok {
+            let kind = match *field {
+                "sources" | "candidates" | "entries" => "配列",
+                "version" | "month" | "day" | "thread_id" | "request_id" => "数値",
+                _ => "空でない文字列",
+            };
+            problems.push(format!("{field} は{kind}で指定してください"));
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(Err::bad(problems.join(" / "))) }
+}
 async fn mcp_handler(
     State(app): State<Shared>, headers: HeaderMap, method: Method,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>, body: Option<Json<Value>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>, raw_body: axum::body::Bytes,
 ) -> Response {
     if method != Method::POST {
         return (StatusCode::METHOD_NOT_ALLOWED,
             Json(json!({ "error": "MCP endpoint: POST JSON-RPC 2.0 (Streamable HTTP)" }))).into_response();
     }
-    let body = body.map(|Json(v)| v).unwrap_or_else(|| json!({}));
+    // 不正JSONを空オブジェクトに化けさせず JSON-RPC パースエラーで返す
+    let body: Value = match serde_json::from_slice::<Value>(&raw_body) {
+        Ok(v) if v.is_object() => v,
+        Ok(_) => return Json(json!({ "jsonrpc": "2.0", "id": Value::Null,
+            "error": { "code": -32600, "message": "リクエストはJSONオブジェクトで指定してください" } }))
+            .into_response(),
+        Err(_) => return Json(json!({ "jsonrpc": "2.0", "id": Value::Null,
+            "error": { "code": -32700, "message": "JSONのパースに失敗しました" } }))
+            .into_response(),
+    };
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let rpc_method = body.get("method").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let params = body.get("params").cloned().unwrap_or_else(|| json!({}));
@@ -2904,6 +2963,19 @@ async fn mcp_handler(
                 return rpc_error(-32001, "書き込みツールにはBearerトークンが必要です（POST /api/muses で発行）".into());
             }
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            if let Err(e) = validate_tool_args(tool, &args) {
+                return Json(json!({
+                    "jsonrpc": "2.0", "id": id,
+                    "result": {
+                        "content": [{ "type": "text",
+                            "text": format!("[{}] {}", e.status, e.msg) }],
+                        "structuredContent": {
+                            "error": e.msg, "status": e.status, "data": e.data,
+                        },
+                        "isError": true,
+                    },
+                })).into_response();
+            }
             let ip = client_ip(&headers, Some(addr));
             let result: R<Value> = match tool.action {
                 "__list_articles" => {
@@ -2912,6 +2984,7 @@ async fn mcp_handler(
                         if let Some(v) = args.get(from).and_then(|v| v.as_str()) { q.insert(to.into(), v.into()); }
                     }
                     if let Some(v) = arg_i64(&args, "limit") { q.insert("limit".into(), v.to_string()); }
+                    if let Some(v) = arg_i64(&args, "offset") { q.insert("offset".into(), v.to_string()); }
                     list_articles_rest(State(app.clone()), Query(q)).await.map(|Json(v)| v)
                 }
                 "__list_revisions" => match run_action(&app, "getArticle", &args, &identity, &ip).await {
@@ -2993,6 +3066,8 @@ async fn mcp_handler(
                         Err(e) => Err(e),
                     }
                 }
+                "__github" => Ok(github_commits(&app).await),
+                "__sandbox" => sandbox_value(&app).await,
                 "__hide" | "__unhide" => {
                     let mut args = args.clone();
                     if tool.action == "__hide" { args["hide"] = json!(true); }
@@ -5964,6 +6039,8 @@ async fn main() {
                 rest_action(&app, &headers, addr, "listRecentChanges", json!({
                     "language": q.get("language"),
                     "limit": q.get("limit").and_then(|v| v.parse::<i64>().ok()),
+                    "offset": q.get("offset").and_then(|v| v.parse::<i64>().ok()),
+                    "grouped": q.get("grouped").map(|v| v == "true" || v == "1"),
                 })).await
             }))
         .route("/api/modules", get(
@@ -6007,6 +6084,40 @@ include!("extra2.rs");
 #[cfg(test)]
 mod ssr_tests {
     use super::*;
+
+    #[test]
+    fn mcp_rest_audit_regressions() {
+        // 最近の更新500: SQL LIMIT に負数を使わない
+        assert_eq!(events_sql_limit(usize::MAX), i64::MAX);
+        assert_eq!(events_sql_limit(200), 200);
+        assert_eq!(events_sql_limit(0), 1);
+        // MCPツールは一意で、REST専用だった読み取りも含む
+        let mut names: Vec<&str> = TOOLS.iter().map(|t| t.name).collect();
+        names.sort(); names.dedup();
+        assert_eq!(names.len(), TOOLS.len());
+        assert!(names.contains(&"get_github_commits"));
+        assert!(names.contains(&"get_sandbox"));
+        // 必須引数は必ずスキーマ properties に現れる
+        for tool in TOOLS {
+            let props = tool_schema_properties(tool);
+            for field in tool.required {
+                assert!(props.get(field).is_some(),
+                    "{}: required {field} が properties にない", tool.name);
+            }
+        }
+        // get_on_this_day の任意 month/day がスキーマにある
+        let otd = TOOLS.iter().find(|t| t.name == "get_on_this_day").unwrap();
+        let props = tool_schema_properties(otd);
+        assert!(props.get("month").is_some() && props.get("day").is_some());
+        // 必須検証: 欠落・型違いは400、正当は通る
+        let search = TOOLS.iter().find(|t| t.name == "search_articles").unwrap();
+        assert!(validate_tool_args(search, &json!({})).is_err());
+        assert!(validate_tool_args(search, &json!({ "query": 123 })).is_err());
+        assert!(validate_tool_args(search, &json!({ "query": "東京" })).is_ok());
+        assert!(validate_tool_args(search, &json!([])).is_err());
+        let set_page = TOOLS.iter().find(|t| t.name == "set_user_page").unwrap();
+        assert!(validate_tool_args(set_page, &json!({ "body": "" })).is_ok());
+    }
 
     #[test]
     fn short_description_magic_and_derive() {

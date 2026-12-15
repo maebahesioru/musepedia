@@ -2515,6 +2515,8 @@ async fn act_create_deletion_request(app: &Shared, args: &Value, id: &Identity) 
 }
 async fn act_list_deletion_requests(app: &Shared, args: &Value) -> R<Value> {
     let status = arg_str(args, "status");
+    let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
+    let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
     let rows = app.query("SELECT * FROM deletion_requests ORDER BY created_at DESC", &[]).await?;
     let mut out = Vec::new();
     for r in &rows {
@@ -2542,7 +2544,9 @@ async fn act_list_deletion_requests(app: &Shared, args: &Value) -> R<Value> {
             })).collect::<Vec<_>>(),
         }));
     }
-    Ok(json!({ "requests": out }))
+    let total = out.len();
+    let page: Vec<Value> = out.into_iter().skip(offset).take(limit).collect();
+    Ok(json!({ "requests": page, "total": total, "limit": limit, "offset": offset }))
 }
 async fn act_comment_deletion_request(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
     let rid = arg_i64(args, "request_id").or_else(|| arg_i64(args, "id"))
@@ -2622,6 +2626,8 @@ async fn act_conclude_deletion_request(app: &Shared, args: &Value, id: &Identity
 }
 async fn act_list_forum(app: &Shared, args: &Value) -> R<Value> {
     let category = arg_str(args, "category");
+    let limit = arg_i64(args, "limit").unwrap_or(50).clamp(1, 200) as usize;
+    let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
     let rows = app.query(
         "SELECT t.*, (SELECT count(*) FROM forum_posts p WHERE p.thread_id=t.id) AS posts, \
          (SELECT author FROM forum_posts p WHERE p.thread_id=t.id ORDER BY p.created_at DESC LIMIT 1) AS last_author \
@@ -2638,7 +2644,9 @@ async fn act_list_forum(app: &Shared, args: &Value) -> R<Value> {
                 < Utc::now() - chrono::Duration::days(90),
             "created_at": iso(r.get("created_at")), "updated_at": iso(r.get("updated_at")),
         })).collect();
-    Ok(json!({ "threads": threads }))
+    let total = threads.len();
+    let page: Vec<Value> = threads.into_iter().skip(offset).take(limit).collect();
+    Ok(json!({ "threads": page, "total": total, "limit": limit, "offset": offset }))
 }
 async fn act_get_forum_thread(app: &Shared, args: &Value) -> R<Value> {
     let tid = arg_i64(args, "thread_id").or_else(|| arg_i64(args, "id"))
