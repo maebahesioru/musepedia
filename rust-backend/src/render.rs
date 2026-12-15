@@ -294,12 +294,24 @@ fn canonical_template(name: &str) -> String {
         "infobox festival" | "infobox music festival" => Some("Infobox祭り"),
         "infobox animanga" => Some("Infobox漫画"),
         "infobox character" => Some("Infobox人物"),
-        // 時代・学問分野等の新規型（英語版の対応テンプレート名）
+        // 時代・学問分野等の新規型（英語版の対応テンプレート名。
+        // ja/en本家に実在する名前だけを正名とし、実在しない旧名は
+        // 後方互換エイリアスとしてのみ残す）
         "infobox historical era" | "infobox era" => Some("Infobox時代"),
+        // 学問分野: ja/en本家に専用Infoboxは無い（enはSidebar系、jaも同様）。
+        // 正名は日本語名 Infobox学問分野（英語版でもそのまま使う）。
+        // "infobox academic discipline" は本家に実在しない旧名で、
+        // 既存記事の後方互換のためだけに残す
         "infobox academic discipline" => Some("Infobox学問分野"),
         "infobox landform" => Some("Infobox地形"),
         "infobox tunnel" => Some("Infoboxトンネル"),
-        "infobox spacecraft" => Some("Infobox宇宙機"),
+        // 宇宙機: 本家実名は en Infobox spaceflight（ミッション）/
+        // Infobox spacecraft class（機種）/ Infobox space station（宇宙ステーション）、
+        // ja Template:宇宙機。"infobox spacecraft" は本家に実在しない旧名で、
+        // 既存記事の後方互換のためだけに残す
+        "infobox spaceflight" | "infobox spacecraft class"
+            | "infobox space station" | "infobox spacecraft"
+            | "宇宙機" => Some("Infobox宇宙機"),
         "infobox drug" | "drugbox" => Some("Infobox医薬品"),
         "infobox writing system" | "infobox ws" => Some("Infobox文字"),
         "infobox magazine" | "infobox newspaper" => Some("Infoboxメディア"),
@@ -8244,6 +8256,27 @@ mod render_tests {
         let html = render_blocks(&ctx(),
             "{{Infobox文字|分類=表意文字|使用言語=日本語・中国語|起源=古代中国|文字数=約5万}}\n\n本文。");
         assert!(html.contains("使用言語") && html.contains("文字数"), "{html}");
+    }
+
+
+    #[test]
+    fn spacecraft_academic_alias_real_names() {
+        // 宇宙機: 本家実名（spaceflight/spacecraft class/space station/宇宙機）と
+        // 旧名 spacecraft（後方互換）の全てが同じ型・色になる
+        for tpl in ["Infobox spaceflight", "Infobox spacecraft class",
+                    "Infobox space station", "宇宙機", "Infobox spacecraft"] {
+            let html = render_blocks(&ctx(),
+                &format!("{{{{{tpl}|運用者=JAXA|打上げ=2003年}}}}\n\n本文。"));
+            assert!(html.contains("運用者") && html.contains("JAXA"),
+                "{tpl}: {html}");
+            assert!(!html.contains("Infobox"), "{tpl}: {html}");
+        }
+        // 学問分野: 正名は日本語名（英語版でもそのまま）。旧名も後方互換で使える
+        for tpl in ["Infobox学問分野", "Infobox academic discipline"] {
+            let html = render_blocks(&ctx(),
+                &format!("{{{{{tpl}|分野=数学|研究対象=数と図形}}}}\n\n本文。"));
+            assert!(html.contains("研究対象"), "{tpl}: {html}");
+        }
     }
 
     #[test]
