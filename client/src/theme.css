@@ -631,7 +631,19 @@ header {
   padding-left: 1.6em;
   margin-bottom: 0.5em;
 }
-.mw-parser-output .references { font-size: 0.92em; }
+/* 脚注リストは「[1] 内容」形式（番号はHTML側の .reference-number）。
+   ol既定の「1.」マーカーと二重にならないよう消し、ぶら下げインデントにする */
+.mw-parser-output .references {
+  font-size: 0.92em;
+  list-style: none;
+  margin-left: 0;
+}
+.mw-parser-output .references li {
+  padding-left: 2.2em;
+  text-indent: -2.2em;
+  margin-bottom: 0.25em;
+}
+.mw-parser-output .references .reference-number { color: var(--dim); }
 .mw-parser-output.ssr-body .toc {
   display: inline-block;
   border: 1px solid var(--border);

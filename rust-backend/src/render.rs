@@ -1419,7 +1419,9 @@ fn references_html(ctx: &RenderCtx) -> String {
         } else {
             render_inline(ctx, r.trim())
         };
-        s.push_str(&format!("<li id=\"cite_note-{}\">{text}</li>", i + 1));
+        s.push_str(&format!(
+            "<li id=\"cite_note-{n}\"><span class=\"reference-number\">[{n}]</span> {text}</li>",
+            n = i + 1));
     }
     s.push_str("</ol>");
     s
@@ -1982,6 +1984,27 @@ struct Block {
     html: String,
 }
 
+/// 脚注マーカー（\u{1}REFn\u{1}）と区切り文字だけのテキストか。
+/// 出典節に {{cite …}} を単独で並べた記事では、マーカーだけの段落が
+/// 「[1] [2] [3]」と番号だけ先に並び、内容は {{reflist}} 側に分離して
+/// 見える。内容は脚注リストに [n] 付きで出るため、こうした段落・
+/// リスト項目は描画しない。
+fn is_ref_markers_only(text: &str) -> bool {
+    let mut rest = text;
+    let mut found = false;
+    loop {
+        rest = rest.trim_start_matches(|c: char| {
+            c.is_whitespace() || "、。，．・,.;:：；".contains(c)
+        });
+        if rest.is_empty() { return found; }
+        let Some(after) = rest.strip_prefix("\u{1}REF") else { return false };
+        let Some(end) = after.find('\u{1}') else { return false };
+        if after[..end].parse::<usize>().is_err() { return false; }
+        found = true;
+        rest = &after[end + 1..];
+    }
+}
+
 /// 本文ブロック描画（見出し・段落・リスト・表・テンプレート・目次・冒頭整列）。
 fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
     // 前処理: 脚注定義・スイッチ・数式ブロック
@@ -2013,7 +2036,7 @@ fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
     let flush_para = |blocks: &mut Vec<Block>, para: &mut Vec<String>| {
         if !para.is_empty() {
             let text = para.join(" ");
-            if !text.trim().is_empty() {
+            if !text.trim().is_empty() && !is_ref_markers_only(text.trim()) {
                 blocks.push(Block {
                     kind: "other", level: 0, heading_text: String::new(),
                     html: format!("<p>{}</p>", render_inline(ctx, text.trim())),
@@ -2024,10 +2047,16 @@ fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
     };
     let flush_list = |blocks: &mut Vec<Block>, items: &mut Vec<(usize, bool, String)>| {
         if !items.is_empty() {
-            blocks.push(Block {
-                kind: "other", level: 0, heading_text: String::new(),
-                html: render_list(ctx, items),
-            });
+            // 脚注マーカーだけの項目（出典節の箇条書きcite等）は出さない
+            let kept: Vec<(usize, bool, String)> = items.iter()
+                .filter(|(_, _, text)| !is_ref_markers_only(text.trim()))
+                .cloned().collect();
+            if !kept.is_empty() {
+                blocks.push(Block {
+                    kind: "other", level: 0, heading_text: String::new(),
+                    html: render_list(ctx, &kept),
+                });
+            }
             items.clear();
         }
     };
@@ -2949,6 +2978,32 @@ mod render_tests {
             "本文{{cite web|url=https://example.com/|title=例}}。\n\n{{reflist}}");
         assert!(html.contains("cite_note-1"), "{html}");
         assert!(html.contains("example.com"), "{html}");
+        // 脚注項目は「[1] 内容」形式
+        assert!(html.contains(
+            "<span class=\"reference-number\">[1]</span> <a href=\"https://example.com/\""),
+            "{html}");
+    }
+
+    #[test]
+    fn standalone_cites_in_sources_section() {
+        // 出典節にciteを単独で並べた記事: 番号だけの段落を出さず、
+        // 脚注リストに [n] 内容 が1行ずつ並ぶ
+        let html = render_body_only(&ctx(),
+            "本文。\n\n==出典==\n\
+             {{cite web|url=https://www.u-tokyo.ac.jp/|title=東京大学 公式サイト}}\n\
+             {{cite web|url=https://www.kyoto-u.ac.jp/|title=京都大学 公式サイト}}\n\
+             {{cite web|url=https://www.unesco.org/en|title=UNESCO 公式サイト}}\n\
+             {{reflist}}");
+        assert!(!html.contains("<sup class=\"reference\">"), "{html}");
+        assert!(html.contains(
+            "<span class=\"reference-number\">[1]</span> <a href=\"https://www.u-tokyo.ac.jp/\""),
+            "{html}");
+        assert!(html.contains(
+            "<span class=\"reference-number\">[2]</span> <a href=\"https://www.kyoto-u.ac.jp/\""),
+            "{html}");
+        assert!(html.contains(
+            "<span class=\"reference-number\">[3]</span> <a href=\"https://www.unesco.org/en\""),
+            "{html}");
     }
 }
 

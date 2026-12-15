@@ -4842,7 +4842,9 @@ mod ssr_tests {
         assert!(html.contains("text-align:right"), "{html}");
         assert!(html.contains(">表示</a>"), "{html}");
         assert!(html.contains("href=\"#cite_note-1\""), "{html}");
-        assert!(html.contains("<li id=\"cite_note-1\">出典A</li>"), "{html}");
+        assert!(html.contains(
+            "<li id=\"cite_note-1\"><span class=\"reference-number\">[1]</span> 出典A</li>"),
+            "{html}");
         // 参考文献見出しは本文のもの1つだけ
         assert_eq!(html.matches("mw-headline\">参考文献</span>").count(), 1, "{html}");
     }
