@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS articles (
   categories JSONB NOT NULL DEFAULT '[]'::jsonb,
   sort_key TEXT,
   summary TEXT NOT NULL,
+  short_description TEXT NOT NULL DEFAULT '',
   featured BOOLEAN NOT NULL DEFAULT FALSE,
   page_type TEXT NOT NULL DEFAULT 'article',
   redirect_to TEXT,
@@ -29,6 +30,7 @@ CREATE TABLE IF NOT EXISTS articles (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS short_description TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS articles_language_idx ON articles (language);
 CREATE INDEX IF NOT EXISTS articles_category_idx ON articles (category);
 CREATE INDEX IF NOT EXISTS articles_concept_key_idx ON articles (concept_key);

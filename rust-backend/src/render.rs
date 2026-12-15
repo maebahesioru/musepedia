@@ -897,6 +897,8 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             format!("<p class=\"hatnote\">同名の別人物については「{}」をご覧ください。</p>",
                 wiki_link_html(ctx, to, to))
         }
+        // 短い説明文は記事名の下・検索・プレビューに出すメタ情報。本文には出さない
+        "短い説明" | "short description" | "shortdescription" => String::new(),
         "告知" => ambox_html(ctx, "warn", args.pos(0).unwrap_or("")),
         "ユーモア格付け" => {
             let rank = args.pos(0).unwrap_or("未格付け");
@@ -1498,7 +1500,9 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
                     "<tr><td colspan=\"2\" class=\"infobox-image\"><a href=\"/wiki/{}\"><img src=\"{}\" alt=\"{}\"{} loading=\"lazy\" decoding=\"async\" /></a>",
                     encode_uri_component(&format!("ファイル:{}", filename.replace(' ', "_"))),
                     esc_html(&f.url), esc_html(caption), width_attr));
-                if !caption.is_empty() {
+                // 見出しと同一の説明は重複表示になるため出さない
+                // （例: 見出し「マリー・キュリー」＋説明「マリー・キュリー」）
+                if !caption.is_empty() && caption.trim() != heading.trim() {
                     s.push_str(&format!(
                         "<div class=\"infobox-caption\">{}</div>", render_inline(ctx, caption)));
                 }
@@ -2740,6 +2744,103 @@ fn render_body_only(ctx: &RenderCtx, body: &str) -> String {
         html.push_str(&references_html(&ctx));
     }
     html
+}
+
+
+/// テンプレート {{...}} を入れ子ごと取り除く。
+fn strip_templates(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    loop {
+        match rest.find("{{") {
+            None => { out.push_str(rest); break; }
+            Some(start) => {
+                out.push_str(&rest[..start]);
+                match ssr_template_end(&rest[start..]) {
+                    Some(end) => rest = &rest[start + end..],
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 本文自身に導入部（最初の見出しより前の地の文）があるか。
+/// ある記事では要約リードを前置すると導入部が二重になるため出さない。
+fn body_has_own_lead(body: &str) -> bool {
+    let mut head = String::new();
+    for line in body.lines() {
+        let t = line.trim();
+        if parse_heading(t).is_some() { break; }
+        head.push_str(line);
+        head.push('\n');
+    }
+    let mut text = strip_templates(&head);
+    // ファイル・カテゴリ埋め込み [[...]] を除く（通常リンクはラベルが残る）
+    loop {
+        let Some(start) = text.find("[[") else { break };
+        let Some(rel_end) = text[start..].find("]]") else { break };
+        let inner = text[start + 2..start + rel_end].to_string();
+        let label = if inner.starts_with("ファイル:") || inner.starts_with("File:")
+            || inner.starts_with("画像:") || inner.starts_with("カテゴリ:")
+            || inner.starts_with("Category:") {
+            String::new()
+        } else {
+            inner.rsplit('|').next().unwrap_or("").to_string()
+        };
+        text.replace_range(start..start + rel_end + 2, &label);
+    }
+    text.chars().filter(|c| c.is_alphanumeric()).count() >= 20
+}
+
+/// 冒頭の帽子テンプレートを切り出す（要約リードより前に出すため）。
+fn split_leading_hatnotes(body: &str) -> (Vec<String>, String) {
+    let mut inners = Vec::new();
+    let mut rest = body.trim_start();
+    loop {
+        if !rest.starts_with("{{") { break; }
+        let Some(end) = ssr_template_end(rest) else { break };
+        let inner = &rest[2..end - 2];
+        let name = canonical_template(
+            ssr_split_template_parts(inner).first().map(|s| s.trim()).unwrap_or(""));
+        if !HATNOTE_TEMPLATES.contains(&name.as_str()) { break; }
+        inners.push(inner.to_string());
+        rest = rest[end..].trim_start();
+    }
+    (inners, rest.to_string())
+}
+
+/// Infobox画像と同一ファイルの単独thumb埋め込み行を取り除く。
+/// 生成記事では Infobox の画像= と本文 [[ファイル:...|thumb|...]] に
+/// 同じ画像が二重に書かれ、画像とキャプションが2回表示されていた。
+fn dedupe_infobox_thumb(body: &str) -> String {
+    let mut infobox_imgs: Vec<String> = Vec::new();
+    for key in ["画像=", "image=", "国旗=", "画像2=", "image2="] {
+        let mut rest = body;
+        while let Some(pos) = rest.find(key) {
+            let after = &rest[pos + key.len()..];
+            let end = after.find(|c| c == '|' || c == '}' || c == '\n')
+                .unwrap_or(after.len());
+            let name = after[..end].trim().to_string();
+            if !name.is_empty() { infobox_imgs.push(name); }
+            rest = after;
+        }
+    }
+    if infobox_imgs.is_empty() { return body.to_string(); }
+    body.lines().filter(|line| {
+        let t = line.trim();
+        for prefix in ["[[ファイル:", "[[File:", "[[画像:"] {
+            if let Some(after) = t.strip_prefix(prefix) {
+                let name = after.split(|c| c == '|' || c == ']')
+                    .next().unwrap_or("").trim();
+                if infobox_imgs.iter().any(|f| f == name) && t.ends_with("]]") {
+                    return false;
+                }
+            }
+        }
+        true
+    }).collect::<Vec<_>>().join("\n")
 }
 
 /// 記事フラグメント（要約リード＋本文＋末尾UI一式）。

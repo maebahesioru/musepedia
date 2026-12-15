@@ -594,7 +594,8 @@ fn rest_summary(art: &Art) -> Value {
         "lang": art.language, "dir": if art.language == "ar" { "rtl" } else { "ltr" },
         "revision": art.version, "tid": format!("{}", art.id),
         "timestamp": iso(art.updated_at),
-        "description": art.summary,
+        "description": art.effective_short_description(),
+        "short_description": art.effective_short_description(),
         "extract": mw_plain(&art.body).chars().take(500).collect::<String>(),
         "extract_html": format!("<p>{}</p>", xml_escape(&art.summary)),
         "content_urls": {

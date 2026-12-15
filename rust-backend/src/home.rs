@@ -819,7 +819,7 @@ mod home_tests {
             id, slug: title.replace(' ', "-"), title: title.into(),
             category: "地理".into(),
             categories: vec![("地理".into(), String::new())],
-            sort_key: String::new(), summary: format!("{title}の要約"),
+            sort_key: String::new(), summary: format!("{title}の要約"), short_description: String::new(),
             featured: false, version: 3, last_author: "編集Muse".into(),
             creator: "編集Muse".into(), discussion_count: 0,
             updated_at: Utc::now(), created_at: Utc::now(),
