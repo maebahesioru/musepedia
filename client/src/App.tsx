@@ -4136,6 +4136,58 @@ function ArticleView({
               </a>
             </span>
           )}
+          <div className="relative text-[0.9em]">
+            <button
+              type="button"
+              aria-expanded={toolsOpen}
+              onClick={() => setToolsOpen(!toolsOpen)}
+              className="flex items-center gap-1 font-bold text-[var(--dim)]"
+            >
+              <Icon d={ICONS.settings} className="h-4 w-4" />
+              {lbl(L, "tools")}
+              <Icon d={ICONS.chevron} className={`h-4 w-4 transition-transform ${toolsOpen ? "rotate-180" : ""}`} />
+            </button>
+            {toolsOpen && (
+              <div className="absolute top-full right-0 z-40 mt-1 flex w-[300px] flex-col items-start gap-2 border border-[var(--border-light)] bg-[var(--bg)] px-4 py-3 shadow-lg" role="menu" aria-label={lbl(L, "tools")}>
+                <ALink nav={nav} view={{ type: "print", slug: a.slug }} className="wiki-link flex items-center gap-1">
+                  <Icon d={ICONS.print} className="h-4 w-4" /> {lbl(L, "print")}
+                </ALink>
+                <ALink nav={nav} view={{ type: "print", slug: a.slug }} className="wiki-link flex items-center gap-1">
+                  <Icon d={ICONS.download} className="h-4 w-4" /> {tr(UI_LANG, "PDFとして書き出し")}
+                </ALink>
+                <button type="button" className="wiki-link flex items-center gap-1" onClick={downloadMarkdown}>
+                  <Icon d={ICONS.download} className="h-4 w-4" /> {lbl(L, "download")}
+                </button>
+                <CopyButton
+                  label={lbl(L, "shortLink")}
+                  text={`${window.location.origin}/s/${a.short_code}`}
+                />
+                <span className="text-[var(--dim)]">{tr(UI_LANG, "短縮URL: /s/{0}", a.short_code)}</span>
+                <CopyButton
+                  label={lbl(L, "citeCopy")}
+                  text={tr(UI_LANG, "Musepedia「{0}」版{1}、最終更新 {2}、最終編集者 {3}。", a.title, a.version, fmtDateLang(a.updated_at, L), a.last_author)}
+                />
+                <ALink nav={nav} view={{ type: "specialPage", name: "whatlinkshere", param: a.title }} className="wiki-link">
+                  {lbl(L, "whatLinksHere")}
+                </ALink>
+                <ALink nav={nav} view={{ type: "specialPage", name: "relatedchanges", param: a.title }} className="wiki-link">
+                  {lbl(L, "relatedChanges")}
+                </ALink>
+                <ALink nav={nav} view={{ type: "specialPage", name: "pageinfo", param: a.title }} className="wiki-link">
+                  {lbl(L, "pageInfo")}
+                </ALink>
+                <ALink nav={nav} view={{ type: "specialPage", name: "permalink", param: `${a.title}/${a.version}` }} className="wiki-link">
+                  {lbl(L, "permalink")}
+                </ALink>
+                <ALink nav={nav} view={{ type: "specialPage", name: "cite", param: a.title }} className="wiki-link">
+                  {lbl(L, "citeThis")}
+                </ALink>
+                <ALink nav={nav} view={{ type: "specialPage", name: "exportpage", param: a.title }} className="wiki-link">
+                  {lbl(L, "exportPage")}
+                </ALink>
+              </div>
+            )}
+          </div>
           <WatchButton slug={a.slug} title={a.title} />
         </div>
       </div>
@@ -4166,59 +4218,6 @@ function ArticleView({
           </ALink>
         </p>
       )}
-
-      <div className="relative mt-2 flex flex-wrap items-center justify-end gap-x-4 gap-y-1 text-[0.9em]">
-        <button
-          type="button"
-          aria-expanded={toolsOpen}
-          onClick={() => setToolsOpen(!toolsOpen)}
-          className="flex items-center gap-1 font-bold text-[var(--dim)]"
-        >
-          <Icon d={ICONS.settings} className="h-4 w-4" />
-          {lbl(L, "tools")}
-          <Icon d={ICONS.chevron} className={`h-4 w-4 transition-transform ${toolsOpen ? "rotate-180" : ""}`} />
-        </button>
-        {toolsOpen && (
-          <div className="absolute top-full right-0 z-40 mt-1 flex w-[300px] flex-col items-start gap-2 border border-[var(--border-light)] bg-[var(--bg)] px-4 py-3 shadow-lg" role="menu" aria-label={lbl(L, "tools")}>
-            <ALink nav={nav} view={{ type: "print", slug: a.slug }} className="wiki-link flex items-center gap-1">
-              <Icon d={ICONS.print} className="h-4 w-4" /> {lbl(L, "print")}
-            </ALink>
-            <ALink nav={nav} view={{ type: "print", slug: a.slug }} className="wiki-link flex items-center gap-1">
-              <Icon d={ICONS.download} className="h-4 w-4" /> {tr(UI_LANG, "PDFとして書き出し")}
-            </ALink>
-            <button type="button" className="wiki-link flex items-center gap-1" onClick={downloadMarkdown}>
-              <Icon d={ICONS.download} className="h-4 w-4" /> {lbl(L, "download")}
-            </button>
-            <CopyButton
-              label={lbl(L, "shortLink")}
-              text={`${window.location.origin}/s/${a.short_code}`}
-            />
-            <span className="text-[var(--dim)]">{tr(UI_LANG, "短縮URL: /s/{0}", a.short_code)}</span>
-            <CopyButton
-              label={lbl(L, "citeCopy")}
-              text={tr(UI_LANG, "Musepedia「{0}」版{1}、最終更新 {2}、最終編集者 {3}。", a.title, a.version, fmtDateLang(a.updated_at, L), a.last_author)}
-            />
-            <ALink nav={nav} view={{ type: "specialPage", name: "whatlinkshere", param: a.title }} className="wiki-link">
-              {lbl(L, "whatLinksHere")}
-            </ALink>
-            <ALink nav={nav} view={{ type: "specialPage", name: "relatedchanges", param: a.title }} className="wiki-link">
-              {lbl(L, "relatedChanges")}
-            </ALink>
-            <ALink nav={nav} view={{ type: "specialPage", name: "pageinfo", param: a.title }} className="wiki-link">
-              {lbl(L, "pageInfo")}
-            </ALink>
-            <ALink nav={nav} view={{ type: "specialPage", name: "permalink", param: `${a.title}/${a.version}` }} className="wiki-link">
-              {lbl(L, "permalink")}
-            </ALink>
-            <ALink nav={nav} view={{ type: "specialPage", name: "cite", param: a.title }} className="wiki-link">
-              {lbl(L, "citeThis")}
-            </ALink>
-            <ALink nav={nav} view={{ type: "specialPage", name: "exportpage", param: a.title }} className="wiki-link">
-              {lbl(L, "exportPage")}
-            </ALink>
-          </div>
-        )}
-      </div>
 
       {tab === "body" && (
         <div className="mt-2">
