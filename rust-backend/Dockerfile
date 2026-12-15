@@ -16,6 +16,7 @@ FROM rust:1-slim AS build
 WORKDIR /src
 COPY rust-backend/Cargo.toml rust-backend/Cargo.lock* ./
 COPY rust-backend/src ./src
+COPY rust-backend/assets ./assets
 COPY rust-backend/migrations ./migrations
 RUN cargo build --release && cp target/release/musepedia-rust-backend /musepedia-rust-backend
 

@@ -5095,58 +5095,29 @@ fn ghs_name(code: u8) -> (&'static str, &'static str) {
     }
 }
 
-/// GHSピクトグラム1枚（赤菱形＋黒記号のSVG。本家は画像だが記号を描画する）。
+/// GHSピクトグラム1枚。Wikimedia Commons の公式SVG（UNECE EPS由来、
+/// パブリックドメイン）をそのまま埋め込む。出典は assets/ghs/README.md。
 fn ghs_pictogram_html(code: u8, lang: &str) -> String {
-    let symbol = match code {
-        // 爆発物: 爆弾＋爆発の放射線
-        1 => "<circle cx=\"40\" cy=\"62\" r=\"17\" fill=\"#000\"/>\
-              <g stroke=\"#000\" stroke-width=\"5\" stroke-linecap=\"round\">\
-              <path d=\"M58 40 L70 26\"/><path d=\"M64 48 L80 42\"/>\
-              <path d=\"M52 34 L56 18\"/><path d=\"M70 58 L84 60\"/></g>",
-        // 炎
-        2 => "<path d=\"M50 14 C58 30 72 38 72 58 a22 22 0 1 1 -44 0 \
-              C28 44 38 36 42 26 C46 34 50 36 52 38 C50 30 48 22 50 14 Z\" fill=\"#000\"/>",
-        // 円の上の炎
-        3 => "<circle cx=\"50\" cy=\"66\" r=\"17\" fill=\"none\" stroke=\"#000\" stroke-width=\"6\"/>\
-              <path d=\"M50 12 C56 24 66 29 66 40 a16 14 0 1 1 -32 0 \
-              C34 31 42 26 45 19 C48 25 51 26 52 27 C51 22 50 17 50 12 Z\" fill=\"#000\"/>",
-        // ガスボンベ
-        4 => "<g fill=\"#000\"><rect x=\"42\" y=\"30\" width=\"18\" height=\"52\" rx=\"8\"/>\
-              <rect x=\"46\" y=\"20\" width=\"10\" height=\"12\"/>\
-              <rect x=\"38\" y=\"14\" width=\"26\" height=\"7\" rx=\"3\"/></g>",
-        // 腐食性: 試験管から滴る液と腐食面
-        5 => "<g fill=\"#000\"><path d=\"M24 18 L44 44 L36 52 L16 26 Z\"/>\
-              <path d=\"M58 18 L78 44 L70 52 L50 26 Z\"/>\
-              <circle cx=\"42\" cy=\"60\" r=\"4\"/><circle cx=\"74\" cy=\"60\" r=\"4\"/>\
-              <rect x=\"16\" y=\"76\" width=\"68\" height=\"7\"/></g>",
-        // どくろ
-        6 => "<g fill=\"#000\"><path d=\"M28 78 L72 34 M28 34 L72 78\" \
-              stroke=\"#000\" stroke-width=\"7\" stroke-linecap=\"round\"/>\
-              <circle cx=\"50\" cy=\"44\" r=\"20\"/><rect x=\"39\" y=\"56\" width=\"22\" height=\"14\" rx=\"4\"/></g>\
-              <circle cx=\"42\" cy=\"44\" r=\"5\" fill=\"#fff\"/>\
-              <circle cx=\"58\" cy=\"44\" r=\"5\" fill=\"#fff\"/>",
-        // 感嘆符
-        7 => "<g fill=\"#000\"><rect x=\"44\" y=\"16\" width=\"12\" height=\"46\" rx=\"5\"/>\
-              <circle cx=\"50\" cy=\"78\" r=\"8\"/></g>",
-        // 健康有害性: 人体シルエット＋胸の星形
-        8 => "<g fill=\"#000\"><circle cx=\"50\" cy=\"26\" r=\"13\"/>\
-              <path d=\"M24 88 C24 60 36 46 50 46 C64 46 76 60 76 88 Z\"/></g>\
-              <path d=\"M50 56 L54 66 L64 66 L56 72 L59 82 L50 76 L41 82 L44 72 L36 66 L46 66 Z\" fill=\"#fff\"/>",
-        // 環境: 木＋魚
-        _ => "<g fill=\"#000\"><path d=\"M34 16 L52 48 L42 48 L56 72 L24 72 L36 48 L27 48 Z\"/>\
-              <rect x=\"36\" y=\"72\" width=\"8\" height=\"12\"/>\
-              <path d=\"M52 82 C62 74 76 74 84 82 C76 90 62 90 52 82 Z\"/>\
-              <path d=\"M52 82 L44 76 L44 88 Z\"/></g>",
+    let (svg, view_box) = match code {
+        1 => (include_str!("../assets/ghs/GHS01.svg"), "0 0 579 579"),
+        2 => (include_str!("../assets/ghs/GHS02.svg"), "0 0 579 579"),
+        3 => (include_str!("../assets/ghs/GHS03.svg"), "0 0 579 579"),
+        4 => (include_str!("../assets/ghs/GHS04.svg"), "0 0 579 579"),
+        5 => (include_str!("../assets/ghs/GHS05.svg"), "0 0 735 735"),
+        6 => (include_str!("../assets/ghs/GHS06.svg"), "0 0 735 735"),
+        7 => (include_str!("../assets/ghs/GHS07.svg"), "0 0 5790 5790"),
+        8 => (include_str!("../assets/ghs/GHS08.svg"), "0 0 919 919"),
+        _ => (include_str!("../assets/ghs/GHS09.svg"), "0 0 735 735"),
     };
+    // 外側の <svg> タグを外し、中身だけを自前の svg 要素へ入れる
+    let inner = svg.split_once('>').map(|(_, rest)| rest).unwrap_or(svg);
+    let inner = inner.strip_suffix("</svg>").unwrap_or(inner).trim();
     let (ja, en) = ghs_name(code);
     let label = if lang == "ja" { ja } else { en };
     format!(
         "<span class=\"ghs-pictogram\" title=\"GHS{code:02}: {label}\">\
-         <svg width=\"48\" height=\"48\" viewBox=\"0 0 100 100\" role=\"img\" \
-         aria-label=\"GHS{code:02} {label}\">\
-         <rect x=\"14\" y=\"14\" width=\"72\" height=\"72\" fill=\"#fff\" \
-         stroke=\"#e30613\" stroke-width=\"7\" \
-         transform=\"rotate(45 50 50)\"/>{symbol}</svg></span>")
+         <svg width=\"60\" height=\"60\" viewBox=\"{view_box}\" role=\"img\" \
+         aria-label=\"GHS{code:02} {label}\">{inner}</svg></span>")
 }
 
 /// GHSPictograms引数値からGHSコードを取り出す。
