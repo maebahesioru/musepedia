@@ -208,6 +208,22 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                     .into_response(),
             }
         };
+    // クエリの数値・真偽値引数は不正値を既定値に化けさせず400で返す
+    for key in ["limit", "offset", "month", "day", "version"] {
+        if let Some(v) = query.get(key) {
+            if v.trim().parse::<i64>().is_err() {
+                return Err::bad(format!("{key} は整数で指定してください")).into_response();
+            }
+        }
+    }
+    for key in ["grouped", "unread_only", "include_history"] {
+        if let Some(v) = query.get(key) {
+            if !matches!(v.trim(), "true" | "false" | "1" | "0") {
+                return Err::bad(format!("{key} は true/false で指定してください")).into_response();
+            }
+        }
+    }
+    if let Err(e) = validate_arg_types(&json_body) { return e.into_response(); }
     let id = authenticate(app, headers).await;
     let ip = client_ip(headers, Some(addr));
     let segments: Vec<String> = path.trim_start_matches("/api/")

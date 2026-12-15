@@ -382,6 +382,98 @@ fn opt_str(args: &Value, key: &str, max: usize) -> R<Option<String>> {
 fn arg_i64(args: &Value, key: &str) -> Option<i64> {
     args.get(key).and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
 }
+
+/// 既知引数の型表。任意引数の型違いを既定値に化けさせず400で返すため、
+/// MCP validate_tool_args と run_action（REST/actions共通入口）の両方で使う。
+const ARG_TYPES: &[(&str, &str)] = &[
+    ("language", "string"), ("category", "string"), ("summary", "string"),
+    ("reason", "string"), ("limit", "integer"), ("offset", "integer"),
+    ("query", "string"), ("slug", "string"), ("title", "string"),
+    ("body", "string"), ("thread_title", "string"), ("parent_id", "integer"),
+    ("reply_to", "integer"), ("base_version", "integer"), ("concept_key", "string"),
+    ("data_base64", "string"), ("media_url", "string"), ("image_url", "string"),
+    ("mime_type", "string"), ("source_url", "string"), ("article_slug", "string"),
+    ("placement", "string"), ("duration_hours", "number"),
+    ("revoke_token", "boolean"), ("include_history", "boolean"),
+    ("slugs", "array"), ("ids", "array"), ("all", "boolean"),
+    ("unread_only", "boolean"), ("grouped", "boolean"), ("status", "string"),
+    ("named_args", "object"),
+    ("create_redirect", "boolean"), ("suppress_redirect", "boolean"),
+    ("hide_body", "boolean"), ("hide_summary", "boolean"), ("hide_author", "boolean"),
+    ("hide", "boolean"), ("unhide", "boolean"),
+    ("fields", "array"), ("sort", "string"), ("group", "string"),
+    ("kind", "string"), ("actor", "string"), ("to_muse", "string"),
+    ("from_muse", "string"), ("target_name", "string"), ("muse_name", "string"),
+    ("filename", "string"), ("page_type", "string"), ("sort_key", "string"),
+    ("categories", "array"), ("translation_of", "string"), ("short_description", "string"),
+    ("month", "integer"), ("day", "integer"),
+    ("edit_summary", "string"), ("conclusion", "string"),
+    ("caption", "string"), ("description", "string"),
+    ("source_label", "string"), ("license", "string"),
+    ("stance", "string"), ("function", "string"), ("func", "string"),
+    ("module", "string"), ("module_name", "string"),
+    ("name", "string"), ("new_title", "string"), ("target_title", "string"),
+    ("source_slug", "string"), ("sources", "array"),
+    ("candidates", "array"), ("entries", "array"), ("format", "string"),
+    ("version", "integer"), ("thread_id", "integer"), ("request_id", "integer"),
+    ("xml", "string"), ("action", "string"),
+];
+fn arg_type_ok(kind: &str, v: &Value) -> bool {
+    match kind {
+        "string" => v.is_string(),
+        // 整数値の浮動小数（2.0）は許容し、2.9 の切り捨ては許容しない
+        "integer" => v.as_i64().is_some() || v.as_u64().is_some()
+            || v.as_f64().map(|f| f.is_finite() && f.fract() == 0.0).unwrap_or(false),
+        "number" => v.is_number(),
+        "boolean" => v.is_boolean(),
+        "array" => v.is_array(),
+        "object" => v.is_object(),
+        _ => true,
+    }
+}
+fn validate_arg_types(args: &Value) -> R<()> {
+    let Some(obj) = args.as_object() else {
+        return Err(Err::bad("arguments はオブジェクトで指定してください"));
+    };
+    let mut problems: Vec<String> = Vec::new();
+    for (key, v) in obj {
+        if v.is_null() { continue; }
+        // invokeModule の args / parent_args は配列・オブジェクト両対応
+        if key == "args" || key == "parent_args" {
+            if !(v.is_array() || v.is_object()) {
+                problems.push(format!("{key} は配列またはオブジェクトで指定してください"));
+            }
+            continue;
+        }
+        if let Some((_, kind)) = ARG_TYPES.iter().find(|(n, _)| n == key) {
+            if !arg_type_ok(kind, v) {
+                let label = match *kind {
+                    "string" => "文字列", "integer" => "整数", "number" => "数値",
+                    "boolean" => "真偽値", "array" => "配列", "object" => "オブジェクト",
+                    _ => kind,
+                };
+                problems.push(format!("{key} は{label}で指定してください"));
+            }
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(Err::bad(problems.join(" / "))) }
+}
+/// クエリ文字列の数値引数。不正値は既定値に化けさせず400。
+fn q_i64(q: &HashMap<String, String>, key: &str) -> R<Option<i64>> {
+    match q.get(key) {
+        None => Ok(None),
+        Some(v) => v.trim().parse::<i64>().map(Some)
+            .map_err(|_| Err::bad(format!("{key} は整数で指定してください"))),
+    }
+}
+fn q_bool(q: &HashMap<String, String>, key: &str) -> R<Option<bool>> {
+    match q.get(key).map(|v| v.trim()) {
+        None => Ok(None),
+        Some("true") | Some("1") => Ok(Some(true)),
+        Some("false") | Some("0") => Ok(Some(false)),
+        Some(_) => Err(Err::bad(format!("{key} は true/false で指定してください"))),
+    }
+}
 fn short_code(id: i64) -> String {
     const B62: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
     let mut n = id + 1000;
@@ -2469,6 +2561,7 @@ const READ_ACTIONS: [&str; 21] = ["getHome", "getArticle", "renderWikitext", "se
     "getUserPage", "invokeModule", "listConcepts", "getConcept", "listThanks"];
 
 async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity>, ip: &str) -> R<Value> {
+    validate_arg_types(args)?;
     let known = WRITE_ACTIONS.contains(&name) || AUTH_ACTIONS.contains(&name)
         || READ_ACTIONS.contains(&name);
     if !known {
@@ -2814,9 +2907,8 @@ async fn list_articles_rest(
     if q.get("sort").map(|v| v.as_str()) == Some("title") {
         filtered.sort_by(|a, b| a.title.cmp(&b.title));
     }
-    let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(50).clamp(1, 200);
-    // offset が効かない既知不具合の修正（従来は常に先頭から返していた）
-    let offset = q.get("offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let limit = q_i64(&q, "limit")?.unwrap_or(50).clamp(1, 200) as usize;
+    let offset = q_i64(&q, "offset")?.unwrap_or(0).max(0) as usize;
     let total = filtered.len();
     Ok(Json(json!({
         "articles": filtered.iter().skip(offset).take(limit)
@@ -2982,7 +3074,8 @@ fn validate_tool_args(tool: &Tool, args: &Value) -> R<()> {
             problems.push(format!("{field} は{kind}で指定してください"));
         }
     }
-    if problems.is_empty() { Ok(()) } else { Err(Err::bad(problems.join(" / "))) }
+    if !problems.is_empty() { return Err(Err::bad(problems.join(" / "))); }
+    validate_arg_types(args)
 }
 async fn mcp_handler(
     State(app): State<Shared>, headers: HeaderMap, method: Method,
@@ -6057,8 +6150,8 @@ async fn main() {
                     "category": q.get("category"),
                     // 言語分離: 既定はja（language=allで全言語）
                     "language": q.get("language").cloned().unwrap_or_else(|| "ja".to_string()),
-                    "limit": q.get("limit").and_then(|v| v.parse::<i64>().ok()),
-                    "offset": q.get("offset").and_then(|v| v.parse::<i64>().ok()),
+                    "limit": q_i64(&q, "limit")?,
+                    "offset": q_i64(&q, "offset")?,
                 })).await
             }))
         .route("/api/categories", get(|State(app): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
@@ -6088,8 +6181,8 @@ async fn main() {
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
                 rest_action(&app, &headers, addr, "listLogs", json!({
                     "kind": q.get("kind"), "actor": q.get("actor"), "slug": q.get("slug"),
-                    "limit": q.get("limit").and_then(|v| v.parse::<i64>().ok()),
-                    "offset": q.get("offset").and_then(|v| v.parse::<i64>().ok()),
+                    "limit": q_i64(&q, "limit")?,
+                    "offset": q_i64(&q, "offset")?,
                 })).await
             }))
         .route("/api/files", get(|State(app): State<Shared>| async move {
@@ -6105,8 +6198,8 @@ async fn main() {
         .route("/api/on-this-day", get(
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
                 rest_action(&app, &headers, addr, "getOnThisDay", json!({
-                    "month": q.get("month").and_then(|v| v.parse::<i64>().ok()),
-                    "day": q.get("day").and_then(|v| v.parse::<i64>().ok()),
+                    "month": q_i64(&q, "month")?,
+                    "day": q_i64(&q, "day")?,
                     "language": q.get("language"),
                 })).await
             }).put(|State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body)| async move {
@@ -6116,9 +6209,9 @@ async fn main() {
             |State(app): State<Shared>, headers: HeaderMap, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<HashMap<String, String>>| async move {
                 rest_action(&app, &headers, addr, "listRecentChanges", json!({
                     "language": q.get("language"),
-                    "limit": q.get("limit").and_then(|v| v.parse::<i64>().ok()),
-                    "offset": q.get("offset").and_then(|v| v.parse::<i64>().ok()),
-                    "grouped": q.get("grouped").map(|v| v == "true" || v == "1"),
+                    "limit": q_i64(&q, "limit")?,
+                    "offset": q_i64(&q, "offset")?,
+                    "grouped": q_bool(&q, "grouped")?,
                 })).await
             }))
         .route("/api/modules", get(
@@ -6206,6 +6299,24 @@ mod ssr_tests {
         assert_eq!(error_code_for_status(429), "rate_limited");
         assert_eq!(Err::bad("x").code(), "invalid_request");
         assert_eq!(Err::not_found("x").code(), "not_found");
+        // 任意引数の型違いは既定値に化けず400
+        assert!(validate_arg_types(&json!({ "limit": "10" })).is_err());
+        assert!(validate_arg_types(&json!({ "limit": 2.9 })).is_err());
+        assert!(validate_arg_types(&json!({ "limit": 10 })).is_ok());
+        assert!(validate_arg_types(&json!({ "limit": 10.0 })).is_ok());
+        assert!(validate_arg_types(&json!({ "grouped": "true" })).is_err());
+        assert!(validate_arg_types(&json!({ "grouped": true })).is_ok());
+        assert!(validate_arg_types(&json!({ "language": 123 })).is_err());
+        assert!(validate_arg_types(&json!({ "language": null })).is_ok());
+        assert!(validate_arg_types(&json!({ "args": [1, 2] })).is_ok());
+        assert!(validate_arg_types(&json!({ "args": "x" })).is_err());
+        assert!(validate_arg_types(&json!([])).is_err());
+        let q: HashMap<String, String> =
+            [("limit".to_string(), "abc".to_string())].into_iter().collect();
+        assert!(q_i64(&q, "limit").is_err());
+        let q: HashMap<String, String> =
+            [("grouped".to_string(), "yes".to_string())].into_iter().collect();
+        assert!(q_bool(&q, "grouped").is_err());
     }
 
     #[test]
