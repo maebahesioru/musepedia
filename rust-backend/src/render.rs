@@ -4534,6 +4534,9 @@ fn prefecture_autofill(ctx: &RenderCtx, args: &TArgs) -> TArgs {
     fill(&mut out, "コード",
          format!("{:02}000-{check}", code_no));
     fill(&mut out, "ISO 3166-2", format!("JP-{code_no:02}"));
+    if let Some(corp) = PREFECTURE_CORPORATE_NUMBERS.get(idx) {
+        fill(&mut out, "法人番号", corp.to_string());
+    }
     if out.get(&["面積値"]).is_none() {
         fill(&mut out, "面積",
              format!("'''{}'''km²", {
@@ -7826,6 +7829,7 @@ mod render_tests {
         assert!(html.contains("<th scope=\"row\">総人口</th><td>14,295,440人</td>"), "{html}");
         assert!(html.contains("<th scope=\"row\">知事</th><td>小池百合子</td>"), "{html}");
         assert!(html.contains("<th scope=\"row\">団体コード</th><td>13000-1</td>"), "{html}");
+        assert!(html.contains("8000020130001"), "{html}"); // 法人番号（東京都）
         assert!(html.contains("<th scope=\"row\">ISO 3166-2:JP</th><td>JP-13</td>"), "{html}");
         assert!(html.contains("関東地方"), "{html}");
         assert!(html.contains("北緯35.69度"), "{html}");
