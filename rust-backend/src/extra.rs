@@ -1811,22 +1811,161 @@ fn filetype_matches(kind: &str, filename: &str, mime: &str) -> bool {
         other => norm_ext == other,
     }
 }
+/// 検索スニペット用に wiki 記法を除去してプレーンテキスト化する。
+/// 太字・斜体（''' / ''）、リンク、テンプレート、見出し、表、ref、
+/// 外部リンク、HTMLタグ等がそのまま表示されないようにする。
 fn clean_body_for_snippet(body: &str) -> String {
-    let mut text = body.to_string();
+    // インポート時にエスケープされたアポストロフィ等を戻してから記法を除去する
+    let mut text = body
+        .replace("&apos;", "'").replace("&#39;", "'").replace("&#039;", "'")
+        .replace("&quot;", "\"").replace("&nbsp;", " ")
+        .replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    // HTMLコメントと <ref>…</ref> は中身ごと除去
     loop {
-        let Some(a) = text.find("{{") else { break };
-        let Some(b) = text[a..].find("}}") else { break };
-        text.replace_range(a..a + b + 2, " ");
+        let Some(a) = text.find("<!--") else { break };
+        let Some(b) = text[a..].find("-->") else { break };
+        text.replace_range(a..a + b + 3, " ");
     }
+    loop {
+        let lower = text.to_lowercase();
+        let Some(a) = lower.find("<ref") else { break };
+        let Some(gt) = text[a..].find('>') else { break };
+        if text[a..a + gt].ends_with('/') {
+            text.replace_range(a..a + gt + 1, " ");
+        } else if let Some(b) = lower[a + gt..].find("</ref>") {
+            text.replace_range(a..a + gt + b + 6, " ");
+        } else {
+            text.replace_range(a..a + gt + 1, " ");
+        }
+    }
+    // テンプレート {{…}}（入れ子・{{{引数}}}含む）を深さを見て除去
+    {
+        let mut out = String::with_capacity(text.len());
+        let bytes: Vec<char> = text.chars().collect();
+        let mut i = 0;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == '{' && bytes.get(i + 1) == Some(&'{') {
+                depth += 1;
+                i += 2;
+            } else if bytes[i] == '}' && bytes.get(i + 1) == Some(&'}') && depth > 0 {
+                depth -= 1;
+                i += 2;
+                if depth == 0 { out.push(' '); }
+            } else {
+                if depth == 0 { out.push(bytes[i]); }
+                i += 1;
+            }
+        }
+        text = out;
+    }
+    // 内部リンク [[対象|表示]] は表示だけ残す。ファイル・カテゴリは丸ごと除去
     loop {
         let Some(a) = text.find("[[") else { break };
-        let Some(b) = text[a..].find("]]") else { break };
-        let inner = text[a + 2..a + b].to_string();
-        let label = inner.rsplit('|').next().unwrap_or("").to_string();
-        text.replace_range(a..a + b + 2, &label);
+        // 入れ子リンク（画像キャプション等）を数えて対応する ]] を探す
+        let mut depth = 0usize;
+        let mut end = None;
+        let mut idx = a;
+        while idx + 1 < text.len() {
+            if text[idx..].starts_with("[[") { depth += 1; idx += 2; }
+            else if text[idx..].starts_with("]]") {
+                depth -= 1;
+                idx += 2;
+                if depth == 0 { end = Some(idx); break; }
+            } else {
+                idx += text[idx..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+            }
+        }
+        let Some(end) = end else { break };
+        let inner = text[a + 2..end - 2].to_string();
+        let head = inner.split('|').next().unwrap_or("").trim().to_lowercase();
+        let is_embed = ["ファイル:", "file:", "画像:", "image:", "media:", "カテゴリ:", "category:"]
+            .iter().any(|p| head.starts_with(p));
+        let label = if is_embed {
+            String::new()
+        } else {
+            inner.rsplit('|').next().unwrap_or("").to_string()
+        };
+        text.replace_range(a..end, &format!(" {label} "));
     }
-    let cleaned: String = text.chars()
-        .map(|c| if "#>*_`~-".contains(c) { ' ' } else { c }).collect();
+    // 外部リンク [https://… ラベル] はラベルだけ、ラベル無しは除去。
+    // Markdown の [テキスト](URL) / ![alt](URL) も同様
+    loop {
+        let Some(a) = text.find('[') else { break };
+        let Some(b) = text[a..].find(']') else { break };
+        let inner = text[a + 1..a + b].to_string();
+        let after = &text[a + b + 1..];
+        if after.starts_with('(') {
+            if let Some(c) = after.find(')') {
+                let label = if a > 0 && text[..a].ends_with('!') { inner.clone() } else { inner.clone() };
+                let start = if a > 0 && text[..a].ends_with('!') { a - 1 } else { a };
+                text.replace_range(start..a + b + 1 + c + 1, &format!(" {label} "));
+                continue;
+            }
+        }
+        let is_url = ["http://", "https://", "//"].iter().any(|p| inner.starts_with(p));
+        if is_url {
+            let label = inner.splitn(2, char::is_whitespace).nth(1).unwrap_or("").trim().to_string();
+            text.replace_range(a..a + b + 1, &format!(" {label} "));
+        } else {
+            // 通常の角括弧はそのまま残し、次を探すため一時的に退避する
+            text.replace_range(a..a + 1, "\u{1}");
+        }
+    }
+    text = text.replace('\u{1}', "[");
+    // 行単位の記法：見出し == == / ##、リスト・定義の行頭記号、表の行
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let mut l = line.trim().to_string();
+        if l.starts_with("{|") || l.starts_with("|}") || l.starts_with("|-") || l.starts_with("|+") {
+            continue;
+        }
+        if l.starts_with('|') || l.starts_with('!') {
+            l = l.replace("||", " ").replace("!!", " ");
+            l = l.trim_start_matches(['|', '!']).trim().to_string();
+            // セル属性（style="…" | 内容）は属性側を落とす
+            if let Some(pos) = l.find(" | ") {
+                if l[..pos].contains('=') { l = l[pos + 3..].to_string(); }
+            }
+        }
+        let trimmed = l.trim_start_matches(['#', '*', ':', ';', '>']).trim_start();
+        l = trimmed.to_string();
+        if l.starts_with('=') && l.ends_with('=') && l.len() > 2 {
+            l = l.trim_matches('=').trim().to_string();
+        }
+        if l.chars().all(|c| c == '-') && l.len() >= 4 { continue; }
+        lines.push(l);
+    }
+    text = lines.join(" ");
+    // マジックワード __TOC__ 等、太字・斜体のアポストロフィ連続、Markdown強調
+    loop {
+        let Some(a) = text.find("__") else { break };
+        let Some(b) = text[a + 2..].find("__") else { break };
+        let inner = &text[a + 2..a + 2 + b];
+        if !inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            text.replace_range(a..a + 2 + b + 2, " ");
+        } else {
+            break;
+        }
+    }
+    let mut cleaned = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut in_tag = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '<' => in_tag = true,
+            '>' => { in_tag = false; cleaned.push(' '); }
+            _ if in_tag => {}
+            '\'' => {
+                // '' 以上の連続は太字・斜体記法。単独の '（don't 等）は残す
+                let mut run = 1;
+                while chars.peek() == Some(&'\'') { chars.next(); run += 1; }
+                if run == 1 { cleaned.push('\''); }
+            }
+            '*' | '`' | '~' | '{' | '}' | '|' => cleaned.push(' '),
+            _ => cleaned.push(c),
+        }
+    }
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 fn search_snippet(art: &Art, terms: &[String]) -> String {
@@ -1834,14 +1973,35 @@ fn search_snippet(art: &Art, terms: &[String]) -> String {
     let lower = plain.to_lowercase();
     for term in terms {
         if term.is_empty() { continue; }
-        if let Some(at) = lower.find(term.as_str()) {
+        if let Some(at) = lower.find(&term.to_lowercase()) {
             let start = plain[..at].chars().count().saturating_sub(60);
             let snippet: String = plain.chars().skip(start).take(180).collect();
             return format!("{}{}", if start > 0 { "…" } else { "" }, snippet.trim());
         }
     }
-    if !art.summary.is_empty() { return art.summary.clone(); }
+    if !art.summary.is_empty() {
+        let cleaned = clean_body_for_snippet(&art.summary);
+        if !cleaned.is_empty() { return cleaned.chars().take(180).collect::<String>().trim().to_string(); }
+    }
     plain.chars().take(180).collect::<String>().trim().to_string()
+}
+#[cfg(test)]
+mod snippet_tests {
+    use super::clean_body_for_snippet;
+    #[test]
+    fn strips_bold_italic_and_links() {
+        let body = "'''Model Context Protocol'''（略称'''MCP'''）は、[[人工知能]]の''標準''である。\
+                    &apos;&apos;&apos;iOS&apos;&apos;&apos;も対象。don't はそのまま。";
+        let plain = clean_body_for_snippet(body);
+        assert_eq!(plain, "Model Context Protocol（略称MCP）は、 人工知能 の標準である。iOSも対象。don't はそのまま。");
+    }
+    #[test]
+    fn strips_templates_headings_refs_and_embeds() {
+        let body = "{{Infobox|名前={{入れ子}}}}\n== 概要 ==\n本文<ref>出典</ref>です。\
+                    [[ファイル:例.jpg|thumb|キャプション]] [[カテゴリ:技術]] [https://example.com 公式] 終わり。";
+        let plain = clean_body_for_snippet(body);
+        assert_eq!(plain, "概要 本文 です。 公式 終わり。");
+    }
 }
 fn collect_search_terms(node: &SearchNode, out: &mut Vec<String>) {
     match node {
