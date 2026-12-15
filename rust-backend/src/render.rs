@@ -4996,10 +4996,93 @@ fn map_relief_requested(args: &TArgs) -> bool {
         Some("yes" | "true" | "1" | "relief" | "on"))
 }
 
+/// Wikidata QID から国境ポリゴンを引く（本家 geoshape 相当）。
+/// maps.wikimedia.org/geoshape は外部利用が承認制のため、Natural Earth
+/// 110m 国境（パブリックドメイン）を QID 対応表付きで同梱して代替する。
+/// 出典は assets/geoshape/README.md。未収録QIDは空を返す。
+fn geoshape_polygons(ids: &str) -> Vec<Vec<(f64, f64)>> {
+    static COUNTRIES: std::sync::OnceLock<
+        HashMap<String, Vec<Vec<(f64, f64)>>>> = std::sync::OnceLock::new();
+    let table = COUNTRIES.get_or_init(|| {
+        let raw = include_str!("../assets/geoshape/countries.json");
+        let mut map: HashMap<String, Vec<Vec<(f64, f64)>>> = HashMap::new();
+        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
+            for (qid, rings) in obj {
+                let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
+                if let Value::Array(rings) = rings {
+                    for ring in rings {
+                        if let Value::Array(points) = ring {
+                            let poly: Vec<(f64, f64)> = points.iter()
+                                .filter_map(|p| {
+                                    let a = p.as_array()?;
+                                    Some((a.get(1)?.as_f64()?,
+                                          a.first()?.as_f64()?))
+                                }).collect();
+                            if poly.len() >= 3 { polys.push(poly); }
+                        }
+                    }
+                }
+                if !polys.is_empty() { map.insert(qid, polys); }
+            }
+        }
+        map
+    });
+    let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
+    for id in ids.split(',').take(10) {
+        let id = id.trim();
+        // QID形式のみ受ける（任意クエリ・URLは受け付けない）
+        if id.len() >= 2 && id.starts_with('Q')
+            && id[1..].chars().all(|c| c.is_ascii_digit()) {
+            if let Some(polys) = table.get(id) {
+                out.extend(polys.iter().cloned());
+            }
+        }
+    }
+    out
+}
+
+/// GeoJSON（Polygon / MultiPolygon / Feature / FeatureCollection）から
+/// リングを取り出す。<mapframe> 内側の素のGeoJSON用。
+fn geojson_polygons(value: &Value) -> Vec<Vec<(f64, f64)>> {
+    fn ring(points: &Value) -> Vec<(f64, f64)> {
+        points.as_array().map(|a| a.iter().filter_map(|p| {
+            let c = p.as_array()?;
+            Some((c.get(1)?.as_f64()?, c.first()?.as_f64()?))
+        }).collect()).unwrap_or_default()
+    }
+    match value.get("type").and_then(|t| t.as_str()) {
+        Some("Polygon") => value.get("coordinates")
+            .and_then(|c| c.as_array())
+            .map(|rings| rings.iter().map(ring)
+                .filter(|r| r.len() >= 3).collect())
+            .unwrap_or_default(),
+        Some("MultiPolygon") => value.get("coordinates")
+            .and_then(|c| c.as_array())
+            .map(|polys| polys.iter()
+                .filter_map(|p| p.as_array())
+                .flat_map(|rings| rings.iter().map(ring))
+                .filter(|r| r.len() >= 3).collect())
+            .unwrap_or_default(),
+        Some("Feature") => value.get("geometry")
+            .map(geojson_polygons).unwrap_or_default(),
+        Some("FeatureCollection") => value.get("features")
+            .and_then(|f| f.as_array())
+            .map(|fs| fs.iter().flat_map(geojson_polygons).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 fn map_polygons_from_args(args: &TArgs) -> Vec<Vec<(f64, f64)>> {
-    match args.get(&["map_polygon", "boundary_polygon", "map_boundary",
-                     "mapframe-polygon", "polygon", "境界ポリゴン"]) {
-        Some(v) => parse_map_polygons(v),
+    // 明示座標が正。無ければ mapframe-id 等のQIDから geoshape を引く
+    if let Some(v) = args.get(&["map_polygon", "boundary_polygon",
+        "map_boundary", "mapframe-polygon", "polygon", "境界ポリゴン"]) {
+        let polys = parse_map_polygons(v);
+        if !polys.is_empty() { return polys; }
+    }
+    match args.get(&["mapframe-id", "mapframe-shape", "geoshape",
+                     "qid", "wikidata"]) {
+        Some(ids) => geoshape_polygons(ids),
         None => Vec::new(),
     }
 }
@@ -5244,6 +5327,7 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "mapframe", "image_map", "地図画像", "map_image", "地図説明",
         "map_polygon", "boundary_polygon", "map_boundary",
         "mapframe-polygon", "mapframe-zoom", "境界ポリゴン", "relief",
+        "mapframe-id", "mapframe-shape", "geoshape", "qid", "wikidata",
         "latitude", "longitude",
         "ja_kanji", "ja_romaji",
     ];
@@ -6124,6 +6208,14 @@ fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
     let caption = args.get(&["caption", "説明"]).map(|s| s.to_string())
         .unwrap_or_else(|| format!("緯度 {lat}、経度 {lon}"));
     let polygons = map_polygons_from_args(args);
+    // 座標未指定で geoshape だけある場合は形状範囲へ自動フィット
+    let (lat, lon, zoom) = if lat == 0.0 && lon == 0.0 && !polygons.is_empty() {
+        polygon_fit(&polygons, width, height)
+            .map(|(flat, flon, fzoom)| (flat, flon, fzoom))
+            .unwrap_or((lat, lon, zoom))
+    } else {
+        (lat, lon, zoom)
+    };
     osm_map_html_ex(lat, lon, zoom, width, height, label, &caption, float,
                     map_relief_requested(args), &polygons, ctx)
 }
@@ -7041,18 +7133,42 @@ fn render_ext_tag(ctx: &RenderCtx, tag: &str, acc: &str) -> String {
             format!("<div class=\"gallery\">{items}</div>")
         }
         "mapframe" => {
-            let lat: f64 = ssr_attr(attrs, "latitude")
-                .and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let lon: f64 = ssr_attr(attrs, "longitude")
-                .and_then(|v| v.parse().ok()).unwrap_or(0.0);
-            let zoom: u32 = ssr_attr(attrs, "zoom")
-                .and_then(|v| v.parse().ok()).unwrap_or(12);
             let width: u32 = ssr_attr(attrs, "width")
                 .and_then(|v| v.parse().ok()).unwrap_or(400).clamp(200, 800);
             let height: u32 = ssr_attr(attrs, "height")
                 .and_then(|v| v.parse().ok()).unwrap_or(300).clamp(150, 600);
+            // 内側JSON: ExternalData（geoshape/geomask の ids）か素のGeoJSON
+            let mut polygons: Vec<Vec<(f64, f64)>> = Vec::new();
+            if let Ok(json) = serde_json::from_str::<Value>(inner.trim()) {
+                let items: Vec<&Value> = match &json {
+                    Value::Array(a) => a.iter().collect(),
+                    other => vec![other],
+                };
+                for item in items {
+                    if item.get("type").and_then(|t| t.as_str())
+                        == Some("ExternalData") {
+                        if let Some(ids) = item.get("ids")
+                            .and_then(|v| v.as_str()) {
+                            polygons.extend(geoshape_polygons(ids));
+                        }
+                    } else {
+                        polygons.extend(geojson_polygons(item));
+                    }
+                }
+            }
+            let fitted = polygon_fit(&polygons, width, height);
+            let lat: f64 = ssr_attr(attrs, "latitude")
+                .and_then(|v| v.parse().ok())
+                .or_else(|| fitted.map(|(la, _, _)| la)).unwrap_or(0.0);
+            let lon: f64 = ssr_attr(attrs, "longitude")
+                .and_then(|v| v.parse().ok())
+                .or_else(|| fitted.map(|(_, lo, _)| lo)).unwrap_or(0.0);
+            let zoom: u32 = ssr_attr(attrs, "zoom")
+                .and_then(|v| v.parse().ok())
+                .or_else(|| fitted.map(|(_, _, z)| z)).unwrap_or(12);
             let text = ssr_attr(attrs, "text").unwrap_or_default();
-            osm_map_html(lat, lon, zoom, width, height, "", &text, "none", ctx)
+            osm_map_html_ex(lat, lon, zoom, width, height, "", &text,
+                            "none", false, &polygons, ctx)
         }
         "poem" => format!("<div class=\"poem\">{}</div>",
             inner.lines().map(|l| render_inline(ctx, l.trim()))
@@ -7907,6 +8023,22 @@ mod render_tests {
         assert!(html.contains("map-polygon-overlay"), "{html}");
         assert!(html.contains("戦域"), "{html}");
         assert!(!html.contains("map_polygon"), "{html}");
+        // geoshape: mapframe-id=Q17（日本）の国境を同梱データから描く
+        let html = render_blocks(&ctx(),
+            "{{Infobox軍事紛争|conflict=戦い|mapframe-id=Q17|coordinates={{coord|35|41|N|139|41|E}}|combatant1=A|combatant2=B}}\n\n本文。");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
+        assert!(!html.contains("mapframe-id"), "{html}");
+        // <mapframe> 内側の ExternalData geoshape と素のGeoJSON
+        let html = render_blocks(&ctx(),
+            "<mapframe text=\"日本\">{\"type\":\"ExternalData\",\"service\":\"geoshape\",\"ids\":\"Q17\"}</mapframe>");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
+        let html = render_blocks(&ctx(),
+            "<mapframe latitude=\"35.5\" longitude=\"136.5\" zoom=\"8\">{\"type\":\"Polygon\",\"coordinates\":[[[136.0,35.0],[137.0,35.0],[137.0,36.0],[136.0,35.0]]]}</mapframe>");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
+        // 未収録QID・不正IDは形状なしで地図だけ出る
+        let html = render_blocks(&ctx(),
+            "{{Location map|lat=35.5|lon=136.5|mapframe-id=Q999999999|label=地点}}");
+        assert!(!html.contains("map-boundary-polygon"), "{html}");
         // GeoJSON風 [[経度,緯度],…] と地形図の併用（Location map）
         let html = render_blocks(&ctx(),
             "{{Location map|lat=35.5|lon=136.5|relief=yes|polygon=[[136.0,35.0],[137.0,35.0],[137.0,36.0]]|label=戦域}}");
