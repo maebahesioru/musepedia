@@ -175,3 +175,37 @@ Infobox植物 16 / Infobox川 12 / Infobox化学物質 12 / その他少数。
 - 特別:通知/個人設定の本家形式、ウォッチリスト実データ、保護多段階
   （現状は単段階）、名前空間欠落分、最近の更新フィルタ: 一部未完。
 - 赤リンク残969種・汎用Infobox残414件・食品/楽器等の画像: 上記の理由で残置。
+
+## 汎用Infobox残343件の新型移行（2026-12-15）
+
+開始時点: 本番API全件集計で汎用 `{{Infobox}}` 343件（全て日本語版）。
+内訳は技術45・物理学33・数学19・地球科学15・文化14・自然14・歴史12・
+日本の歴史12・気象学12・舞台芸術9・芸術8・学問8・絵画7・工芸7ほか。
+
+### コード（push済み、デプロイは親がまとめて実施）
+- 新規型を実装: Infobox時代（本家 Infobox historical era の
+  location/start/end/duration/before/including/after/monarch/leaders/
+  presidents/primeministers/key_events＋政権・首都・天皇・文化・終結等）、
+  Infobox学問分野、Infobox自然現象、Infobox技術、Infobox文化
+  （本家 Infobox art movement / dance の並びを基礎）、Infobox社会制度、
+  Infobox地形（本家 Infobox landform）、Infobox施設、Infoboxメディア
+  （本家 Infobox magazine / newspaper）、Infobox思想、Infoboxトンネル、
+  Infobox宇宙機、Infobox医薬品、Infobox文字。
+  学問分野・自然現象・技術・文化・社会制度・思想は本家に専用Infoboxが
+  無い（Sidebar等が担う）ため、本家形式（見出しは記事名、フィールド順・
+  ラベル定義、空欄非表示、型別色）に沿って新規定義した。
+- 既存client型 Infobox自動車・航空機・船舶・橋・ダム のRust側
+  フィールド順を定義。Infobox組織・学校・博物館の順序も拡充。
+- 英語名エイリアス（infobox historical era 等）、KNOWN_TEMPLATES、
+  client INFOBOX_TYPES（テンプレート説明へ自動反映）へ追加。
+- cargo test: 新規テスト era_and_discipline_infobox_types 追加。
+
+### データ（本番APIで実施）
+- 343件全件を新型へ移行（テンプレート名のみ差し替え、フィールド・画像・
+  出典・本文は保持。編集競合回避に base_version 指定）。
+  内訳: 文化72・技術71・自然現象66・学問分野43・時代22・施設14・
+  社会制度12・地形12・メディア6・組織4・学校3・思想3・航空機2・
+  自動車2・船舶2・医薬品2・宇宙機2・トンネル1・博物館1・文字1・橋1・
+  ダム1。汎用Infobox 343件 → 0件（移行対象分）。
+- デプロイ前でも旧コードが未知型名を保持して汎用描画するため表示は
+  崩れない（江戸時代で確認）。型別色・フィールド順はデプロイ後に反映。
