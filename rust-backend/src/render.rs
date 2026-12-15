@@ -6914,6 +6914,21 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
     flush_para(&mut blocks, &mut para);
     flush_list(&mut blocks, &mut list_items);
 
+    // タイトル重複見出しの自動除去: 本文最初の見出しがページタイトル
+    // （名前空間を除いた形を含む）と一致したら描画しない。
+    // 例: 記事「弓道」の == 弓道 ==、利用者ページの == 自己紹介 ==
+    // （利用者ページは pageTitle=自己紹介 で描画される）。
+    if let Some(pos) = blocks.iter().position(|b| b.kind == "heading") {
+        let norm = |s: &str| s.trim().replace('_', " ")
+            .split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+        let plain = norm(&heading_plain(&blocks[pos].heading_text));
+        let title = norm(&ctx.title);
+        let title_base = title.rsplit(':').next().unwrap_or(&title).trim().to_string();
+        if !plain.is_empty() && (plain == title || plain == title_base) {
+            blocks.remove(pos);
+        }
+    }
+
     // 見出しアンカー採番と目次
     let mut anchor_counts: HashMap<String, usize> = HashMap::new();
     let mut toc_entries: Vec<(usize, String, String)> = Vec::new();
@@ -7814,6 +7829,23 @@ mod render_tests {
         let html = render_blocks(&ctx(), "## 位置づけ\n\n本文。\n\n## 関係\n\n本文2。");
         assert!(html.contains("<h2"), "{html}");
         assert!(!html.contains("<ol>"), "{html}");
+    }
+
+    #[test]
+    fn title_duplicate_first_heading_is_dropped() {
+        // ctx title = テスト。本文最初の == テスト == は描画しない
+        let html = render_blocks(&ctx(),
+            "== テスト ==\n\n本文。\n\n== 概要 ==\n\n本文2。");
+        assert!(!html.contains("mw-headline\">テスト<"), "{html}");
+        assert!(html.contains("mw-headline\">概要<"), "{html}");
+        // 名前空間付きタイトルでも末尾と一致すれば落とす
+        let mut c = ctx();
+        c.title = "利用者:muse".into();
+        let html = render_blocks(&c, "== muse ==\n\n本文。");
+        assert!(!html.contains("<h2"), "{html}");
+        // 一致しない最初の見出しは残す
+        let html = render_blocks(&ctx(), "== 概要 ==\n\n本文。");
+        assert!(html.contains("mw-headline\">概要<"), "{html}");
     }
 
     #[test]

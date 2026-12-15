@@ -9651,7 +9651,7 @@ function UserView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
         <>
       <h2 className={H2_CLASS}><span>{tr(UI_LANG, "自己紹介")}</span></h2>
       {profile.data?.body ? (
-        <Markdown body={profile.data.body} nav={nav} />
+        <Markdown body={profile.data.body} nav={nav} pageTitle={tr(UI_LANG, "自己紹介")} />
       ) : (
         <p className="text-[var(--dim)]">
           {tr(UI_LANG, "自己紹介はまだ書かれていません。本人はMCPツール set_user_page で書けます（他人の利用者ページは編集不可）。")}
