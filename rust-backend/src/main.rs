@@ -5343,15 +5343,48 @@ fn ssr_wiki_cell(raw: &str, header: bool) -> SsrCell {
     SsrCell { text: cell.to_string(), header, colspan: 1, rowspan: 1 }
 }
 /// wikitable のセル区切り。正式記法は見出し !! / データ || だが、
-/// 生成記事には単独の「 ! 」「 | 」区切りも多いため両方を受ける。
-/// リンク [[a|b]] や属性 colspan=2|本文 は空白を伴わないので誤分割しない。
-fn ssr_split_table_cells<'a>(rest: &'a str, header: bool) -> Vec<&'a str> {
-    let (double, single) = if header { ("!!", " ! ") } else { ("||", " | ") };
-    if rest.contains(double) {
-        rest.split(double).collect()
-    } else {
-        rest.split(single).collect()
+/// 生成記事には単独の ! / | 区切り（空白あり・なし両方）も多いため受ける。
+/// リンク [[a|b]]・テンプレート {{t|a}} の中の | は分割しない。
+/// 末尾の区切りで生じる空セルは落とす。
+fn ssr_split_table_cells(rest: &str, header: bool) -> Vec<String> {
+    let sep = if header { '!' } else { '|' };
+    let mut cells: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let bytes: Vec<char> = rest.chars().collect();
+    let mut depth_link = 0i32;
+    let mut depth_tpl = 0i32;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        let next = bytes.get(i + 1).copied();
+        if c == '[' && next == Some('[') { depth_link += 1; cur.push_str("[["); i += 2; continue; }
+        if c == ']' && next == Some(']') { depth_link -= 1; cur.push_str("]]"); i += 2; continue; }
+        if c == '{' && next == Some('{') { depth_tpl += 1; cur.push_str("{{"); i += 2; continue; }
+        if c == '}' && next == Some('}') { depth_tpl -= 1; cur.push_str("}}"); i += 2; continue; }
+        if c == sep && depth_link <= 0 && depth_tpl <= 0 {
+            // 属性 colspan=2|本文 の | は区切りでない（直前が =値 の形）
+            let is_attr = !header && {
+                let t = cur.trim().to_lowercase();
+                ["colspan=", "rowspan=", "style=", "class=", "align=", "width="]
+                    .iter().any(|k| t.contains(k)) && !t.contains(' ')
+            };
+            if !is_attr {
+                cells.push(std::mem::take(&mut cur));
+                // !! / || の2文字目は読み飛ばす
+                if next == Some(sep) { i += 1; }
+                i += 1;
+                continue;
+            }
+        }
+        cur.push(c);
+        i += 1;
     }
+    cells.push(cur);
+    // 末尾区切り由来の空セルを落とす（先頭・途中の空セルは残す）
+    while cells.len() > 1 && cells.last().map(|c| c.trim().is_empty()).unwrap_or(false) {
+        cells.pop();
+    }
+    cells
 }
 /// 表を wikitable 形式で描画する。見出し行は React と同じく
 /// 「見出しセルを含む最初の行」を thead にする。
@@ -5415,11 +5448,20 @@ fn ssr_parse_wikitable(lines: &[&str]) -> String {
             continue;
         }
         if let Some(rest) = lt.strip_prefix('!') {
-            for c in ssr_split_table_cells(rest, true) { cur.push(ssr_wiki_cell(c, true)); }
+            for c in ssr_split_table_cells(rest, true) { cur.push(ssr_wiki_cell(&c, true)); }
             continue;
         }
         if let Some(rest) = lt.strip_prefix('|') {
-            for c in ssr_split_table_cells(rest, false) { cur.push(ssr_wiki_cell(c, false)); }
+            let cells = ssr_split_table_cells(rest, false);
+            // |- 無しで1行=1レコードの生成表: 列数分たまっていたら行を切る
+            let header_w = rows.iter().chain(std::iter::once(&cur))
+                .find(|r| r.iter().any(|c| c.header)).map(|r| r.len()).unwrap_or(0);
+            if !cur.is_empty() && cur.iter().all(|c| !c.header)
+                && ((header_w > 0 && cur.len() >= header_w)
+                    || (cells.len() > 1 && cur.len() >= cells.len())) {
+                rows.push(std::mem::take(&mut cur));
+            }
+            for c in cells { cur.push(ssr_wiki_cell(&c, false)); }
             continue;
         }
         if !lt.is_empty() {
@@ -6693,6 +6735,13 @@ mod ssr_tests {
         assert!(html.contains(">種目</th>") && html.contains(">距離</th>")
             && html.contains(">近的</td>") && html.contains(">28m</td>"), "{html}");
         assert!(!html.contains("種目 ! 距離"), "{html}");
+        // 空白なし単独区切り＋|-無し1行1レコード（絵画記事）
+        let html2 = ssr_body_html("絵画", "",
+            "{| class=\"wikitable\"\n!区分!説明\n|-\n|油彩画|油絵具で重厚な質感を表す|\n|水彩画|透明感のある色彩が特徴|\n|}",
+            &[], "article", "ja", &[]);
+        assert!(html2.contains(">区分</th>") && html2.contains(">説明</th>"), "{html2}");
+        assert!(html2.contains(">油彩画</td>") && html2.contains(">水彩画</td>"), "{html2}");
+        assert_eq!(html2.matches("<tr>").count(), 3, "{html2}");
         assert!(html.contains("href=\"#cite_note-1\""), "{html}");
         assert!(html.contains(
             "<li id=\"cite_note-1\"><span class=\"reference-number\">[1]</span> 出典A</li>"),

@@ -7305,9 +7305,17 @@ fn ssr_parse_wikitable_ctx(ctx: &RenderCtx, lines: &[&str]) -> String {
         } else if lt.starts_with("|-") {
             if !cur.is_empty() { rows.push(std::mem::take(&mut cur)); }
         } else if lt.starts_with('!') {
-            for c in ssr_split_table_cells(&lt[1..], true) { cur.push(ssr_wiki_cell(c, true)); }
+            for c in ssr_split_table_cells(&lt[1..], true) { cur.push(ssr_wiki_cell(&c, true)); }
         } else if lt.starts_with('|') {
-            for c in ssr_split_table_cells(&lt[1..], false) { cur.push(ssr_wiki_cell(c, false)); }
+            let cells = ssr_split_table_cells(&lt[1..], false);
+            let header_w = rows.iter().chain(std::iter::once(&cur))
+                .find(|r| r.iter().any(|c| c.header)).map(|r| r.len()).unwrap_or(0);
+            if !cur.is_empty() && cur.iter().all(|c| !c.header)
+                && ((header_w > 0 && cur.len() >= header_w)
+                    || (cells.len() > 1 && cur.len() >= cells.len())) {
+                rows.push(std::mem::take(&mut cur));
+            }
+            for c in cells { cur.push(ssr_wiki_cell(&c, false)); }
         } else if !lt.is_empty() {
             if let Some(last) = cur.last_mut() {
                 last.text.push('\n');
