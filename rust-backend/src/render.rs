@@ -87,7 +87,7 @@ fn parse_targs(parts: &[String]) -> TArgs {
             let k = k.trim();
             // 本家: 数値キー |1= は位置引数、空白入りキー（label 1 / access date）も名前付き
             if !k.is_empty() && k.chars().count() <= 30
-                && k.chars().all(|c| c.is_alphanumeric() || " _-".contains(c) || !c.is_ascii()) {
+                && k.chars().all(|c| c.is_alphanumeric() || " _-$".contains(c) || !c.is_ascii()) {
                 if k.chars().all(|c| c.is_ascii_digit()) {
                     if let Ok(n) = k.parse::<usize>() {
                         if n >= 1 {
@@ -2989,11 +2989,52 @@ fn convert_unit_basic(code: &str) -> Option<ConvertUnit> {
     convert_unit_static(code).or_else(|| convert_unit_prefixed(code))
 }
 
+/// 工学表記接頭辞（e3=thousand、e6=million、e9=billion、e12=trillion、
+/// e15=quadrillion。本家 Module:Convert の engineering notation）。
+/// 例: e3m2 = 123.4 thousand square metres、e6acre = million acres。
+/// 温度・逆数単位には付けられない（本家仕様）。
+fn convert_unit_eng(code: &str) -> Option<ConvertUnit> {
+    for (prefix, exp, en_scale, ja_scale) in [
+        ("e15", 15, "quadrillion", "千兆"),
+        ("e12", 12, "trillion", "兆"),
+        ("e9", 9, "billion", "十億"),
+        ("e6", 6, "million", "百万"),
+        ("e3", 3, "thousand", "千"),
+    ] {
+        let Some(base_code) = code.strip_prefix(prefix) else { continue };
+        if base_code.is_empty() { return None; }
+        let base = convert_unit_basic(base_code)
+            .or_else(|| convert_unit_per(base_code))?;
+        if base.dim == "temp" || base.recip { return None; }
+        let sup: String = exp.to_string().chars().map(|c| match c {
+            '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴',
+            '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', _ => '⁹',
+        }).collect();
+        // 通貨（前置記号のみ）は記号側を空のまま名前で規模を示す
+        let symbol = if base.symbol.is_empty() {
+            String::new()
+        } else {
+            format!("×10{sup} {}", base.symbol)
+        };
+        return Some(ConvertUnit {
+            code: code.to_string(), dim: base.dim,
+            factor: base.factor * 10f64.powi(exp),
+            symbol,
+            ja: format!("{ja_scale}{}", base.ja),
+            en: format!("{en_scale} {}", base.en_pl),
+            en_pl: format!("{en_scale} {}", base.en_pl),
+            recip: false, prefix_symbol: base.prefix_symbol,
+        });
+    }
+    None
+}
+
 fn convert_unit(code: &str) -> Option<ConvertUnit> {
     let code = convert_alias(code.trim());
     convert_unit_static(code)
         .or_else(|| convert_unit_prefixed(code))
         .or_else(|| convert_unit_per(code))
+        .or_else(|| convert_unit_eng(code))
 }
 
 fn convert_default_to(from: &ConvertUnit) -> Option<String> {
@@ -3020,6 +3061,36 @@ fn convert_default_to(from: &ConvertUnit) -> Option<String> {
         _ => "",
     };
     if !fixed.is_empty() { return Some(fixed.to_string()); }
+    // 工学表記は本家 conversion data の既定出力表に従う
+    let eng_fixed = match from.code.as_str() {
+        "e3acre" | "e6acre" => "km2",
+        "e3m2" | "e6m2" => "e6sqft",
+        "e6km2" => "e6sqmi",
+        "e6sqmi" => "e6km2",
+        "e3km2" => "e3sqmi",
+        "e3sqmi" => "e3km2",
+        _ => "",
+    };
+    if !eng_fixed.is_empty() { return Some(eng_fixed.to_string()); }
+    for prefix in ["e15", "e12", "e9", "e6", "e3"] {
+        if let Some(base_code) = from.code.strip_prefix(prefix) {
+            if let Some(base) = convert_unit_basic(base_code)
+                .or_else(|| convert_unit_per(base_code)) {
+                if let Some(def) = convert_default_to(&base) {
+                    // 既定出力にも同じ規模を付ける（e6km→e6mi）。
+                    // ただし通貨・温度等の複合既定はそのまま使う
+                    let scaled: Vec<String> = def.split_whitespace()
+                        .map(|t| if t.contains('/') || t.starts_with('e') {
+                            t.to_string()
+                        } else {
+                            format!("{prefix}{t}")
+                        }).collect();
+                    return Some(scaled.join(" "));
+                }
+            }
+            break;
+        }
+    }
     // per単位は分子・分母を英米⇔メートルで入れ替える（$/acre→$/ha、lb/sqft→kg/m2）
     if let Some((num, den)) = from.code.split_once('/') {
         fn swap(code: &str) -> Option<&str> {
@@ -3327,7 +3398,7 @@ fn convert_html(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool) -> String 
 fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
                   values: Vec<(f64, String, i32)>, seps: Vec<String>,
                   compound: Option<Vec<(f64, String, ConvertUnit)>>,
-                  from: ConvertUnit, mut to_tokens: Vec<String>,
+                  mut from: ConvertUnit, mut to_tokens: Vec<String>,
                   fail: &dyn Fn(String) -> String) -> String {
     let lang = ctx.lang.as_str();
     // 精度指定（位置引数）を取り出す
@@ -3357,7 +3428,8 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     // 出力単位（空白区切りで複数、ftinは複合出力）
     let mut outputs: Vec<Option<ConvertUnit>> = Vec::new();
     let mut ftin = false;
-    for code in to_spec.split_whitespace() {
+    // 複合出力 e6km+e6mi は空白区切りの複数出力と同じ扱い（本家 combinations）
+    for code in to_spec.split_whitespace().flat_map(|t| t.split('+')) {
         if code == "ftin" {
             ftin = true;
             outputs.push(convert_unit("ft"));
@@ -3378,6 +3450,17 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     if out_units.iter().any(|u| u.dim != from.dim) {
         let v = &values[0];
         return fail(format!("{} {}", esc_html(&v.1), esc_html(&from.symbol)));
+    }
+    // |$=€ 通貨記号の置換（換算はしない。本家 currency per unit）
+    if let Some(sign) = args.get(&["$"]) {
+        if !from.prefix_symbol.is_empty() {
+            from.prefix_symbol = sign.to_string();
+        }
+        for u in out_units.iter_mut() {
+            if !u.prefix_symbol.is_empty() {
+                u.prefix_symbol = sign.to_string();
+            }
+        }
     }
 
     let abbr = args.get(&["abbr"])
@@ -3653,7 +3736,28 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
         let sf_dp = if min_abs.is_finite() && min_abs > 0.0 {
             1 - min_abs.log10().floor() as i32
         } else { 0 };
-        unc_dp.max(sf_dp).clamp(-6, 10)
+        // 入力の有効数字に合わせる（123.4 e3m2 → 1.328 e6sqft）。
+        // 小数点のない整数の末尾ゼロは有効数字に数えない（100 km → 62 mi）
+        let in_sf = values.iter()
+            .filter(|(_, disp_str, _)| {
+                !disp_str.contains('⁄') && !disp_str.contains('+')
+            })
+            .map(|(_, disp_str, _)| {
+            let s = disp_str.replace(',', "");
+            let digits: String = s.chars()
+                .filter(|c| c.is_ascii_digit()).collect();
+            let digits = digits.trim_start_matches('0');
+            let digits = if s.contains('.') {
+                digits
+            } else {
+                digits.trim_end_matches('0')
+            };
+            digits.len() as i32
+        }).filter(|n| *n > 0).min().unwrap_or(0);
+        let in_sf_dp = if in_sf >= 2 && min_abs.is_finite() && min_abs > 0.0 {
+            in_sf - 1 - min_abs.log10().floor() as i32
+        } else { i32::MIN / 2 };
+        unc_dp.max(sf_dp).max(in_sf_dp).clamp(-6, 10)
     };
 
     let mut output_strs: Vec<String> = Vec::new();
@@ -3745,9 +3849,23 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
     let result = match disp {
         "out" | "output only" => output_joined.clone(),
         "number" | "output number only" => output_numbers.join("; "),
-        "unit" => unit_text(&from, symbol_in, plural_in, lk == "on" || lk == "in"),
-        "unit2" => unit_text(&out_units[0], symbol_out, true,
-            lk == "on" || lk == "out"),
+        // disp=unit/unit2 は単位のみ表示。通貨は前置記号も含める
+        // （$/acre、$、€/ha。本家 parts only）
+        "unit" => {
+            let t = unit_text(&from, symbol_in, plural_in,
+                lk == "on" || lk == "in");
+            if symbol_in && !from.prefix_symbol.is_empty() {
+                format!("{}{t}", esc_html(from.prefix_symbol.trim_end()))
+            } else { t }
+        }
+        "unit2" => {
+            let t = unit_text(&out_units[0], symbol_out, true,
+                lk == "on" || lk == "out");
+            if symbol_out && !out_units[0].prefix_symbol.is_empty() {
+                format!("{}{t}",
+                    esc_html(out_units[0].prefix_symbol.trim_end()))
+            } else { t }
+        }
         "sqbr" => format!("{left} [{right}]"),
         "br" => format!("{left}<br />{right}"),
         "br()" => format!("{left}<br />({right})"),
@@ -8275,7 +8393,8 @@ mod render_tests {
         let mut en = ctx();
         en.lang = "en".into();
         let html = render_body_only(&en, "{{convert|123.4|ft|m}}");
-        assert!(html.contains("123.4 feet (37.6 m)"), "{html}");
+        // 入力123.4の有効数字4桁に合わせて37.61（本家形式）
+        assert!(html.contains("123.4 feet (37.61 m)"), "{html}");
         let html = render_body_only(&en,
             "{{convert|1|m|ft|abbr=off|sp=us}}");
         assert!(html.contains("1 meter (3.3 feet)"), "{html}");
@@ -8314,6 +8433,22 @@ mod render_tests {
             ("{{convert|180|deg|radian|abbr=on}}", "180° (3.1 rad)"),
             ("{{convert|60|rpm|Hz|abbr=on}}", "60 rpm (1 Hz)"),
             ("{{convert|10|C-change|F-change|abbr=on}}", "10 °C (18 °F)"),
+            // 工学表記 e3/e6/e9/e12/e15（本家 engineering notation）
+            ("{{convert|123.4|e3m2|e6sqft|abbr=off}}",
+             "123.4千平方メートル (1.328百万平方フィート)"),
+            ("{{convert|123.4|e3m2}}", "123.4千平方メートル (1.328 ×10⁶ sq ft)"),
+            ("{{convert|120|e6acre}}", "120百万エーカー (490,000 km²)"),
+            ("{{convert|120|e6acre|e3km2|abbr=on}}",
+             "120 ×10⁶ acre (490 ×10³ km²)"),
+            ("{{convert|1.2|AU|e6km+e6mi|abbr=on}}",
+             "1.2 AU (180 ×10⁶ km; 110 ×10⁶ mi)"),
+            ("{{convert|5|e9L|e6m3|abbr=on}}", "5 ×10⁹ L (5 ×10⁶ m³)"),
+            ("{{convert|2|e12t|e9t|abbr=on}}", "2 ×10¹² t (2,000 ×10⁹ t)"),
+            // disp=unit/unit2 の通貨前置記号
+            ("{{convert|120|$/acre|$/ha|abbr=on|disp=unit}}", "$/acre"),
+            ("{{convert|120|$/acre|$/ha|abbr=on|disp=unit2}}", "$/ha"),
+            ("{{convert|5|USD|USD|abbr=on|disp=unit}}", "$"),
+            ("{{convert|10|$/mi|$/km|$=€}}", "10ドル/マイル (€6.2/km)"),
         ];
         for (body, expect) in cases {
             let html = render_body_only(&ctx(), &format!("値{body}。"));
