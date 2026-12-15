@@ -1720,29 +1720,27 @@ async fn act_get_article(app: &Shared, args: &Value, id: &Option<Identity>) -> R
         }
         files.push(v);
     }
-    // 本文Infoboxの画像フィールド（|画像= / |image=）で参照されたファイルは、
+    // 本文が参照するファイル（ファイル埋め込み・Infobox画像フィールド・
+    // {{flagicon}} の国旗候補・都道府県Infobox自動入力の国行）は、
     // article_filesに添付されていなくても表示できるよう files に含める。
+    // SSR経路（seo_article_page）と同じ wanted_file_names を使うこと。
+    // ここがInfobox画像フィールドだけだと、画面表示（記事APIの html）で
+    // 国行の国旗がローカル資産（日本国旗.png等）ではなくCommons表示になる。
     {
         let have: std::collections::HashSet<String> = files.iter()
             .filter_map(|f| f["filename"].as_str().map(|x| x.to_string())).collect();
-        let mut wanted: Vec<String> = Vec::new();
-        for key in ["|画像=", "|image=", "|国旗=", "|image_flag="] {
-            let mut from = 0;
-            while let Some(rel) = body[from..].find(key) {
-                let at = from + rel + key.len();
-                let value: String = body[at..].chars()
-                    .take_while(|c| *c != '|' && *c != '}' && *c != '\n').collect();
-                let value = value.trim().to_string();
-                if !value.is_empty() && !have.contains(&value) && !wanted.contains(&value) {
-                    wanted.push(value);
-                }
-                from = at;
-            }
-        }
-        for filename in wanted {
+        for filename in wanted_file_names(&body) {
+            if have.contains(&filename) { continue; }
             if let Ok(Some(f)) = app.one("SELECT * FROM files WHERE filename=$1", &[&filename]).await {
                 let mut v = file_json(app, &f).await;
-                v["placement"] = json!("infobox");
+                // 国旗は本文中の flagicon 位置で使うだけ。placement=infobox
+                // だとInfoboxの無い記事で国旗だけの情報ボックスが湧くため
+                // 中立な inline にする（thumb/gallery でも末尾に湧く）。
+                v["placement"] = json!(if filename.ends_with("国旗.png") {
+                    "inline"
+                } else {
+                    "infobox"
+                });
                 v["placement_caption"] = json!(null);
                 files.push(v);
             }
@@ -5354,11 +5352,17 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
                     },
                 };
                 files.push(SsrFile {
+                    // 国旗候補は flagicon 位置専用（記事API経路と同様に
+                    // inline。infobox だと国旗だけの情報ボックスが湧く）
+                    placement: if filename.ends_with("国旗.png") {
+                        "inline".to_string()
+                    } else {
+                        "infobox".to_string()
+                    },
                     filename: filename.clone(),
                     caption: f.get::<_, Option<String>>("caption").unwrap_or_default(),
                     url,
                     width: f.get("width"), height: f.get("height"),
-                    placement: "infobox".to_string(),
                 });
             }
         }
