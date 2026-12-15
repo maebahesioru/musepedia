@@ -2663,11 +2663,17 @@ function makeToggle(
     toggle.textContent = collapsed ? showLabel : hideLabel;
     toggle.setAttribute("aria-expanded", String(!collapsed));
   };
-  toggle.setAttribute("role", "button");
-  toggle.setAttribute("tabindex", "0");
+  // 実ボタン（Navboxトグル）はネイティブのフォーカス・Enter/Spaceで
+  // clickが発火するため、role/tabindex/keydownの後付けは二重トグルになる。
+  const isButton = toggle.tagName === "BUTTON";
+  if (!isButton) {
+    toggle.setAttribute("role", "button");
+    toggle.setAttribute("tabindex", "0");
+  }
   toggle.classList.add("ssr-toggle");
   apply();
   toggle.addEventListener("click", () => { collapsed = !collapsed; apply(); });
+  if (isButton) return;
   toggle.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -4177,13 +4183,7 @@ function ArticleView({
     const ssrHtml = (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml;
     const ssrSlug = (window as unknown as { __musepediaSsrSlug?: string }).__musepediaSsrSlug;
     if (ssrHtml && ssrSlug && (ssrSlug === slug || decodeURIComponent(ssrSlug) === slug)) {
-      return (
-        <div
-          className="mw-parser-output ssr-body"
-          aria-label={tr(UI_LANG, "読み込み中…")}
-          dangerouslySetInnerHTML={{ __html: ssrHtml }}
-        />
-      );
+      return <ServerHtml html={ssrHtml} lang={nav.lang} />;
     }
     return <p className="py-10 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>;
   }
@@ -10068,13 +10068,7 @@ function PrintView({ slug, nav }: { slug: string; home: Home; nav: Nav }) {
     const ssrHtml = (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml;
     const ssrSlug = (window as unknown as { __musepediaSsrSlug?: string }).__musepediaSsrSlug;
     if (ssrHtml && ssrSlug && (ssrSlug === slug || decodeURIComponent(ssrSlug) === slug)) {
-      return (
-        <div
-          className="mw-parser-output ssr-body"
-          aria-label={tr(UI_LANG, "読み込み中…")}
-          dangerouslySetInnerHTML={{ __html: ssrHtml }}
-        />
-      );
+      return <ServerHtml html={ssrHtml} lang={nav.lang} />;
     }
     return <p className="py-10 text-[var(--dim)]">{tr(UI_LANG, "読み込み中…")}</p>;
   }
@@ -11600,12 +11594,9 @@ export function App() {
         )}
           {home.isPending ? (
             (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ? (
-              <div
-                className="mw-parser-output ssr-body"
-                aria-label={t(lang, "loading")}
-                dangerouslySetInnerHTML={{
-                  __html: (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ?? "",
-                }}
+              <ServerHtml
+                html={(window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ?? ""}
+                lang={lang}
               />
             ) : (
             <div className="animate-pulse py-6" aria-label={t(lang, "loading")} role="status">

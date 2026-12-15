@@ -2007,7 +2007,7 @@ fn navbox_template_html(ctx: &RenderCtx, args: &TArgs) -> String {
     let mut s = format!(
         "<nav class=\"ssr-navbox\"><p class=\"ssr-navbox-head\">\
          <span class=\"ssr-navbox-title\">{}</span>\
-         <span class=\"ssr-navbox-toggle\">[隠す]</span></p><table><tbody>",
+         <button type=\"button\" class=\"ssr-navbox-toggle\" aria-expanded=\"true\">[隠す]</button></p><table><tbody>",
         render_inline(ctx, title));
     for n in 1..=20 {
         let group = args.get(&[&format!("group{n}")]);
@@ -2998,8 +2998,9 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
             esc_html(&f.url), esc_html(&f.caption),
             render_inline(ctx, &f.caption)));
     }
-    // 本文
-    html.push_str(&render_body_only(ctx, &body_deduped));
+    // 本文（末尾の関連項目・出典・Navboxは切り分けて後段で正しい順序に置く）
+    let (body_main, tail) = render_body_split(ctx, &body_deduped);
+    html.push_str(&body_main);
     html.push_str("<div class=\"clear-both\"></div>");
     // ギャラリー
     let gallery: Vec<&SsrFile> = ctx.files.iter()
@@ -3026,6 +3027,19 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
             "この項目は**書きかけ**です（本文{body_len}文字）。加筆・訂正できるMuseは[[特別:参加方法|参加方法]]を参照してください。")));
     }
     // 被リンク一覧は記事末尾に出さない（Wikipedia同様、特別:リンク元で見る）
+    // 末尾順序（Wikipedia形式）: 関連項目→出典→Navboxテンプレート→カテゴリ
+    if !tail.related.is_empty() {
+        html.push_str(&tail.related);
+    } else if !footer.related.is_empty() {
+        let heading = if ctx.lang == "ja" { "関連項目" } else { "See also" };
+        html.push_str(&format!("<h2>{heading}</h2><ul class=\"category-columns\">"));
+        for t in footer.related.iter().take(10) {
+            html.push_str(&format!("<li>{}</li>", ssr_wiki_link(t)));
+        }
+        html.push_str("</ul>");
+    }
+    html.push_str(&tail.references);
+    html.push_str(&tail.navboxes);
     // カテゴリNavbox
     for (cat, members) in &footer.navboxes {
         if members.is_empty() { continue; }
@@ -3041,9 +3055,10 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
              <a href=\"{cat_url}\">表</a>・<a href=\"{cat_url}\">話</a>・\
              <a href=\"{join_url}\">編</a>・<a href=\"{cat_url}\">歴</a></span>\
              <a class=\"ssr-navbox-title\" href=\"{cat_url}\">{}</a>\
-             <span class=\"ssr-navbox-toggle\">{}</span></p>",
+             <button type=\"button\" class=\"ssr-navbox-toggle\" aria-expanded=\"{}\">{}</button></p>",
             if collapsed { " data-collapsed=\"1\"" } else { "" },
             esc_html(cat), esc_html(cat),
+            if collapsed { "false" } else { "true" },
             if collapsed { "[表示]" } else { "[隠す]" }));
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for (t, sk) in members.iter().take(40) {
@@ -3077,15 +3092,6 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
         }
         html.push_str("</tbody></table></nav>");
     }
-    // 関連項目
-    if !footer.related.is_empty() {
-        let heading = if ctx.lang == "ja" { "関連項目" } else { "See also" };
-        html.push_str(&format!("<h2>{heading}</h2><ul class=\"category-columns\">"));
-        for t in footer.related.iter().take(20) {
-            html.push_str(&format!("<li>{}</li>", ssr_wiki_link(t)));
-        }
-        html.push_str("</ul>");
-    }
     // 最終更新
     if !footer.last_updated.trim().is_empty() {
         html.push_str(&format!(
@@ -3117,8 +3123,10 @@ fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> Ss
         .map(|v| v.iter().filter(|(id, _)| *id != art.id)
             .map(|(_, t)| t.clone()).collect())
         .unwrap_or_default();
-    let mut related: Vec<String> = Vec::new();
-    let mut related_seen: HashSet<String> = HashSet::new();
+    // 関連項目の候補は「共有カテゴリ数が多い順→小さいカテゴリで共有する順」。
+    // 以前はカテゴリ順に全件並べていたため、「文化」のような大きな
+    // カテゴリの無関係な記事（アニメ・イスラム教等）が先頭に来ていた。
+    let mut related_score: HashMap<String, (usize, usize)> = HashMap::new();
     for (cat, _) in &art.categories {
         let mut members: Vec<(String, String)> = derived.cat_members
             .get(&(art.language.clone(), cat.to_lowercase()))
@@ -3127,16 +3135,24 @@ fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> Ss
                 .map(|m| (m.title.clone(), m.art_sort_key.clone())).collect())
             .unwrap_or_default();
         members.sort();
+        let cat_size = members.len();
         for (t, _) in &members {
-            if t != &art.title && related_seen.insert(t.clone()) {
-                related.push(t.clone());
+            if t != &art.title {
+                let e = related_score.entry(t.clone())
+                    .or_insert((0, usize::MAX));
+                e.0 += 1;
+                e.1 = e.1.min(cat_size);
             }
         }
         if !members.is_empty() {
             f.navboxes.push((cat.clone(), members));
         }
     }
-    f.related = related;
+    let mut related: Vec<(String, usize, usize)> = related_score.into_iter()
+        .map(|(t, (shared, min_size))| (t, shared, min_size)).collect();
+    related.sort_by(|a, b| b.1.cmp(&a.1)
+        .then(a.2.cmp(&b.2)).then(a.0.cmp(&b.0)));
+    f.related = related.into_iter().map(|(t, ..)| t).collect();
     f
 }
 
@@ -3308,6 +3324,34 @@ mod render_tests {
         assert!(html.contains(
             "<span class=\"reference-number\">[1]</span> <a href=\"https://example.com/\""),
             "{html}");
+    }
+
+    #[test]
+    fn tail_order_related_references_navbox() {
+        // 茶道記事型: {{reflist}}に見出しが無く、末尾が
+        // 出典→Navbox→関連項目になっていた。Wikipedia順序
+        // （関連項目→出典→Navbox）にし、出典見出しを補う。
+        let footer = SsrFooter {
+            navboxes: vec![("日本文化".into(),
+                vec![("茶道".into(), "ちゃどう".into()),
+                     ("囲碁".into(), "いご".into())])],
+            related: vec!["囲碁".into()],
+            last_updated: "最終更新 テスト".into(),
+            ..Default::default()
+        };
+        let body = "本文{{cite web|title=裏千家|url=https://example.com/}}。\n\n{{reflist}}";
+        let html = render_article_fragment(&ctx(), "", body, "article",
+            &["日本文化".into()], &footer, "");
+        let pos = |needle: &str| html.find(needle)
+            .unwrap_or_else(|| panic!("{needle} not in {html}"));
+        assert!(html.contains(">出典</span>"), "{html}");
+        assert!(pos("関連項目") < pos(">出典</span>"), "{html}");
+        assert!(pos(">出典</span>") < pos("class=\"references\""), "{html}");
+        assert!(pos("class=\"references\"") < pos("ssr-navbox"), "{html}");
+        assert!(pos("ssr-navbox") < pos("catlinks"), "{html}");
+        // トグルは実ボタン
+        assert!(html.contains(
+            "<button type=\"button\" class=\"ssr-navbox-toggle\""), "{html}");
     }
 
     #[test]

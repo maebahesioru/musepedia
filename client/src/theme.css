@@ -769,7 +769,18 @@ header {
   transform: translateY(-50%);
   font-size: 0.85em;
   font-weight: 400;
+  /* 実ボタン化に伴うリセット（見た目は従来の[隠す]/[表示]テキストのまま） */
+  background: none;
+  border: none;
+  padding: 0.25em;
+  margin: 0;
+  color: var(--accent, inherit);
+  font-family: inherit;
+  cursor: pointer;
 }
+.mw-parser-output.ssr-body .ssr-navbox-toggle:hover { text-decoration: underline; }
+/* 折りたたみ時は表を確実に消す（table系のdisplay指定に負けない） */
+.mw-parser-output.ssr-body .ssr-navbox > table[hidden] { display: none !important; }
 .mw-parser-output.ssr-body .ssr-navbox table {
   width: 100%;
   margin: 0;
