@@ -3274,7 +3274,7 @@ function enhanceLinkPreviews(_root: HTMLElement): (() => void)[] {
   document.addEventListener("click", (e) => {
     const anchor = anchorOf(e);
     if (!anchor) return;
-    if (window.matchMedia("(hover: none)").matches && shownFor !== anchor) {
+    if (window.matchMedia("(hover: none)").matches && (shownFor !== anchor || popup.hidden)) {
       e.preventDefault();
       e.stopPropagation();
       armShow(anchor, 0);
