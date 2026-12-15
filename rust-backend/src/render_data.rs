@@ -715,6 +715,119 @@ const INFOBOX_TYPE_LABELS: &[(&str, &str, &str)] = &[
     ("Infobox宇宙機", "in_orbit", "軌道滞在期間"),
     ("Infobox宇宙機", "epoch", "元期"),
     ("Infobox宇宙機", "instruments", "搭載機器"),
+    // 学問分野: ja/en本家に専用Infoboxは無い（Sidebar系が担い、en
+    // Infobox academic は人物用で discipline/sub_discipline/school_tradition/
+    // era の項目を持つ）。寄せられるのはその項目名・ラベルまでで、
+    // 研究対象・主要概念・研究方法等は新規定義のまま
+    ("Infobox学問分野", "native_name", "現地名"),
+    ("Infobox学問分野", "other_names", "別名"),
+    ("Infobox学問分野", "discipline", "分野"),
+    ("Infobox学問分野", "fields", "分野"),
+    ("Infobox学問分野", "sub_discipline", "下位分野"),
+    ("Infobox学問分野", "school_tradition", "学派・伝統"),
+    ("Infobox学問分野", "era", "時代"),
+    ("Infobox学問分野", "etymology", "語源"),
+    ("Infobox学問分野", "main_interests", "主な関心"),
+    ("Infobox学問分野", "notable_ideas", "主要概念"),
+    ("Infobox学問分野", "influences", "影響元"),
+    ("Infobox学問分野", "influenced", "影響先"),
+    // 自然現象: 本家に汎用専用型は無く、個別事象の細分型のみ
+    // （ja Template:地震 date/time/duration/center/location/depth/scale/
+    // shindo/tsunami/landslide/deaths/money/area、en Infobox earthquake
+    // magnitude/depth/fault/areas_affected/damage/max_intensity/casualties、
+    // Infobox flood duration/date/cause/fatalities/damages/affected）。
+    // 概念記事の項目（原因・仕組み・影響・対策）は新規定義のまま、
+    // 事象記事では細分型の項目名・順序・ラベルを使えるようにする
+    ("Infobox自然現象", "native_name", "現地名"),
+    ("Infobox自然現象", "other_names", "別名"),
+    ("Infobox自然現象", "etymology", "語源"),
+    ("Infobox自然現象", "causes", "原因"), ("Infobox自然現象", "cause", "原因"),
+    ("Infobox自然現象", "date", "発生日"),
+    ("Infobox自然現象", "time", "発生時刻"),
+    ("Infobox自然現象", "duration", "持続時間"),
+    ("Infobox自然現象", "center", "震央"),
+    ("Infobox自然現象", "location", "座標"),
+    ("Infobox自然現象", "coordinates", "座標"),
+    ("Infobox自然現象", "depth", "震源の深さ"),
+    ("Infobox自然現象", "scale", "規模"),
+    ("Infobox自然現象", "magnitude", "規模"),
+    ("Infobox自然現象", "shindo", "最大震度"),
+    ("Infobox自然現象", "max_intensity", "最大震度"),
+    ("Infobox自然現象", "fault", "断層"),
+    ("Infobox自然現象", "tsunami", "津波"),
+    ("Infobox自然現象", "landslide", "地滑り"),
+    ("Infobox自然現象", "deaths", "死傷者数"),
+    ("Infobox自然現象", "casualties", "死傷者数"),
+    ("Infobox自然現象", "fatalities", "死者数"),
+    ("Infobox自然現象", "money", "被害総額"),
+    ("Infobox自然現象", "damage", "被害総額"),
+    ("Infobox自然現象", "damages", "被害総額"),
+    ("Infobox自然現象", "area", "被害地域"),
+    ("Infobox自然現象", "areas_affected", "被害地域"),
+    ("Infobox自然現象", "affected", "被害地域"),
+    // 技術: 本家に汎用専用型は無く、en Infobox electronic component
+    // （type→working_principle→inventor→invention_year→first_produced→
+    // first_produced_by→manufacturer）・Infobox computer hardware
+    // （invent-date→invent-name→designfirm→manufacturer→introduced→
+    // discontinued→cost→type）等の細分型のみ。原理・用途・応用・課題は
+    // 新規定義のまま、発明・実用化まわりを細分型に寄せる
+    ("Infobox技術", "native_name", "現地名"),
+    ("Infobox技術", "other_names", "別名"),
+    ("Infobox技術", "type", "種類"),
+    ("Infobox技術", "working_principle", "動作原理"),
+    ("Infobox技術", "inventor", "発明者"),
+    ("Infobox技術", "invent-name", "発明者"),
+    ("Infobox技術", "invention_year", "発明年"),
+    ("Infobox技術", "invent-date", "発明年"),
+    ("Infobox技術", "first_produced", "最初の生産"),
+    ("Infobox技術", "first_produced_by", "最初の生産者"),
+    ("Infobox技術", "designfirm", "設計会社"),
+    ("Infobox技術", "manufacturer", "製造会社"),
+    ("Infobox技術", "introduced", "導入"),
+    ("Infobox技術", "discontinued", "生産終了"),
+    ("Infobox技術", "cost", "価格"),
+    // 社会制度: 本家に汎用専用型は無く、en Infobox legislation
+    // （long_title→citation→territorial_extent→enacted_by→date_passed→
+    // date_enacted→date_commenced/date_effective→authorizing_legislation→
+    // administered_by→status）等の細分型のみ。目的・対象・仕組み・財源・
+    // 給付・課題は新規定義のまま、根拠法・実施主体まわりを寄せる
+    ("Infobox社会制度", "native_name", "現地名"),
+    ("Infobox社会制度", "other_names", "別名"),
+    ("Infobox社会制度", "long_title", "正式名称"),
+    ("Infobox社会制度", "citation", "法令番号"),
+    ("Infobox社会制度", "territorial_extent", "適用地域"),
+    ("Infobox社会制度", "jurisdiction", "管轄"),
+    ("Infobox社会制度", "enacted_by", "制定機関"),
+    ("Infobox社会制度", "date_passed", "可決日"),
+    ("Infobox社会制度", "date_enacted", "制定日"),
+    ("Infobox社会制度", "date_commenced", "施行日"),
+    ("Infobox社会制度", "date_effective", "施行日"),
+    ("Infobox社会制度", "authorizing_legislation", "根拠法"),
+    ("Infobox社会制度", "administered_by", "実施機関"),
+    ("Infobox社会制度", "operator", "運営者"),
+    ("Infobox社会制度", "formed", "設立"),
+    ("Infobox社会制度", "budget", "予算"),
+    ("Infobox社会制度", "employees", "職員数"),
+    ("Infobox社会制度", "status", "現況"),
+    // 思想: 本家に汎用専用型は無く（enに Infobox ideology/philosophy は
+    // 実在せず Sidebar系と人物用 Infobox philosopher が担う）、
+    // philosopher の era/region/school_tradition/main_interests/
+    // notable_works/notable_ideas と political party の ideology/position
+    // の項目名・ラベルに寄せる。主張・中心概念・転機・終結は新規定義のまま
+    ("Infobox思想", "native_name", "現地名"),
+    ("Infobox思想", "other_names", "別名"),
+    ("Infobox思想", "etymology", "語源"),
+    ("Infobox思想", "era", "時代"),
+    ("Infobox思想", "region", "地域"),
+    ("Infobox思想", "school_tradition", "学派・伝統"),
+    ("Infobox思想", "ideology", "イデオロギー"),
+    ("Infobox思想", "position", "政治的立場"),
+    ("Infobox思想", "founder", "創始者"),
+    ("Infobox思想", "main_interests", "主な関心"),
+    ("Infobox思想", "notable_ideas", "主要概念"),
+    ("Infobox思想", "notable_works", "代表作"),
+    ("Infobox思想", "influences", "影響元"),
+    ("Infobox思想", "influenced", "影響先"),
 ];
 const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     ("Infobox人物", &["生誕", "死没", "国籍", "nationality", "民族", "ethnicity", "市民権", "citizenship", "学歴", "education", "出身校", "alma_mater", "職業", "occupation", "活動期間", "years_active", "著名な実績", "known_for", "業績", "代表作", "notable_works", "肩書き", "称号", "title", "在任開始", "term_start", "在任終了", "term_end", "前任者", "predecessor", "後任者", "successor", "政党", "party", "宗教", "religion", "配偶者", "spouse", "パートナー", "partner", "子供", "子女", "children", "親", "父母", "両親", "parents", "父", "father", "母", "mother", "親族", "relatives", "受賞", "受賞歴", "awards", "署名", "signature", "補足"]),
@@ -781,11 +894,24 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     // presidents→primeministers→key_events→before/after→timeline に、
     // 日本語記事の項目（時期・政権・首都・天皇・文化・終結等）を併記する
     ("Infobox時代", &["時期", "開始", "start", "終了", "end", "期間", "duration", "地域", "中心地", "場所", "location", "含まれる時代", "含まれる領域", "including", "政権", "政体", "首都・幕府所在地", "首都", "capital", "天皇", "代表的天皇", "monarch", "monarch title", "初代将軍", "最後の将軍", "指導者", "leader", "leaders", "leader title", "大統領", "presidents", "首相", "primeministers", "政治", "政治体制", "外交", "文化", "特徴", "主な出来事", "主要な出来事", "key_events", "契機", "終結", "読み", "出典", "名称の由来", "名称由来", "住居", "集落", "代表的遺跡", "技術", "前後の時代", "前元号", "前代", "before", "次元号", "次代", "after", "next", "年表", "timeline", "timeline_name", "関連分野", "関連", "関連項目"]),
-    // 学問分野: 本家に専用Infoboxは無く Sidebar 系が担うため、分野・研究対象・
-    // 下位分野・主要概念・研究方法・代表的人物・関連学問の順で定義する
-    ("Infobox学問分野", &["英語名", "分野", "discipline", "fields", "分類", "研究対象", "対象", "主要分野", "主な下位分野", "下位分野", "sub_discipline", "主要概念", "関連概念", "研究方法", "方法", "起源", "創始者", "創始時期", "成立", "代表的人物", "語源", "応用", "応用分野", "概要", "定義", "歴史", "発展", "転機", "関連学問", "関連分野", "関連", "関連項目"]),
-    ("Infobox自然現象", &["英語名", "分野", "分類", "定義", "概要", "現象", "種類", "形態", "主な原因", "原因", "causes", "仕組み", "原理", "性質", "影響", "脅威", "対策", "代表例", "国際条約", "日本の関連法", "単位", "速度", "発見", "提唱", "応用", "関連分野", "関連", "関連項目"]),
-    ("Infobox技術", &["英語名", "略称", "分野", "分類", "種類", "概要", "定義", "原理", "方式", "仕組み", "構成要素", "材料", "素材", "用途", "主な用途", "応用", "発明", "発明者", "inventor", "開発", "実用化", "普及開始", "日本導入", "標準化", "歴史", "長所", "短所", "課題", "関連技術", "関連分野", "関連", "関連項目"]),
+    // 学問分野: ja/en本家に専用Infoboxは無く Sidebar 系が担う（en
+    // Infobox academic は人物用で discipline→sub_discipline→
+    // school_tradition の項目を持つ）。寄せられる項目名・ラベルは本家に
+    // 合わせ、研究対象・主要概念・研究方法・代表的人物・関連学問は
+    // 新規定義のまま分野→研究対象→下位分野→主要概念→研究方法の順
+    ("Infobox学問分野", &["native_name", "現地名", "other_names", "英語名", "分野", "discipline", "fields", "分類", "研究対象", "対象", "主要分野", "主な下位分野", "下位分野", "sub_discipline", "school_tradition", "学派・伝統", "主要概念", "notable_ideas", "関連概念", "main_interests", "主な関心", "研究方法", "方法", "era", "時代", "起源", "創始者", "創始時期", "成立", "代表的人物", "etymology", "語源", "応用", "応用分野", "概要", "定義", "歴史", "発展", "転機", "influences", "影響元", "influenced", "影響先", "関連学問", "関連分野", "関連", "関連項目"]),
+    // 自然現象: 本家に汎用専用型は無く個別事象の細分型のみ（ja Template:地震
+    // 発生日→発生時刻→持続時間→震央→座標→震源の深さ→規模→最大震度→津波→
+    // 地滑り→死傷者数→被害総額→被害地域、en earthquake/flood も同順）。
+    // 概念記事の項目（原因→仕組み→影響→対策）は新規定義のまま先に置き、
+    // 事象項目は細分型の順で後段に置く
+    ("Infobox自然現象", &["native_name", "現地名", "other_names", "英語名", "分野", "分類", "定義", "概要", "現象", "種類", "形態", "主な原因", "原因", "causes", "cause", "仕組み", "原理", "性質", "影響", "脅威", "対策", "代表例", "国際条約", "日本の関連法", "単位", "速度", "発見", "提唱", "etymology", "語源", "応用", "date", "発生日", "time", "発生時刻", "duration", "持続時間", "center", "震央", "location", "coordinates", "座標", "depth", "震源の深さ", "scale", "magnitude", "規模", "shindo", "max_intensity", "最大震度", "fault", "断層", "tsunami", "津波", "landslide", "地滑り", "deaths", "casualties", "死傷者数", "fatalities", "死者数", "money", "damage", "damages", "被害総額", "area", "areas_affected", "affected", "被害地域", "関連分野", "関連", "関連項目"]),
+    // 技術: 本家に汎用専用型は無く細分型のみ（en electronic component
+    // type→working_principle→inventor→invention_year→first_produced→
+    // first_produced_by→manufacturer、computer hardware invent-date→
+    // invent-name→designfirm→manufacturer→introduced→discontinued→cost）。
+    // 原理・用途・応用・課題は新規定義のまま、発明・実用化を細分型に寄せる
+    ("Infobox技術", &["native_name", "現地名", "other_names", "英語名", "略称", "分野", "分類", "種類", "type", "概要", "定義", "原理", "working_principle", "動作原理", "方式", "仕組み", "構成要素", "材料", "素材", "用途", "主な用途", "応用", "発明", "発明者", "inventor", "invent-name", "invention_year", "invent-date", "発明年", "開発", "first_produced", "最初の生産", "first_produced_by", "最初の生産者", "designfirm", "設計会社", "manufacturer", "製造会社", "実用化", "introduced", "導入", "普及開始", "日本導入", "標準化", "discontinued", "生産終了", "cost", "価格", "歴史", "長所", "短所", "課題", "関連技術", "関連分野", "関連", "関連項目"]),
     // 文化: 本家に統合型は無く細分型のみ。en Infobox art movement
     // （branch→yearsactive→location→majorfigures→influences→influenced）・
     // Infobox dance（native_name→etymology→genre→signature→tempo→
@@ -795,7 +921,12 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     // サブジャンル→fusiongenres融合ジャンル→regional/local_scenes→
     // other_topics）の表示順を統合し、既存引数を併記する
     ("Infobox文化", &["native_name", "現地名", "other_names", "英語名", "分野", "branch", "分類", "ジャンル", "genre", "主なジャンル", "概要", "定義", "etymology", "語源", "stylistic_origins", "様式的起源", "cultural_origins", "文化的起源", "起源", "origin", "発祥地", "成立", "year", "成立年", "yearsactive", "years_active", "活動時期", "地域", "場所", "location", "大成者", "創始者", "inventor", "考案者", "majorfigures", "主要人物", "主な舞台", "展示の場", "流派", "signature", "拍子", "tempo", "テンポ", "instruments", "使用楽器", "構成要素", "構成", "基本要素", "中心", "形式", "形態", "素材", "道具", "小道具", "工程", "技法", "代表作", "代表曲", "代表例", "代表的産地", "derivatives", "派生ジャンル", "subgenres", "サブジャンル", "fusiongenres", "融合ジャンル", "influences", "影響元", "influenced", "影響先", "regional_scenes", "地域シーン", "local_scenes", "ローカルシーン", "related_dances", "関連する踊り", "other_topics", "その他の項目", "国際的評価", "登録", "研究学問", "関連分野", "関連", "関連項目"]),
-    ("Infobox社会制度", &["分野", "分類", "概要", "定義", "目的", "対象", "仕組み", "制度", "根拠法", "日本の関連法", "実施主体", "運営者", "operator", "財源", "給付", "内容", "歴史", "成立", "課題", "関連分野", "関連", "関連項目"]),
+    // 社会制度: 本家に汎用専用型は無く細分型のみ（en Infobox legislation
+    // long_title→citation→territorial_extent→enacted_by→date_passed→
+    // date_enacted→date_commenced/effective→authorizing_legislation→
+    // administered_by→status）。目的・対象・仕組み・財源・給付・課題は
+    // 新規定義のまま、根拠法・実施主体・施行まわりを細分型に寄せる
+    ("Infobox社会制度", &["native_name", "現地名", "other_names", "long_title", "正式名称", "分野", "分類", "概要", "定義", "目的", "対象", "仕組み", "制度", "根拠法", "authorizing_legislation", "日本の関連法", "citation", "法令番号", "territorial_extent", "適用地域", "jurisdiction", "管轄", "実施主体", "administered_by", "実施機関", "運営者", "operator", "enacted_by", "制定機関", "date_passed", "可決日", "date_enacted", "制定日", "date_commenced", "date_effective", "施行日", "formed", "設立", "財源", "budget", "予算", "employees", "職員数", "給付", "内容", "歴史", "成立", "status", "現況", "課題", "関連分野", "関連", "関連項目"]),
     // 地形: 本家 ja/en Infobox landform（jaに「Infobox 地形」「基礎情報 地形」
     // は無く英語名のまま使われる）。ja表示順 location→座標→range→part_of→
     // water_bodies→elevation→highest_point→length→width→area→depth→drop→
@@ -827,7 +958,12 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     // 編集部名→発行人→編集長→ISSN→雑誌名コード→刊行期間→発行部数→
     // 特記事項）の表示順を統合し、既存引数を併記する
     ("Infoboxメディア", &["native_name", "現地名", "英文誌名", "愛称・略称", "誌名略", "分類", "種類", "type", "category", "ジャンル", "概要", "定義", "媒体", "形式", "format", "picture_format", "映像形式", "読者対象", "発行頻度", "刊行頻度", "frequency", "所有者", "owner", "owners", "創設者", "founder", "founders", "creator", "発行元", "出版社", "発行者", "publisher", "発行会社", "company", "編集部名", "発行人", "editor_title", "編集者の肩書", "編集者", "editor", "editor2", "editor3", "editor4", "editor5", "editor6", "編集長", "chief_editor", "chiefeditor", "編集人1氏名", "編集人2氏名", "news_editor", "報道編集者", "previous_editor", "歴代編集者", "staff_writer", "スタッフライター", "photographer", "写真家", "社長", "president", "親会社", "parent", "key_people", "主要人物", "network", "ネットワーク", "tv_stations", "放送局", "affiliations", "加盟", "sister_channels", "姉妹チャンネル", "sister_stations", "姉妹局", "subchannels", "サブチャンネル", "callsign", "コールサイン", "area", "放送対象地域", "licensee", "免許人", "運営者", "operator", "創刊", "設立", "founded", "foundation", "launched", "launch_date", "開局", "firstdate", "創刊号発行日", "airdate", "放送開始", "刊行期間", "finalnumber", "最終号", "finaldate", "lastdate", "ceased_publication", "休刊・廃刊", "closed_date", "閉局", "former_names", "旧称", "発行地", "based", "国", "発売国", "country", "publishing_country", "発行国", "本社所在地", "headquarters", "publishing_city", "発行都市", "city", "所在地", "言語", "language", "languages", "school", "学派", "発行部数", "circulation", "paid_circulation", "有料発行部数", "unpaid_circulation", "無料発行部数", "total_circulation", "総発行部数", "circulation_year", "発行部数調査年", "circulation_date", "発行部数調査年月", "発行部数調査機関", "利用者", "ウェブサイト", "公式サイト", "website", "webcast", "ウェブ放送", "ISSN", "issn", "eISSN", "eissn", "OCLC", "oclc", "雑誌名コード", "特記事項", "課題", "関連分野", "関連", "関連項目"]),
-    ("Infobox思想", &["分野", "分類", "概要", "定義", "起源", "成立", "時期", "地域", "主張", "中心概念", "主要概念", "代表的人物", "影響", "転機", "終結", "関連分野", "関連", "関連項目"]),
+    // 思想: 本家に汎用専用型は無い（en Infobox ideology/philosophy は
+    // 実在せず Sidebar系・人物用 philosopher が担う）。philosopher の
+    // era→region→school_tradition→main_interests→notable_works→
+    // notable_ideas と political party の ideology/position の項目名・
+    // ラベルに寄せ、主張・中心概念・転機・終結は新規定義のまま
+    ("Infobox思想", &["native_name", "現地名", "other_names", "分野", "分類", "概要", "定義", "etymology", "語源", "起源", "成立", "era", "時期", "時代", "地域", "region", "school_tradition", "学派・伝統", "ideology", "イデオロギー", "position", "政治的立場", "主張", "中心概念", "主要概念", "notable_ideas", "main_interests", "主な関心", "notable_works", "代表作", "創始者", "founder", "代表的人物", "influences", "影響元", "influenced", "影響先", "影響", "転機", "終結", "関連分野", "関連", "関連項目"]),
     // トンネル: 本家 ja Infobox トンネル（概要→運用→技術情報→路線図→備考）と
     // ja/en Infobox tunnel（Overview→Operation→Technical）の表示順に合わせ、
     // 英語引数と既存引数（所在地・所属路線・延長・幅員・掘削方式・着工等）を併記
