@@ -301,7 +301,7 @@ fn canonical_template(name: &str) -> String {
         "infobox tunnel" => Some("Infoboxトンネル"),
         "infobox spacecraft" => Some("Infobox宇宙機"),
         "infobox drug" | "drugbox" => Some("Infobox医薬品"),
-        "infobox writing system" => Some("Infobox文字"),
+        "infobox writing system" | "infobox ws" => Some("Infobox文字"),
         "infobox magazine" | "infobox newspaper" => Some("Infoboxメディア"),
         "infobox theatre" | "infobox venue" | "infobox aquarium"
             | "infobox botanical garden" => Some("Infobox施設"),
@@ -4755,8 +4755,8 @@ fn infobox_html(ctx: &RenderCtx, name: &str, args: &TArgs) -> String {
     }
     // 画像（image/画像、image2/画像2、Chembox ImageFile、ロゴ）
     for (img_keys, cap_keys) in [
-        (&["image", "画像", "ImageFile", "image_file", "symbol"][..],
-         &["caption", "説明", "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説", "ImageCaption"][..]),
+        (&["image", "画像", "ImageFile", "image_file", "symbol", "sample"][..],
+         &["caption", "説明", "画像説明", "画像キャプション", "キャプション", "説明文", "画像解説", "sample", "ImageCaption"][..]),
         (&["image2", "画像2", "ImageFile2", "logo", "ロゴ"][..],
          &["caption2", "説明2", "画像説明2", "ロゴ説明", "ImageCaption2"][..]),
     ] {
@@ -5425,8 +5425,9 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             }
         }
     }
-    // 言語: fam1〜fam15 を系統の階段表示へ合成（本家 Infobox language）
-    if name == "Infobox言語" {
+    // 言語・文字: fam1〜fam15 を系統の階段表示へ合成
+    // （本家 Infobox language／Infobox WS の親の文字体系）
+    if ["Infobox言語", "Infobox文字"].contains(&name) {
         let mut fams: Vec<(usize, String, usize)> = Vec::new();
         fields.retain(|(k, v, i)| {
             if let Some(n) = k.strip_prefix("fam")
@@ -5451,7 +5452,9 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
                 value.push_str("<br>");
                 value.push_str(fam.trim());
             }
-            fields.push(("言語系統".to_string(), value, first_i));
+            let row_key = if name == "Infobox言語" { "言語系統" }
+                else { "親の文字体系" };
+            fields.push((row_key.to_string(), value, first_i));
         }
     }
     // 順序表で安定ソート
@@ -8216,6 +8219,31 @@ mod render_tests {
         let html = render_blocks(&ctx(),
             "{{Infobox医薬品|分類=抗菌薬|作用機序=細胞壁合成阻害|副作用=アレルギー}}\n\n本文。");
         assert!(html.contains("作用機序") && html.contains("副作用"), "{html}");
+    }
+
+
+    #[test]
+    fn writing_system_home_template_fields() {
+        // 文字: 本家 en Infobox writing system／ja Infobox WS。
+        // type類型→languages言語→creator発明者→time時期→status状態→
+        // fam親の文字体系（階段表示）→children子→sisters姉妹→unicode→iso15924
+        let html = render_blocks(&ctx(),
+            "{{Infobox WS|name=平仮名|iso15924=Hira|unicode=U+3040–U+309F|sisters=片仮名|children=変体仮名|fam2=万葉仮名|fam1=漢字|status=使用中|time=平安時代|creator=弘法大師|languages=日本語|type=syllabary|direction=左から右}}\n\n本文。");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("類型") < pos("言語") && pos("言語") < pos("発明者")
+            && pos("発明者") < pos("時期") && pos("時期") < pos("状態")
+            && pos("状態") < pos("書記方向") && pos("書記方向") < pos("親の文字体系")
+            && pos("親の文字体系") < pos("子の文字体系")
+            && pos("子の文字体系") < pos("姉妹の文字体系")
+            && pos("姉妹の文字体系") < pos("Unicode範囲")
+            && pos("Unicode範囲") < pos("ISO 15924"), "{html}");
+        // fam1/fam2 は階段表示に合成され、生の引数名は出ない
+        assert!(html.contains("漢字") && html.contains("万葉仮名")
+            && !html.contains("fam1"), "{html}");
+        // 既存引数（分類・使用言語・起源・文字数）も従来どおり
+        let html = render_blocks(&ctx(),
+            "{{Infobox文字|分類=表意文字|使用言語=日本語・中国語|起源=古代中国|文字数=約5万}}\n\n本文。");
+        assert!(html.contains("使用言語") && html.contains("文字数"), "{html}");
     }
 
     #[test]

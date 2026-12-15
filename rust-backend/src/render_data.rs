@@ -471,6 +471,22 @@ const INFOBOX_TYPE_LABELS: &[(&str, &str, &str)] = &[
     ("Infobox医薬品", "density", "密度"), ("Infobox医薬品", "melting_point", "融点"),
     ("Infobox医薬品", "boiling_point", "沸点"),
     ("Infobox医薬品", "solubility", "水への溶解量"),
+    // 文字（en Infobox writing system／ja Infobox WS）
+    ("Infobox文字", "type", "類型"), ("Infobox文字", "typedesc", "類型詳細"),
+    ("Infobox文字", "altname", "別名"), ("Infobox文字", "native_name", "現地名"),
+    ("Infobox文字", "language", "言語"), ("Infobox文字", "languages", "言語"),
+    ("Infobox文字", "creator", "発明者"), ("Infobox文字", "date", "作成"),
+    ("Infobox文字", "published", "発表"), ("Infobox文字", "time", "時期"),
+    ("Infobox文字", "status", "状態"), ("Infobox文字", "direction", "書記方向"),
+    ("Infobox文字", "official script", "公用文字"),
+    ("Infobox文字", "region", "地域"), ("Infobox文字", "print", "印刷書体"),
+    ("Infobox文字", "romanised_from", "ローマ字化"),
+    ("Infobox文字", "romanized_from", "ローマ字化"),
+    ("Infobox文字", "family", "親の文字体系"),
+    ("Infobox文字", "children", "子の文字体系"),
+    ("Infobox文字", "sisters", "姉妹の文字体系"),
+    ("Infobox文字", "iso15924", "ISO 15924 コード"),
+    ("Infobox文字", "unicode", "Unicode範囲"),
 ];
 const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     ("Infobox人物", &["生誕", "死没", "国籍", "nationality", "民族", "ethnicity", "市民権", "citizenship", "学歴", "education", "出身校", "alma_mater", "職業", "occupation", "活動期間", "years_active", "著名な実績", "known_for", "業績", "代表作", "notable_works", "肩書き", "称号", "title", "在任開始", "term_start", "在任終了", "term_end", "前任者", "predecessor", "後任者", "successor", "政党", "party", "宗教", "religion", "配偶者", "spouse", "パートナー", "partner", "子供", "子女", "children", "親", "父母", "両親", "parents", "父", "father", "母", "mother", "親族", "relatives", "受賞", "受賞歴", "awards", "署名", "signature", "補足"]),
@@ -570,7 +586,12 @@ const INFOBOX_FIELD_ORDER: &[(&str, &[&str])] = &[
     // 元素記号引数（C/H/N等）・*_Ref/*_comment・国別legal/pregnancyの全変種は
     // 対象外（行としては汎用表示される）
     ("Infobox医薬品", &["販売名", "tradename", "発音", "pronounce", "別名", "synonyms", "AAN", "BAN", "JAN", "USAN", "IUPAC名", "IUPAC_name", "分類", "薬物クラス", "class", "drug_class", "種類", "type", "概要", "定義", "適応", "用途", "対象の病気", "target", "作用機序", "原理", "副作用", "投与経路", "routes_of_administration", "routes", "胎児危険度分類", "pregnancy_category", "pregnancy_AU", "依存性", "dependency_liability", "嗜癖傾向", "addiction_liability", "ATCコード", "ATC_prefix", "ATC_suffix", "ATCvet", "バイオシミラー", "biosimilars", "MedlinePlus", "Drugs.com", "組織", "source_tissues", "sources", "標的組織", "target_tissues", "受容体", "receptors", "アゴニスト", "agonists", "受容体拮抗薬", "antagonists", "前駆体", "precursor", "生合成", "biosynthesis", "代謝", "metabolism", "法的地位", "legal_status", "legal_JP", "legal_US", "legal_UK", "legal_EU", "legal_AU", "legal_CA", "legal_DE", "legal_BR", "legal_NZ", "legal_UN", "生体利用率", "bioavailability", "タンパク結合", "protein_bound", "代謝物質", "metabolites", "作用発現", "onset", "消失半減期", "elimination_half-life", "作用持続時間", "duration_of_action", "排泄", "excretion", "血液脳関門", "blood_brain_barrier", "CAS登録番号", "CAS_number", "PubChem", "DrugBank", "ChemSpiderID", "UNII", "KEGG", "ChEBI", "ChEMBL", "日化辞番号", "IUPHAR_ligand", "NIAID_ChemDB", "PDB_ligand", "DTXSID", "化学式", "chemical_formula", "示性式", "rational_formula", "分子量", "molecular_weight", "SMILES", "smiles", "StdInChI", "StdInChIKey", "キラリティー", "chirality", "比旋光度", "specific_rotation", "密度", "density", "融点", "melting_point", "沸点", "boiling_point", "水への溶解量", "solubility", "販売会社", "販売開始年", "販売終了年", "日本での製造", "完成国", "売上", "主要会社", "関係する人物", "外部リンク", "特記事項", "開発", "発見", "分野", "課題", "関連分野", "関連", "関連項目"]),
-    ("Infobox文字", &["分類", "種類", "writing_system", "使用言語", "言語", "language", "起源", "成立", "文字数", "書記方向", "概要", "定義", "分野", "関連分野", "関連", "関連項目"]),
+    // 文字: 本家 en Infobox writing system／ja Infobox WS（jaに「Infobox 文字」
+    // 「基礎情報 文字」は無く、Infobox writing systemはInfobox WSへリダイレクト）。
+    // ja表示順 type類型→languages言語→creator発明者→time時期→status状態→
+    // fam親の文字体系→children子→sisters姉妹→unicode→iso15924 に en項目
+    // （direction/official script/region/print等）と既存引数を併記する
+    ("Infobox文字", &["分類", "種類", "類型", "type", "typedesc", "writing_system", "別名", "altname", "native_name", "使用言語", "言語", "language", "languages", "発明者", "創作者", "creator", "作成", "date", "発表", "published", "時期", "time", "起源", "成立", "状態", "status", "書記方向", "direction", "公用文字", "official script", "地域", "region", "印刷書体", "print", "ローマ字化", "romanised_from", "romanized_from", "親の文字体系", "family", "fam1", "fam2", "fam3", "fam4", "fam5", "fam6", "fam7", "fam8", "fam9", "fam10", "fam11", "fam12", "fam13", "fam14", "fam15", "子の文字体系", "children", "姉妹の文字体系", "sisters", "Unicode範囲", "unicode", "ISO 15924", "iso15924", "文字数", "概要", "定義", "分野", "関連分野", "関連", "関連項目"]),
     // 既存client型のRust順序定義（自動車・航空機・船舶・橋・ダム）
     ("Infobox自動車", &["製造会社", "manufacturer", "販売期間", "生産期間", "production", "クラス", "class", "ボディタイプ", "body_style", "エンジン", "engine", "駆動方式", "layout", "変速機", "transmission", "ホイールベース", "wheelbase", "全長", "length", "全幅", "width", "全高", "height", "車両重量", "weight", "分野", "分類", "概要", "定義", "原理", "用途", "主な用途", "課題", "関連分野", "関連", "関連項目"]),
     ("Infobox航空機", &["用途", "分類", "type", "製造者", "manufacturer", "運用者", "operator", "初飛行", "first_flight", "生産数", "運用状況", "status", "分野", "概要", "定義", "原理", "課題", "関連分野", "関連", "関連項目"]),
