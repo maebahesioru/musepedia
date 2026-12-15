@@ -5342,6 +5342,17 @@ fn ssr_wiki_cell(raw: &str, header: bool) -> SsrCell {
     }
     SsrCell { text: cell.to_string(), header, colspan: 1, rowspan: 1 }
 }
+/// wikitable のセル区切り。正式記法は見出し !! / データ || だが、
+/// 生成記事には単独の「 ! 」「 | 」区切りも多いため両方を受ける。
+/// リンク [[a|b]] や属性 colspan=2|本文 は空白を伴わないので誤分割しない。
+fn ssr_split_table_cells<'a>(rest: &'a str, header: bool) -> Vec<&'a str> {
+    let (double, single) = if header { ("!!", " ! ") } else { ("||", " | ") };
+    if rest.contains(double) {
+        rest.split(double).collect()
+    } else {
+        rest.split(single).collect()
+    }
+}
 /// 表を wikitable 形式で描画する。見出し行は React と同じく
 /// 「見出しセルを含む最初の行」を thead にする。
 fn ssr_render_table(caption: Option<&str>, rows: &[Vec<SsrCell>], aligns: &[&str]) -> String {
@@ -5404,11 +5415,11 @@ fn ssr_parse_wikitable(lines: &[&str]) -> String {
             continue;
         }
         if let Some(rest) = lt.strip_prefix('!') {
-            for c in rest.split("!!") { cur.push(ssr_wiki_cell(c, true)); }
+            for c in ssr_split_table_cells(rest, true) { cur.push(ssr_wiki_cell(c, true)); }
             continue;
         }
         if let Some(rest) = lt.strip_prefix('|') {
-            for c in rest.split("||") { cur.push(ssr_wiki_cell(c, false)); }
+            for c in ssr_split_table_cells(rest, false) { cur.push(ssr_wiki_cell(c, false)); }
             continue;
         }
         if !lt.is_empty() {
@@ -6671,12 +6682,17 @@ mod ssr_tests {
         let body = "本文<ref name=\"a\">出典A</ref>と<ref name=\"a\"/>。\n\n\
             | 名前 | 値 |\n| :--- | ---: |\n| [[記事|表示]] | 3 |\n\n\
             {| class=\"wikitable\"\n|+ 表題\n! 見出し !! 値\n|-\n| x || y\n|}\n\n\
+            {| class=\"wikitable\"\n|+ 弓道の主な分類・要素\n! 種目 ! 距離 ! 的\n|-\n| 近的 | 28m | 直径36cm\n|}\n\n\
             == 参考文献 ==\n{{reflist}}";
         let html = ssr_body_html("題", "", body, &[], "article", "ja", &[]);
         assert!(html.contains("<table class=\"wikitable\">"), "{html}");
         assert!(html.contains("<caption>表題</caption>"), "{html}");
         assert!(html.contains("text-align:right"), "{html}");
         assert!(html.contains(">表示</a>"), "{html}");
+        // 単独「 ! 」「 | 」区切りの生成表もセル分割される
+        assert!(html.contains(">種目</th>") && html.contains(">距離</th>")
+            && html.contains(">近的</td>") && html.contains(">28m</td>"), "{html}");
+        assert!(!html.contains("種目 ! 距離"), "{html}");
         assert!(html.contains("href=\"#cite_note-1\""), "{html}");
         assert!(html.contains(
             "<li id=\"cite_note-1\"><span class=\"reference-number\">[1]</span> 出典A</li>"),

@@ -7305,9 +7305,9 @@ fn ssr_parse_wikitable_ctx(ctx: &RenderCtx, lines: &[&str]) -> String {
         } else if lt.starts_with("|-") {
             if !cur.is_empty() { rows.push(std::mem::take(&mut cur)); }
         } else if lt.starts_with('!') {
-            for c in lt[1..].split("!!") { cur.push(ssr_wiki_cell(c, true)); }
+            for c in ssr_split_table_cells(&lt[1..], true) { cur.push(ssr_wiki_cell(c, true)); }
         } else if lt.starts_with('|') {
-            for c in lt[1..].split("||") { cur.push(ssr_wiki_cell(c, false)); }
+            for c in ssr_split_table_cells(&lt[1..], false) { cur.push(ssr_wiki_cell(c, false)); }
         } else if !lt.is_empty() {
             if let Some(last) = cur.last_mut() {
                 last.text.push('\n');
