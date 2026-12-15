@@ -2053,8 +2053,24 @@ fn is_ref_markers_only(text: &str) -> bool {
     }
 }
 
+/// 記事末尾ブロック（Wikipedia順序: 関連項目→出典→Navboxテンプレート）。
+#[derive(Default)]
+struct TailParts {
+    related: String,
+    references: String,
+    navboxes: String,
+}
+
 /// 本文ブロック描画（見出し・段落・リスト・表・テンプレート・目次・冒頭整列）。
 fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
+    let (main, tail) = render_blocks_split(ctx, body);
+    format!("{}{}{}{}", main, tail.related, tail.references, tail.navboxes)
+}
+
+/// 本文を「本編」と「末尾（関連項目・出典・Navbox）」に分けて描画する。
+/// 本文中の ==関連項目== / ==出典== 節・{{reflist}}・{{Navbox}} は
+/// 書かれた位置によらず末尾へ移し、出典見出しが無ければ補う。
+fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
     // 前処理: 脚注定義・スイッチ・数式ブロック
     let mut work = body.to_string();
     let force_toc = work.contains("__FORCETOC__");
@@ -2410,9 +2426,64 @@ fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
     let mut ordered = head;
     ordered.extend(blocks);
 
+    // 末尾切り分け: 関連項目節・出典節・{{reflist}}・{{Navbox}} は
+    // 本編から外し、Wikipedia順序（関連項目→出典→Navbox）で後段に置く。
+    let is_ref_heading = |plain: &str| {
+        ["出典", "参考文献", "脚注", "注釈", "出典・参考文献",
+         "References", "Bibliography", "Notes", "Citations"]
+            .iter().any(|h| plain.eq_ignore_ascii_case(h))
+    };
+    let is_related_heading = |plain: &str| {
+        ["関連項目", "関連事項", "See also", "Related articles"]
+            .iter().any(|h| plain.eq_ignore_ascii_case(h))
+    };
+    let mut tail = TailParts::default();
+    let mut main_blocks: Vec<&Block> = Vec::new();
+    // 0=本編 1=関連項目節の中 2=出典節の中（次のh2まで取り込む）
+    let mut capture = 0u8;
+    for b in &ordered {
+        if b.kind == "heading" && b.level <= 2 {
+            let plain = heading_plain(&b.heading_text);
+            if is_related_heading(&plain) {
+                capture = 1;
+                tail.related.push_str(&b.html);
+                continue;
+            }
+            if is_ref_heading(&plain) {
+                capture = 2;
+                tail.references.push_str(&b.html);
+                continue;
+            }
+            capture = 0;
+        }
+        match b.kind {
+            "navbox" => { tail.navboxes.push_str(&b.html); continue; }
+            "reflist" => {
+                if tail.references.is_empty() {
+                    // 見出しなしで {{reflist}} だけ置かれた記事（茶道等）は
+                    // 「出典」見出しを補う。
+                    let heading = if ctx.lang == "ja" { "出典" } else { "References" };
+                    tail.references.push_str(&format!(
+                        "<h2 id=\"{heading}\"><span class=\"mw-headline\">{heading}</span>\
+                         <span class=\"mw-editsection\">[<a href=\"/wiki/{}\" \
+                         title=\"参加方法\">編集</a>]</span></h2>",
+                        encode_uri_component("特別:参加方法")));
+                }
+                tail.references.push_str(&b.html);
+                continue;
+            }
+            _ => {}
+        }
+        match capture {
+            1 => tail.related.push_str(&b.html),
+            2 => tail.references.push_str(&b.html),
+            _ => main_blocks.push(b),
+        }
+    }
+
     let mut out = String::new();
     let mut toc_inserted = false;
-    for b in &ordered {
+    for b in &main_blocks {
         if b.kind == "toc" {
             if show_toc && !toc_inserted {
                 out.push_str(&toc_html);
@@ -2426,7 +2497,7 @@ fn render_blocks(ctx: &RenderCtx, body: &str) -> String {
         }
         out.push_str(&b.html);
     }
-    out
+    (out, tail)
 }
 
 fn parse_heading(t: &str) -> Option<(usize, String)> {
@@ -2733,21 +2804,31 @@ fn convert_footnote_defs(body: &str) -> String {
 
 /// 本文のみの描画（renderWikitext / 旧版表示用）。
 fn render_body_only(ctx: &RenderCtx, body: &str) -> String {
+    let (main, tail) = render_body_split(ctx, body);
+    format!("{}{}{}{}", main, tail.related, tail.references, tail.navboxes)
+}
+
+/// 本文のみの描画を本編と末尾（関連項目・出典・Navbox）に分ける。
+/// {{reflist}} が無い記事では脚注一覧を出典節として末尾に自動追加する。
+fn render_body_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
     let converted = convert_footnote_defs(body);
     let (marked, refs) = ssr_extract_refs(&converted);
     let mut ctx = ctx.clone();
     ctx.refs = refs;
-    let mut html = render_blocks(&ctx, &marked);
+    let (main, mut tail) = render_blocks_split(&ctx, &marked);
     if !ctx.refs.is_empty()
-        && !body.to_lowercase().contains("{{reflist")
-        && !body.contains("{{脚注") {
-        if !ssr_has_references_heading(body) {
-            let heading = if ctx.lang == "ja" { "参考文献" } else { "References" };
-            html.push_str(&format!("<h2>{heading}</h2>"));
+        && !tail.references.contains("class=\"references\"") {
+        if tail.references.is_empty() {
+            let heading = if ctx.lang == "ja" { "出典" } else { "References" };
+            tail.references.push_str(&format!(
+                "<h2 id=\"{heading}\"><span class=\"mw-headline\">{heading}</span>\
+                 <span class=\"mw-editsection\">[<a href=\"/wiki/{}\" \
+                 title=\"参加方法\">編集</a>]</span></h2>",
+                encode_uri_component("特別:参加方法")));
         }
-        html.push_str(&references_html(&ctx));
+        tail.references.push_str(&references_html(&ctx));
     }
-    html
+    (main, tail)
 }
 
 

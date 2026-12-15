@@ -5597,11 +5597,14 @@ function CategoryView({ home, name, nav }: { home: Home; name: string; nav: Nav 
         <ALink nav={nav} view={{ type: "specialPage", name: "categorytree", param: name }} className="wiki-link">
           {tr(UI_LANG, "特別:カテゴリツリー")}
         </ALink>
-        {siblings.map((c) => (
+        {siblings.slice(0, 12).map((c) => (
           <button key={c} type="button" className="wiki-link" onClick={() => nav.go({ type: "category", name: c })}>
             {tr(UI_LANG, "兄弟カテゴリ:{0}", c)}
           </button>
         ))}
+        {siblings.length > 12 && (
+          <span className="text-[var(--dim)]">{tr(UI_LANG, "ほか兄弟カテゴリ{0}件", siblings.length - 12)}</span>
+        )}
       </p>
 
       {subcategories.length > 0 && (
