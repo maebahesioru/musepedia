@@ -1851,8 +1851,8 @@ fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
     let lon: f64 = args.get(&["lon", "lng", "経度"])
         .or_else(|| args.pos(2)).or_else(|| args.pos(1))
         .and_then(|v| v.parse().ok()).unwrap_or(0.0);
-    let span: f64 = args.get(&["span", "範囲"])
-        .and_then(|v| v.parse().ok()).unwrap_or(1.0);
+    let span: Option<f64> = args.get(&["span", "範囲"])
+        .and_then(|v| v.parse().ok());
     let label = args.get(&["label", "ラベル", "mark"]).unwrap_or("");
     let width: u32 = args.get(&["width", "幅"])
         .and_then(|v| v.parse().ok()).unwrap_or(320).clamp(200, 600);
@@ -1866,10 +1866,15 @@ fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
             "city" => 11, "town" | "mountain" | "event" => 12,
             "village" | "airport" | "pass" => 13, "camera" => 14,
             "railwaystation" | "edu" => 15, "landmark" | "building" => 16,
-            _ => zoom_from_span(span),
+            _ => span.map(zoom_from_span).unwrap_or(6),
         }
-    } else {
+    } else if let Some(span) = span {
         zoom_from_span(span)
+    } else {
+        // zoom/type/span未指定は位置図として地域が見える倍率にする。
+        // 従来はspan既定1.0でzoom 9（町レベル）になり、中国・アメリカ合衆国等の
+        // 国記事で「国の位置」ではなく中心付近の町並みが表示されていた。
+        6
     }.clamp(2, 18);
     let caption = args.get(&["caption", "説明"]).map(|s| s.to_string())
         .unwrap_or_else(|| format!("緯度 {lat}、経度 {lon}"));
@@ -1878,7 +1883,8 @@ fn location_map_html(ctx: &RenderCtx, args: &TArgs) -> String {
 
 fn zoom_from_span(span: f64) -> u32 {
     let span = if span <= 0.0 { 1.0 } else { span };
-    ((360.0 / (span * 2.0)).log2().round() as i32 + 2).clamp(9, 16) as u32
+    // spanが大きい（国・大陸）場合に町レベルへ寄らないよう下限は4。
+    ((360.0 / (span * 2.0)).log2().round() as i32 + 2).clamp(4, 16) as u32
 }
 
 /// OSMタイルを並べた静的地図（初期表示はReact版と同一、操作はOSMリンクで代替）。
@@ -2893,6 +2899,19 @@ mod render_tests {
         assert!(html.contains("<svg"), "{html}");
         assert!(html.contains("tile.openstreetmap.de"), "{html}");
         assert!(html.contains("OpenStreetMap contributors"), "{html}");
+    }
+
+    #[test]
+    fn location_map_default_zoom_is_region() {
+        // zoom/type/span未指定（国記事の典型）は町レベル(9)ではなく地域(6)。
+        let html = render_blocks(&ctx(),
+            "{{Location map|lat=35.0|lon=105.0|label=中国|caption=中国の位置}}");
+        assert!(html.contains("tile.openstreetmap.de/6/"), "{html}");
+        assert!(html.contains("#map=6/"), "{html}");
+        // span指定時は従来どおりspanから決まる（span=0.8 → zoom 10）。
+        let html = render_blocks(&ctx(),
+            "{{Location map|lat=35.68|lon=139.69|span=0.8|label=東京}}");
+        assert!(html.contains("tile.openstreetmap.de/10/"), "{html}");
     }
 
     #[test]
