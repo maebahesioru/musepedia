@@ -21,7 +21,7 @@ struct RenderCtx {
     /// ユーザー定義テンプレート（Template:名前 → 本文、世代共有）
     templates: Arc<HashMap<String, String>>,
     /// 脚注一覧（ssr_extract_refs の結果）
-    refs: Vec<String>,
+    refs: Vec<RefEntry>,
     depth: usize,
 }
 
@@ -58,6 +58,15 @@ impl TArgs {
         for k in keys {
             if let Some((_, v)) = self.named.iter().rev().find(|(n, _)| n == k) {
                 if !v.trim().is_empty() { return Some(v.trim()); }
+            }
+        }
+        None
+    }
+    /// 空値も区別する取得（group= の明示指定用）
+    fn get_raw(&self, keys: &[&str]) -> Option<String> {
+        for k in keys {
+            if let Some((_, v)) = self.named.iter().rev().find(|(n, _)| n == k) {
+                return Some(v.trim().to_string());
             }
         }
         None
@@ -143,11 +152,21 @@ fn canonical_template(name: &str) -> String {
         "tlu" => Some("tlu"), "short description" => Some("short description"),
         "shortdescription" => Some("shortdescription"), "reflist" => Some("reflist"),
         "notelist" => Some("notelist"), "efn" => Some("efn"), "sfn" => Some("sfn"),
+        "efn2" => Some("efn2"), "efn3" => Some("efn3"), "efn-la" => Some("efn-la"),
+        "efn-ua" => Some("efn-ua"), "efn-lr" => Some("efn-lr"),
+        "efn-ur" => Some("efn-ur"), "efn-lg" => Some("efn-lg"), "refn" => Some("refn"),
+        "notelist2" => Some("notelist2"), "notelist3" => Some("notelist3"),
+        "notelist-la" => Some("notelist-la"), "notelist-ua" => Some("notelist-ua"),
+        "notelist-lr" => Some("notelist-lr"), "notelist-ur" => Some("notelist-ur"),
+        "notelist-lg" => Some("notelist-lg"), "sfnp" => Some("sfnp"),
+        "harv" => Some("harv"), "harvnb" => Some("harvnb"), "harvp" => Some("harvp"),
+        "harvid" => Some("harvid"), "rp" => Some("rp"),
         "timeline" => Some("Timeline"), "graph" => Some("Graph"),
         "location map" => Some("Location map"), "coord" => Some("coord"),
         "navbox" => Some("Navbox"), "quote" => Some("quote"), "cquote" => Some("cquote"),
         "clear" => Some("clear"), "flagicon" => Some("flagicon"), "chem" => Some("chem"),
-        "math" => Some("math"), "convert" => Some("convert"), "lang" => Some("lang"),
+        "math" => Some("math"), "convert" => Some("convert"), "cvt" => Some("cvt"),
+        "lang" => Some("lang"),
         "ruby" => Some("ruby"), "isbn" => Some("ISBN"), "age" => Some("age"),
         "marriage" => Some("marriage"),
         "birth date and age" => Some("birth date and age"),
@@ -276,7 +295,8 @@ const HATNOTE_TEMPLATES: &[&str] = &[
 fn is_block_template(name: &str) -> bool {
     is_infobox(name)
         || HATNOTE_TEMPLATES.contains(&name)
-        || ["告知", "嘘記事", "ユーモア格付け", "要出典", "reflist", "notelist", "Navbox", "Timeline", "Graph", "Location map",
+        || name.starts_with("notelist")
+        || ["告知", "嘘記事", "ユーモア格付け", "要出典", "reflist", "Navbox", "Timeline", "Graph", "Location map",
             "quote", "cquote", "Multiple issues", "clear", "coord", "succession box",
             "sister project", "Authority control", "hidden begin", "election box candidate",
             "harvard citation"]
@@ -365,8 +385,15 @@ fn render_inline(ctx: &RenderCtx, text: &str) -> String {
         if let Some(r) = rest.strip_prefix("\u{1}REF") {
             if let Some(end) = r.find('\u{1}') {
                 if let Ok(n) = r[..end].parse::<usize>() {
+                    // マーカー番号は脚注エントリ番号。表示ラベルは
+                    // グループ内通し番号（[1] / [注釈 1] / [a] 等）
+                    let (label, anchor) = if n >= 1 && n <= ctx.refs.len() {
+                        (ref_label(&ctx.refs, n - 1), ref_anchor(&ctx.refs, n - 1))
+                    } else {
+                        (format!("{n}"), format!("cite_note-{n}"))
+                    };
                     out.push_str(&format!(
-                        "<sup class=\"reference\"><a href=\"#cite_note-{n}\">[{n}]</a></sup>"));
+                        "<sup class=\"reference\"><a href=\"#{anchor}\">[{label}]</a></sup>"));
                     rest = &r[end + 1..];
                     continue;
                 }
@@ -691,13 +718,29 @@ fn render_html_tag(ctx: &RenderCtx, rest: &str) -> Option<(String, usize)> {
         }
         "center" => format!("<div class=\"center\">{}</div>", render_inline(ctx, inner)),
         "span" | "font" | "div" => {
-            // styleは許可プロパティのみ通す
+            // styleは許可プロパティのみ通す。id/class は安全な文字だけ通す
+            // （CS1 ref=harv の CITEREF アンカー等に必要）
             let style = ssr_attr(tag_inner, "style").map(|s| sanitize_style(&s))
                 .filter(|s| !s.is_empty())
                 .map(|s| format!(" style=\"{}\"", esc_html(&s)))
                 .unwrap_or_default();
+            let id = ssr_attr(tag_inner, "id")
+                .filter(|v| !v.is_empty() && v.chars().all(|c| {
+                    c.is_alphanumeric() || c == '_' || c == '-' || c == '.'
+                }))
+                .map(|v| format!(" id=\"{}\"", esc_html(&v)))
+                .unwrap_or_default();
+            let class = ssr_attr(tag_inner, "class")
+                .map(|v| v.split_whitespace()
+                    .filter(|t| t.chars().all(|c| {
+                        c.is_ascii_alphanumeric() || c == '-' || c == '_'
+                    }))
+                    .collect::<Vec<_>>().join(" "))
+                .filter(|v| !v.is_empty())
+                .map(|v| format!(" class=\"{v}\""))
+                .unwrap_or_default();
             let tag = if tag_name == "font" { "span" } else { tag_name.as_str() };
-            format!("<{tag}{style}>{}</{tag}>", render_inline(ctx, inner))
+            format!("<{tag}{id}{class}{style}>{}</{tag}>", render_inline(ctx, inner))
         }
         "pre" => format!("<pre>{}</pre>", plain_html(inner)),
         "poem" => format!("<div class=\"poem\">{}</div>",
@@ -1098,7 +1141,14 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
                 format!("<div class=\"ambox ambox-content\" role=\"note\"><p>この記事には複数の問題があります。</p><ul>{items}</ul></div>")
             }
         }
-        "reflist" => references_html(ctx),
+                "reflist" => {
+            // {{reflist|列数 or 列幅|group=…|liststyle=…|refs=…}}
+            // refs= の定義は抽出段階で登録済み
+            let group = args.get_raw(&["group"]).unwrap_or_default();
+            references_html(ctx, &group,
+                args.get(&["colwidth"]).or_else(|| args.pos(0)),
+                args.get(&["liststyle"]))
+        }
         "Timeline" => timeline_html(ctx, &args),
         "Graph" => {
             let kind = if raw_name.contains("円") || raw_name.to_lowercase().contains("pie") {
@@ -1143,65 +1193,7 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             s
         }
         "math" => render_math(args.pos(0).unwrap_or(""), false),
-        "convert" | "変換" => {
-            // {{convert|値|変換元|変換先}} 主要単位の換算（本家形式: 値 単位 (換算値 単位)）
-            let v = args.pos(0).unwrap_or("");
-            let from = args.pos(1).unwrap_or("");
-            let to = args.pos(2).unwrap_or("");
-            let num: Option<f64> = v.replace(',', "").parse().ok();
-            // 単位表（基準単位への係数）。変換先省略時は本家の既定単位
-            fn unit_factor(u: &str) -> Option<f64> {
-                Some(match u {
-                    "mm" => 0.001, "cm" => 0.01, "m" => 1.0, "km" => 1000.0,
-                    "in" => 0.0254, "ft" => 0.3048, "yd" => 0.9144, "mi" => 1609.344,
-                    "nmi" => 1852.0,
-                    "mg" => 0.000001, "g" => 0.001, "kg" => 1.0, "t" => 1000.0,
-                    "oz" => 0.0283495, "lb" => 0.453592, "st" => 6.35029,
-                    "m2" => 1.0, "km2" => 1e6, "ha" => 10000.0,
-                    "sqft" => 0.092903, "acre" => 4046.86, "sqmi" => 2589988.0,
-                    "ml" | "mL" => 0.001, "L" | "l" => 1.0, "m3" => 1000.0,
-                    "gal" => 3.78541, "floz" => 0.0295735,
-                    "km/h" => 1.0, "mph" => 1.609344, "m/s" => 3.6, "kn" => 1.852,
-                    "Pa" => 1.0, "kPa" => 1000.0, "MPa" => 1e6, "bar" => 100000.0,
-                    "atm" => 101325.0, "psi" => 6894.76,
-                    "J" => 1.0, "kJ" => 1000.0, "cal" => 4.184, "kcal" => 4184.0,
-                    "W" => 1.0, "kW" => 1000.0, "hp" => 745.7, "PS" => 735.5,
-                    _ => return None,
-                })
-            }
-            let default_to = match from {
-                "km" => "mi", "mi" => "km", "m" => "ft", "ft" => "m",
-                "cm" => "in", "in" => "cm", "kg" => "lb", "lb" => "kg",
-                "ha" => "acre", "acre" => "ha", "km2" => "sqmi", "sqmi" => "km2",
-                "C" => "F", "F" => "C", _ => "",
-            };
-            let to_owned;
-            let to = if to.is_empty() { to_owned = default_to.to_string(); &to_owned } else { to };
-            let factor = match (unit_factor(from), unit_factor(to)) {
-                (Some(a), Some(b)) => Some(a / b),
-                _ => None,
-            };
-            match (num, factor) {
-                (Some(n), Some(f)) if !to.is_empty() => {
-                    let converted = n * f;
-                    let shown = if converted.fract() == 0.0 {
-                        format!("{}", converted as i64)
-                    } else {
-                        format!("{converted:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
-                    };
-                    format!("{} {} ({} {})", esc_html(v), esc_html(from), shown, esc_html(to))
-                }
-                _ if (from == "°C" || from == "C") && (to == "°F" || to == "F") => match num {
-                    Some(n) => format!("{} °C ({} °F)", esc_html(v), (n * 9.0 / 5.0 + 32.0).round() as i64),
-                    None => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
-                },
-                _ if (from == "°F" || from == "F") && (to == "°C" || to == "C") => match num {
-                    Some(n) => format!("{} °F ({} °C)", esc_html(v), ((n - 32.0) * 5.0 / 9.0).round() as i64),
-                    None => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
-                },
-                _ => format!("{} {}", esc_html(v), esc_html(from)).trim().to_string(),
-            }
-        }
+        "convert" | "cvt" | "変換" => convert_html(ctx, &args, name == "cvt"),
         _ if name.to_lowercase().starts_with("lang-") => {
             // 本家 {{Lang-en|…}} → 「英語: …」
             let code = name[5..].to_lowercase();
@@ -1391,38 +1383,90 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
                 render_inline(ctx, title), render_inline(ctx, body))
         }
         "hidden end" => String::new(),
-        "efn" => {
+        _ if efn_default_group(&name, &ctx.lang).is_some() => {
             // 通常は ssr_extract_refs が脚注として抽出する。抽出されなかった
-            // 場合（表示例等）は注釈マーカーとして出す。
+            // 場合（ユーザー定義テンプレート内・表示例等）は注釈マーカーとして出す。
             let note = args.pos(0).unwrap_or("");
-            format!("<sup class=\"reference\" title=\"{}\">[注]</sup>", esc_html(note))
+            let group = args.get(&["group"])
+                .unwrap_or_else(|| efn_default_group(&name, &ctx.lang).unwrap_or(""));
+            let label = match group {
+                "" => "注".to_string(),
+                "lower-alpha" | "upper-alpha" | "lower-roman" | "upper-roman"
+                | "lower-greek" | "decimal" => "注".to_string(),
+                g => g.to_string(),
+            };
+            format!("<sup class=\"reference\" title=\"{}\">[{label}]</sup>",
+                esc_html(note))
         }
-        "notelist" => references_html(ctx),
-        "sfn" => {
-            // {{sfn|著者|年|p=ページ}} 著者・年形式の短縮引用
-            let author = args.pos(0).unwrap_or("");
-            let year = args.pos(1).unwrap_or("");
-            let page = args.get(&["p", "pp", "page"]).unwrap_or("");
-            let mut label = format!("{} {}", esc_html(author), esc_html(year));
-            if !page.is_empty() {
-                label.push_str(&format!(", p. {}", esc_html(page)));
+        _ if notelist_default_group(&name, &ctx.lang).is_some() => {
+            let group = args.get_raw(&["group"])
+                .unwrap_or_else(|| notelist_default_group(&name, &ctx.lang)
+                    .unwrap_or("").to_string());
+            references_html(ctx, &group,
+                args.get(&["colwidth"]).or_else(|| args.pos(0)),
+                args.get(&["liststyle"]))
+        }
+        "sfn" | "sfnp" => {
+            // 通常は脚注化される。抽出されなかった場合は
+            // CITEREFへの上付きリンクとして出す（本家の脚注内表示相当）
+            let parts = ssr_split_template_parts(inner);
+            match sfn_label(&parts, &ctx.lang, name == "sfnp") {
+                Some((label, id, _)) => format!(
+                    "<sup class=\"reference\"><a href=\"#{id}\">[{}]</a></sup>",
+                    esc_html(&label)),
+                None => String::new(),
             }
-            format!("<sup class=\"reference\"><a href=\"#CITEREF{}{}\">[{}]</a></sup>",
-                esc_html(&author.replace(' ', "_")), esc_html(year), label.trim())
+        }
+        "harv" | "harvnb" | "harvp" => {
+            // {{harv|著者|年|p=…}} インライン著者・年引用（括弧付き）
+            let parts = ssr_split_template_parts(inner);
+            match sfn_label(&parts, &ctx.lang, name == "harvp") {
+                Some((label, id, _)) => {
+                    if name == "harvnb" {
+                        format!("<a href=\"#{id}\">{}</a>", esc_html(&label))
+                    } else {
+                        format!("(<a href=\"#{id}\">{}</a>)", esc_html(&label))
+                    }
+                }
+                None => String::new(),
+            }
+        }
+        "harvid" => {
+            // {{harvid|ID|表示文}} CITEREFアンカー付き表示
+            let id = args.pos(0).unwrap_or("");
+            let text = args.pos(1).unwrap_or(id);
+            format!("<span class=\"citation\" id=\"{}\">{}</span>",
+                esc_html(id), render_inline(ctx, text))
+        }
+        "rp" => {
+            // {{rp|ページ}} 脚注直後のページ位置指定（本家 Template:Rp）
+            let page = args.pos(0).unwrap_or("");
+            if page.is_empty() { String::new() }
+            else { format!("<sup class=\"reference\">:{}</sup>", esc_html(page)) }
         }
         "harvard citation" => {
-            // {{harvard citation|著者|年|title=書名|publisher=出版社|isbn=…}}
-            let author = args.pos(0).unwrap_or("");
-            let year = args.pos(1).unwrap_or("");
+            // {{harvard citation|著者…|年|title=書名|publisher=出版社|isbn=…}}
+            // sfn/harv のリンク先（id=CITEREF著者年）
+            let parts = ssr_split_template_parts(inner);
+            let (label, id, _) = sfn_label(&parts, &ctx.lang, false)
+                .unwrap_or_default();
             let title = args.get(&["title", "題名"]).unwrap_or("");
             let publisher = args.get(&["publisher", "出版社"]).unwrap_or("");
+            let location = args.get(&["location", "出版地"]).unwrap_or("");
             let isbn = args.get(&["isbn", "ISBN"]).unwrap_or("");
-            let mut s = format!("<span class=\"citation\" id=\"CITEREF{}{}\">",
-                esc_html(&author.replace(' ', "_")), esc_html(year));
-            if !author.is_empty() { s.push_str(&format!("{} ", render_inline(ctx, author))); }
-            if !year.is_empty() { s.push_str(&format!("({})", esc_html(year))); }
+            let mut s = format!("<span class=\"citation\" id=\"{}\">",
+                esc_html(&id));
+            if !label.is_empty() {
+                // ラベル末尾の p. 等は参考文献側では出さない
+                let head = label.split(", p.").next().unwrap_or(&label);
+                let head = head.split(", pp.").next().unwrap_or(head);
+                s.push_str(&format!("{} ", esc_html(head.trim())));
+            }
             if !title.is_empty() {
                 s.push_str(&format!("『{}』", render_inline(ctx, title)));
+            }
+            if !location.is_empty() {
+                s.push_str(&format!("、{}", render_inline(ctx, location)));
             }
             if !publisher.is_empty() {
                 s.push_str(&format!("、{}", render_inline(ctx, publisher)));
@@ -1762,21 +1806,932 @@ fn ambox_html_icon(ctx: &RenderCtx, tone: &str, icon_kind: &str, text: &str) -> 
         render_inline(ctx, text))
 }
 
-/// 参考文献リスト（{{reflist}} / 末尾自動追加 共通）。
-fn references_html(ctx: &RenderCtx) -> String {
-    if ctx.refs.is_empty() { return String::new(); }
-    let mut s = String::from("<ol class=\"references\">");
-    for (i, r) in ctx.refs.iter().enumerate() {
-        let text = if r.trim().is_empty() {
+/// Convert単位表（code, 次元, 基準単位への係数, 記号, 日本語名, 英語名単数, 英語名複数）。
+struct ConvertUnit {
+    code: &'static str, dim: &'static str, factor: f64,
+    symbol: &'static str, ja: &'static str,
+    en: &'static str, en_pl: &'static str,
+}
+const CONVERT_UNITS: &[ConvertUnit] = &[
+    // 長さ（基準 m）
+    ConvertUnit { code: "nm", dim: "length", factor: 1e-9, symbol: "nm", ja: "ナノメートル", en: "nanometre", en_pl: "nanometres" },
+    ConvertUnit { code: "um", dim: "length", factor: 1e-6, symbol: "µm", ja: "マイクロメートル", en: "micrometre", en_pl: "micrometres" },
+    ConvertUnit { code: "mm", dim: "length", factor: 0.001, symbol: "mm", ja: "ミリメートル", en: "millimetre", en_pl: "millimetres" },
+    ConvertUnit { code: "cm", dim: "length", factor: 0.01, symbol: "cm", ja: "センチメートル", en: "centimetre", en_pl: "centimetres" },
+    ConvertUnit { code: "m", dim: "length", factor: 1.0, symbol: "m", ja: "メートル", en: "metre", en_pl: "metres" },
+    ConvertUnit { code: "km", dim: "length", factor: 1000.0, symbol: "km", ja: "キロメートル", en: "kilometre", en_pl: "kilometres" },
+    ConvertUnit { code: "in", dim: "length", factor: 0.0254, symbol: "in", ja: "インチ", en: "inch", en_pl: "inches" },
+    ConvertUnit { code: "ft", dim: "length", factor: 0.3048, symbol: "ft", ja: "フィート", en: "foot", en_pl: "feet" },
+    ConvertUnit { code: "yd", dim: "length", factor: 0.9144, symbol: "yd", ja: "ヤード", en: "yard", en_pl: "yards" },
+    ConvertUnit { code: "mi", dim: "length", factor: 1609.344, symbol: "mi", ja: "マイル", en: "mile", en_pl: "miles" },
+    ConvertUnit { code: "nmi", dim: "length", factor: 1852.0, symbol: "nmi", ja: "海里", en: "nautical mile", en_pl: "nautical miles" },
+    ConvertUnit { code: "寸", dim: "length", factor: 0.030303, symbol: "寸", ja: "寸", en: "sun", en_pl: "sun" },
+    ConvertUnit { code: "尺", dim: "length", factor: 0.30303, symbol: "尺", ja: "尺", en: "shaku", en_pl: "shaku" },
+    ConvertUnit { code: "間", dim: "length", factor: 1.81818, symbol: "間", ja: "間", en: "ken", en_pl: "ken" },
+    ConvertUnit { code: "町", dim: "length", factor: 109.0909, symbol: "町", ja: "町", en: "chō", en_pl: "chō" },
+    ConvertUnit { code: "里", dim: "length", factor: 3927.2727, symbol: "里", ja: "里", en: "ri", en_pl: "ri" },
+    // 質量（基準 kg）
+    ConvertUnit { code: "mg", dim: "mass", factor: 1e-6, symbol: "mg", ja: "ミリグラム", en: "milligram", en_pl: "milligrams" },
+    ConvertUnit { code: "g", dim: "mass", factor: 0.001, symbol: "g", ja: "グラム", en: "gram", en_pl: "grams" },
+    ConvertUnit { code: "kg", dim: "mass", factor: 1.0, symbol: "kg", ja: "キログラム", en: "kilogram", en_pl: "kilograms" },
+    ConvertUnit { code: "t", dim: "mass", factor: 1000.0, symbol: "t", ja: "トン", en: "tonne", en_pl: "tonnes" },
+    ConvertUnit { code: "ton", dim: "mass", factor: 907.18474, symbol: "ton", ja: "ショートトン", en: "short ton", en_pl: "short tons" },
+    ConvertUnit { code: "oz", dim: "mass", factor: 0.028349523125, symbol: "oz", ja: "オンス", en: "ounce", en_pl: "ounces" },
+    ConvertUnit { code: "lb", dim: "mass", factor: 0.45359237, symbol: "lb", ja: "ポンド", en: "pound", en_pl: "pounds" },
+    ConvertUnit { code: "st", dim: "mass", factor: 6.35029318, symbol: "st", ja: "ストーン", en: "stone", en_pl: "stone" },
+    ConvertUnit { code: "gr", dim: "mass", factor: 0.00006479891, symbol: "gr", ja: "グレーン", en: "grain", en_pl: "grains" },
+    ConvertUnit { code: "貫", dim: "mass", factor: 3.75, symbol: "貫", ja: "貫", en: "kan", en_pl: "kan" },
+    ConvertUnit { code: "斤", dim: "mass", factor: 0.6, symbol: "斤", ja: "斤", en: "kin", en_pl: "kin" },
+    // 面積（基準 m2）
+    ConvertUnit { code: "mm2", dim: "area", factor: 1e-6, symbol: "mm²", ja: "平方ミリメートル", en: "square millimetre", en_pl: "square millimetres" },
+    ConvertUnit { code: "cm2", dim: "area", factor: 0.0001, symbol: "cm²", ja: "平方センチメートル", en: "square centimetre", en_pl: "square centimetres" },
+    ConvertUnit { code: "m2", dim: "area", factor: 1.0, symbol: "m²", ja: "平方メートル", en: "square metre", en_pl: "square metres" },
+    ConvertUnit { code: "km2", dim: "area", factor: 1e6, symbol: "km²", ja: "平方キロメートル", en: "square kilometre", en_pl: "square kilometres" },
+    ConvertUnit { code: "ha", dim: "area", factor: 10000.0, symbol: "ha", ja: "ヘクタール", en: "hectare", en_pl: "hectares" },
+    ConvertUnit { code: "sqin", dim: "area", factor: 0.00064516, symbol: "sq in", ja: "平方インチ", en: "square inch", en_pl: "square inches" },
+    ConvertUnit { code: "sqft", dim: "area", factor: 0.09290304, symbol: "sq ft", ja: "平方フィート", en: "square foot", en_pl: "square feet" },
+    ConvertUnit { code: "sqyd", dim: "area", factor: 0.83612736, symbol: "sq yd", ja: "平方ヤード", en: "square yard", en_pl: "square yards" },
+    ConvertUnit { code: "acre", dim: "area", factor: 4046.8564224, symbol: "acre", ja: "エーカー", en: "acre", en_pl: "acres" },
+    ConvertUnit { code: "sqmi", dim: "area", factor: 2589988.110336, symbol: "sq mi", ja: "平方マイル", en: "square mile", en_pl: "square miles" },
+    ConvertUnit { code: "坪", dim: "area", factor: 3.305785, symbol: "坪", ja: "坪", en: "tsubo", en_pl: "tsubo" },
+    ConvertUnit { code: "畝", dim: "area", factor: 99.17355, symbol: "畝", ja: "畝", en: "se", en_pl: "se" },
+    ConvertUnit { code: "反", dim: "area", factor: 991.7355, symbol: "反", ja: "反", en: "tan", en_pl: "tan" },
+    // 体積（基準 L）
+    ConvertUnit { code: "ml", dim: "volume", factor: 0.001, symbol: "ml", ja: "ミリリットル", en: "millilitre", en_pl: "millilitres" },
+    ConvertUnit { code: "cl", dim: "volume", factor: 0.01, symbol: "cl", ja: "センチリットル", en: "centilitre", en_pl: "centilitres" },
+    ConvertUnit { code: "dl", dim: "volume", factor: 0.1, symbol: "dl", ja: "デシリットル", en: "decilitre", en_pl: "decilitres" },
+    ConvertUnit { code: "L", dim: "volume", factor: 1.0, symbol: "L", ja: "リットル", en: "litre", en_pl: "litres" },
+    ConvertUnit { code: "m3", dim: "volume", factor: 1000.0, symbol: "m³", ja: "立方メートル", en: "cubic metre", en_pl: "cubic metres" },
+    ConvertUnit { code: "cm3", dim: "volume", factor: 0.001, symbol: "cm³", ja: "立方センチメートル", en: "cubic centimetre", en_pl: "cubic centimetres" },
+    ConvertUnit { code: "mm3", dim: "volume", factor: 1e-6, symbol: "mm³", ja: "立方ミリメートル", en: "cubic millimetre", en_pl: "cubic millimetres" },
+    ConvertUnit { code: "gal", dim: "volume", factor: 3.785411784, symbol: "gal", ja: "ガロン", en: "gallon", en_pl: "gallons" },
+    ConvertUnit { code: "impgal", dim: "volume", factor: 4.54609, symbol: "imp gal", ja: "英ガロン", en: "imperial gallon", en_pl: "imperial gallons" },
+    ConvertUnit { code: "floz", dim: "volume", factor: 0.0295735295625, symbol: "fl oz", ja: "液量オンス", en: "fluid ounce", en_pl: "fluid ounces" },
+    ConvertUnit { code: "pt", dim: "volume", factor: 0.473176473, symbol: "pt", ja: "パイント", en: "pint", en_pl: "pints" },
+    ConvertUnit { code: "qt", dim: "volume", factor: 0.946352946, symbol: "qt", ja: "クォート", en: "quart", en_pl: "quarts" },
+    ConvertUnit { code: "cuin", dim: "volume", factor: 0.016387064, symbol: "cu in", ja: "立方インチ", en: "cubic inch", en_pl: "cubic inches" },
+    ConvertUnit { code: "cuft", dim: "volume", factor: 28.316846592, symbol: "cu ft", ja: "立方フィート", en: "cubic foot", en_pl: "cubic feet" },
+    ConvertUnit { code: "cuyd", dim: "volume", factor: 764.554857984, symbol: "cu yd", ja: "立方ヤード", en: "cubic yard", en_pl: "cubic yards" },
+    ConvertUnit { code: "合", dim: "volume", factor: 0.18039, symbol: "合", ja: "合", en: "gō", en_pl: "gō" },
+    ConvertUnit { code: "升", dim: "volume", factor: 1.8039, symbol: "升", ja: "升", en: "shō", en_pl: "shō" },
+    ConvertUnit { code: "斗", dim: "volume", factor: 18.039, symbol: "斗", ja: "斗", en: "to", en_pl: "to" },
+    // 速度（基準 km/h）
+    ConvertUnit { code: "km/h", dim: "speed", factor: 1.0, symbol: "km/h", ja: "キロメートル毎時", en: "kilometre per hour", en_pl: "kilometres per hour" },
+    ConvertUnit { code: "mph", dim: "speed", factor: 1.609344, symbol: "mph", ja: "マイル毎時", en: "mile per hour", en_pl: "miles per hour" },
+    ConvertUnit { code: "m/s", dim: "speed", factor: 3.6, symbol: "m/s", ja: "メートル毎秒", en: "metre per second", en_pl: "metres per second" },
+    ConvertUnit { code: "kn", dim: "speed", factor: 1.852, symbol: "kn", ja: "ノット", en: "knot", en_pl: "knots" },
+    ConvertUnit { code: "ft/s", dim: "speed", factor: 1.09728, symbol: "ft/s", ja: "フィート毎秒", en: "foot per second", en_pl: "feet per second" },
+    // 圧力（基準 Pa）
+    ConvertUnit { code: "Pa", dim: "pressure", factor: 1.0, symbol: "Pa", ja: "パスカル", en: "pascal", en_pl: "pascals" },
+    ConvertUnit { code: "hPa", dim: "pressure", factor: 100.0, symbol: "hPa", ja: "ヘクトパスカル", en: "hectopascal", en_pl: "hectopascals" },
+    ConvertUnit { code: "kPa", dim: "pressure", factor: 1000.0, symbol: "kPa", ja: "キロパスカル", en: "kilopascal", en_pl: "kilopascals" },
+    ConvertUnit { code: "MPa", dim: "pressure", factor: 1e6, symbol: "MPa", ja: "メガパスカル", en: "megapascal", en_pl: "megapascals" },
+    ConvertUnit { code: "GPa", dim: "pressure", factor: 1e9, symbol: "GPa", ja: "ギガパスカル", en: "gigapascal", en_pl: "gigapascals" },
+    ConvertUnit { code: "bar", dim: "pressure", factor: 100000.0, symbol: "bar", ja: "バール", en: "bar", en_pl: "bars" },
+    ConvertUnit { code: "mbar", dim: "pressure", factor: 100.0, symbol: "mbar", ja: "ミリバール", en: "millibar", en_pl: "millibars" },
+    ConvertUnit { code: "atm", dim: "pressure", factor: 101325.0, symbol: "atm", ja: "気圧", en: "atmosphere", en_pl: "atmospheres" },
+    ConvertUnit { code: "psi", dim: "pressure", factor: 6894.757, symbol: "psi", ja: "psi", en: "pound per square inch", en_pl: "pounds per square inch" },
+    ConvertUnit { code: "mmHg", dim: "pressure", factor: 133.322, symbol: "mmHg", ja: "水銀柱ミリメートル", en: "millimetre of mercury", en_pl: "millimetres of mercury" },
+    ConvertUnit { code: "inHg", dim: "pressure", factor: 3386.389, symbol: "inHg", ja: "水銀柱インチ", en: "inch of mercury", en_pl: "inches of mercury" },
+    // エネルギー（基準 J）・電力（基準 W）・力（基準 N）・トルク（基準 N·m）
+    ConvertUnit { code: "J", dim: "energy", factor: 1.0, symbol: "J", ja: "ジュール", en: "joule", en_pl: "joules" },
+    ConvertUnit { code: "kJ", dim: "energy", factor: 1000.0, symbol: "kJ", ja: "キロジュール", en: "kilojoule", en_pl: "kilojoules" },
+    ConvertUnit { code: "MJ", dim: "energy", factor: 1e6, symbol: "MJ", ja: "メガジュール", en: "megajoule", en_pl: "megajoules" },
+    ConvertUnit { code: "cal", dim: "energy", factor: 4.184, symbol: "cal", ja: "カロリー", en: "calorie", en_pl: "calories" },
+    ConvertUnit { code: "kcal", dim: "energy", factor: 4184.0, symbol: "kcal", ja: "キロカロリー", en: "kilocalorie", en_pl: "kilocalories" },
+    ConvertUnit { code: "Wh", dim: "energy", factor: 3600.0, symbol: "Wh", ja: "ワット時", en: "watt-hour", en_pl: "watt-hours" },
+    ConvertUnit { code: "kWh", dim: "energy", factor: 3.6e6, symbol: "kWh", ja: "キロワット時", en: "kilowatt-hour", en_pl: "kilowatt-hours" },
+    ConvertUnit { code: "BTU", dim: "energy", factor: 1055.056, symbol: "BTU", ja: "英国熱量単位", en: "British thermal unit", en_pl: "British thermal units" },
+    ConvertUnit { code: "W", dim: "power", factor: 1.0, symbol: "W", ja: "ワット", en: "watt", en_pl: "watts" },
+    ConvertUnit { code: "kW", dim: "power", factor: 1000.0, symbol: "kW", ja: "キロワット", en: "kilowatt", en_pl: "kilowatts" },
+    ConvertUnit { code: "MW", dim: "power", factor: 1e6, symbol: "MW", ja: "メガワット", en: "megawatt", en_pl: "megawatts" },
+    ConvertUnit { code: "hp", dim: "power", factor: 745.699872, symbol: "hp", ja: "馬力", en: "horsepower", en_pl: "horsepower" },
+    ConvertUnit { code: "PS", dim: "power", factor: 735.49875, symbol: "PS", ja: "仏馬力", en: "metric horsepower", en_pl: "metric horsepower" },
+    ConvertUnit { code: "N", dim: "force", factor: 1.0, symbol: "N", ja: "ニュートン", en: "newton", en_pl: "newtons" },
+    ConvertUnit { code: "kN", dim: "force", factor: 1000.0, symbol: "kN", ja: "キロニュートン", en: "kilonewton", en_pl: "kilonewtons" },
+    ConvertUnit { code: "lbf", dim: "force", factor: 4.448222, symbol: "lbf", ja: "重量ポンド", en: "pound-force", en_pl: "pounds-force" },
+    ConvertUnit { code: "kgf", dim: "force", factor: 9.80665, symbol: "kgf", ja: "重量キログラム", en: "kilogram-force", en_pl: "kilograms-force" },
+    ConvertUnit { code: "Nm", dim: "torque", factor: 1.0, symbol: "N·m", ja: "ニュートンメートル", en: "newton-metre", en_pl: "newton-metres" },
+    ConvertUnit { code: "lbft", dim: "torque", factor: 1.355818, symbol: "lb·ft", ja: "重量ポンドフィート", en: "pound-foot", en_pl: "pound-feet" },
+    ConvertUnit { code: "kgfm", dim: "torque", factor: 9.80665, symbol: "kgf·m", ja: "重量キログラムメートル", en: "kilogram-force metre", en_pl: "kilogram-force metres" },
+    // 時間・周波数・データ量・密度
+    ConvertUnit { code: "ms", dim: "time", factor: 0.001, symbol: "ms", ja: "ミリ秒", en: "millisecond", en_pl: "milliseconds" },
+    ConvertUnit { code: "s", dim: "time", factor: 1.0, symbol: "s", ja: "秒", en: "second", en_pl: "seconds" },
+    ConvertUnit { code: "min", dim: "time", factor: 60.0, symbol: "min", ja: "分", en: "minute", en_pl: "minutes" },
+    ConvertUnit { code: "h", dim: "time", factor: 3600.0, symbol: "h", ja: "時間", en: "hour", en_pl: "hours" },
+    ConvertUnit { code: "day", dim: "time", factor: 86400.0, symbol: "day", ja: "日", en: "day", en_pl: "days" },
+    ConvertUnit { code: "Hz", dim: "frequency", factor: 1.0, symbol: "Hz", ja: "ヘルツ", en: "hertz", en_pl: "hertz" },
+    ConvertUnit { code: "kHz", dim: "frequency", factor: 1000.0, symbol: "kHz", ja: "キロヘルツ", en: "kilohertz", en_pl: "kilohertz" },
+    ConvertUnit { code: "MHz", dim: "frequency", factor: 1e6, symbol: "MHz", ja: "メガヘルツ", en: "megahertz", en_pl: "megahertz" },
+    ConvertUnit { code: "GHz", dim: "frequency", factor: 1e9, symbol: "GHz", ja: "ギガヘルツ", en: "gigahertz", en_pl: "gigahertz" },
+    ConvertUnit { code: "bit", dim: "data", factor: 1.0, symbol: "bit", ja: "ビット", en: "bit", en_pl: "bits" },
+    ConvertUnit { code: "B", dim: "data", factor: 8.0, symbol: "B", ja: "バイト", en: "byte", en_pl: "bytes" },
+    ConvertUnit { code: "KB", dim: "data", factor: 8000.0, symbol: "KB", ja: "キロバイト", en: "kilobyte", en_pl: "kilobytes" },
+    ConvertUnit { code: "MB", dim: "data", factor: 8e6, symbol: "MB", ja: "メガバイト", en: "megabyte", en_pl: "megabytes" },
+    ConvertUnit { code: "GB", dim: "data", factor: 8e9, symbol: "GB", ja: "ギガバイト", en: "gigabyte", en_pl: "gigabytes" },
+    ConvertUnit { code: "TB", dim: "data", factor: 8e12, symbol: "TB", ja: "テラバイト", en: "terabyte", en_pl: "terabytes" },
+    ConvertUnit { code: "KiB", dim: "data", factor: 8192.0, symbol: "KiB", ja: "キビバイト", en: "kibibyte", en_pl: "kibibytes" },
+    ConvertUnit { code: "MiB", dim: "data", factor: 8388608.0, symbol: "MiB", ja: "メビバイト", en: "mebibyte", en_pl: "mebibytes" },
+    ConvertUnit { code: "GiB", dim: "data", factor: 8589934592.0, symbol: "GiB", ja: "ギビバイト", en: "gibibyte", en_pl: "gibibytes" },
+    ConvertUnit { code: "kg/m3", dim: "density", factor: 1.0, symbol: "kg/m³", ja: "キログラム毎立方メートル", en: "kilogram per cubic metre", en_pl: "kilograms per cubic metre" },
+    ConvertUnit { code: "g/cm3", dim: "density", factor: 1000.0, symbol: "g/cm³", ja: "グラム毎立方センチメートル", en: "gram per cubic centimetre", en_pl: "grams per cubic centimetre" },
+    ConvertUnit { code: "lb/cuft", dim: "density", factor: 16.018463, symbol: "lb/cu ft", ja: "ポンド毎立方フィート", en: "pound per cubic foot", en_pl: "pounds per cubic foot" },
+    // 温度（アフィン変換、factorは摂氏への微分係数）
+    ConvertUnit { code: "C", dim: "temp", factor: 1.0, symbol: "°C", ja: "°C", en: "°C", en_pl: "°C" },
+    ConvertUnit { code: "F", dim: "temp", factor: 0.5555555556, symbol: "°F", ja: "°F", en: "°F", en_pl: "°F" },
+    ConvertUnit { code: "K", dim: "temp", factor: 1.0, symbol: "K", ja: "ケルビン", en: "kelvin", en_pl: "kelvins" },
+    ConvertUnit { code: "R", dim: "temp", factor: 0.5555555556, symbol: "°R", ja: "°R", en: "°R", en_pl: "°R" },
+];
+
+fn convert_unit(code: &str) -> Option<&'static ConvertUnit> {
+    let code = match code.trim() {
+        "µm" => "um", "mL" => "ml", "l" => "L",
+        "°C" => "C", "°F" => "F", "°R" => "R",
+        "mi2" => "sqmi", "ft2" => "sqft", "in2" => "sqin", "yd2" => "sqyd",
+        "ft3" => "cuft", "in3" => "cuin", "yd3" => "cuyd",
+        "kmh" | "kph" => "km/h", "mps" => "m/s",
+        "Torr" => "mmHg", "N.m" | "N·m" => "Nm",
+        other => other,
+    };
+    CONVERT_UNITS.iter().find(|u| u.code == code)
+}
+
+fn convert_default_to(from: &str) -> Option<&'static str> {
+    Some(match from {
+        "km" => "mi", "mi" => "km", "m" => "ft", "ft" => "m",
+        "cm" => "in", "in" => "cm", "mm" => "in", "yd" => "m",
+        "nmi" => "km", "kg" => "lb", "lb" => "kg", "g" => "oz",
+        "oz" => "g", "t" => "ton", "ha" => "acre", "acre" => "ha",
+        "km2" => "sqmi", "sqmi" => "km2", "m2" => "sqft", "sqft" => "m2",
+        "L" => "gal", "gal" => "L", "ml" => "floz", "m3" => "cuft",
+        "cuft" => "m3", "km/h" => "mph", "mph" => "km/h",
+        "m/s" => "ft/s", "kn" => "km/h", "C" => "F", "F" => "C",
+        "K" => "C", "kPa" => "psi", "psi" => "kPa", "bar" => "psi",
+        "kW" => "hp", "hp" => "kW", "坪" => "m2",
+        _ => return None,
+    })
+}
+
+/// 数値トークン解析。返り値: (値, 表示文字列, 入力小数桁)。
+/// 分数（1/2）、帯分数（5+3/4）、小数・カンマ区切りに対応。
+fn convert_parse_value(tok: &str) -> Option<(f64, String, i32)> {
+    let t = tok.trim().replace(',', "");
+    if t.is_empty() { return None; }
+    // 帯分数 a+b/c
+    if let Some((whole, frac)) = t.split_once('+') {
+        if let (Ok(w), Some((n, d))) = (whole.trim().parse::<f64>(),
+            frac.trim().split_once('/').and_then(|(a, b)| {
+                Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
+            })) {
+            if d != 0.0 {
+                let sign = if w < 0.0 { -1.0 } else { 1.0 };
+                let v = w + sign * n / d;
+                let disp = format!("{}+ {}", convert_fmt_plain(w, 0),
+                    convert_fraction_str(n, d));
+                let dp = (d.log10().ceil() as i32).max(1);
+                return Some((v, disp, dp));
+            }
+        }
+    }
+    // 分数 a/b
+    if let Some((a, b)) = t.split_once('/') {
+        if let (Ok(n), Ok(d)) = (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
+            if d != 0.0 {
+                let dp = (d.abs().log10().ceil() as i32).max(1);
+                return Some((n / d, convert_fraction_str(n, d), dp));
+            }
+        }
+        return None;
+    }
+    let v: f64 = t.parse().ok()?;
+    let dp = t.split_once('.').map(|(_, f)| {
+        f.trim_end_matches(|c: char| !c.is_ascii_digit()).len() as i32
+    }).unwrap_or(0);
+    Some((v, convert_fmt_plain(v, dp), dp))
+}
+
+fn convert_fraction_str(n: f64, d: f64) -> String {
+    let (mut n, mut d) = (n as i64, d as i64);
+    if d < 0 { n = -n; d = -d; }
+    let g = gcd_i64(n.abs(), d.abs()).max(1);
+    n /= g; d /= g;
+    if d == 1 { return format!("{n}"); }
+    let sign = if n < 0 { "−" } else { "" };
+    format!("{sign}{}⁄{}", n.abs(), d)
+}
+
+fn gcd_i64(a: i64, b: i64) -> i64 {
+    if b == 0 { a } else { gcd_i64(b, a % b) }
+}
+
+/// 桁区切り付き固定小数表示（末尾ゼロ保持）。
+fn convert_fmt_plain(v: f64, dp: i32) -> String {
+    convert_fmt_comma(v, dp, "default", true)
+}
+
+fn convert_fmt_comma(v: f64, dp: i32, comma: &str, keep_zeros: bool) -> String {
+    let scale = 10f64.powi(dp);
+    let rounded = (v * scale).round() / scale;
+    let raw = if dp > 0 {
+        format!("{:.*}", dp as usize, rounded.abs())
+    } else {
+        format!("{}", rounded.abs().round() as i64)
+    };
+    let raw = if keep_zeros { raw } else if raw.contains('.') {
+        raw.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else { raw };
+    let (int_part, frac_part) = match raw.split_once('.') {
+        Some((i, f)) => (i.to_string(), Some(f.to_string())),
+        None => (raw, None),
+    };
+    let grouped = match comma {
+        "off" => int_part.clone(),
+        "gaps" => group_digits(&int_part, ' '),
+        "5" if int_part.len() < 5 => int_part.clone(),
+        _ => group_digits(&int_part, ','),
+    };
+    let sign = if rounded < 0.0 { "−" } else { "" };
+    match frac_part {
+        Some(f) => format!("{sign}{grouped}.{f}"),
+        None => format!("{sign}{grouped}"),
+    }
+}
+
+fn group_digits(int_part: &str, sep: char) -> String {
+    let digits: Vec<char> = int_part.chars().collect();
+    let mut out = String::new();
+    for (i, c) in digits.iter().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(sep); }
+        out.push(*c);
+    }
+    out
+}
+
+/// 有効数字表示（末尾ゼロ保持）。
+fn convert_fmt_sigfig(v: f64, sigfig: usize, comma: &str) -> String {
+    if v == 0.0 { return "0".to_string(); }
+    let exp = v.abs().log10().floor() as i32;
+    let dp = sigfig as i32 - 1 - exp;
+    let scale = 10f64.powi(dp);
+    let rounded = (v * scale).round() / scale;
+    // 繰り上がりで桁が増えた場合（9.99→10）は小数桁を1つ減らす
+    let exp2 = rounded.abs().log10().floor() as i32;
+    let dp = if exp2 > exp { dp - 1 } else { dp };
+    convert_fmt_comma(rounded, dp, comma, true)
+}
+
+/// 分数表示（frac=N / frac=-N）。
+fn convert_fmt_fraction(v: f64, denom: i64) -> String {
+    let horizontal = denom < 0;
+    let denom = denom.abs().max(1);
+    let sign = if v < 0.0 { "−" } else { "" };
+    let abs = v.abs();
+    let mut whole = abs.floor() as i64;
+    let mut num = ((abs - whole as f64) * denom as f64).round() as i64;
+    if num >= denom { whole += 1; num = 0; }
+    if num == 0 { return format!("{sign}{whole}"); }
+    let g = gcd_i64(num, denom).max(1);
+    let (num, den) = (num / g, denom / g);
+    let frac = if horizontal {
+        format!("<span class=\"frac\"><sup>{num}</sup>/<sub>{den}</sub></span>")
+    } else {
+        format!("{num}⁄{den}")
+    };
+    if whole == 0 {
+        format!("{sign}{frac}")
+    } else {
+        format!("{sign}{whole} {frac}")
+    }
+}
+
+/// 英語の数詞（spell=in/on）。
+fn convert_spell(v: f64) -> String {
+    const ONES: &[&str] = &["zero", "one", "two", "three", "four", "five",
+        "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+        "eighteen", "nineteen"];
+    const TENS: &[&str] = &["", "", "twenty", "thirty", "forty", "fifty",
+        "sixty", "seventy", "eighty", "ninety"];
+    fn under1000(n: i64) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if n >= 100 {
+            parts.push(format!("{} hundred", ONES[(n / 100) as usize]));
+        }
+        let rest = n % 100;
+        if rest >= 20 {
+            let mut s = TENS[(rest / 10) as usize].to_string();
+            if rest % 10 > 0 {
+                s.push('-');
+                s.push_str(ONES[(rest % 10) as usize]);
+            }
+            parts.push(s);
+        } else if rest > 0 || parts.is_empty() {
+            parts.push(ONES[rest as usize].to_string());
+        }
+        parts.join(" ")
+    }
+    let sign = if v < 0.0 { "minus " } else { "" };
+    let abs = v.abs();
+    let int = abs.floor() as i64;
+    let mut s = if int >= 1_000_000 {
+        format!("{} million {}", under1000(int / 1_000_000),
+            if int % 1_000_000 > 0 {
+                convert_spell((int % 1_000_000) as f64)
+            } else { String::new() })
+            .trim().to_string()
+    } else if int >= 1000 {
+        let rest = int % 1000;
+        if rest > 0 {
+            format!("{} thousand {}", under1000(int / 1000), under1000(rest))
+        } else {
+            format!("{} thousand", under1000(int / 1000))
+        }
+    } else {
+        under1000(int)
+    };
+    let frac = abs - int as f64;
+    if frac > 1e-9 {
+        let digits = format!("{frac:.6}");
+        let digits = digits.trim_start_matches("0.")
+            .trim_end_matches('0');
+        if !digits.is_empty() {
+            let words: Vec<&str> = digits.chars()
+                .map(|c| ONES[c as usize - '0' as usize]).collect();
+            s.push_str(&format!(" point {}", words.join(" ")));
+        }
+    }
+    format!("{sign}{s}")
+}
+
+/// {{convert}} 本体。範囲・分数・abbr/disp/sigfig/round/frac・
+/// 複数出力単位・複合入力（6 ft 3 in）・ftin出力に対応する。
+fn convert_html(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool) -> String {
+    let error_text = args.get(&["error"]).map(|s| s.to_string());
+    let fail = |fallback: String| -> String {
+        match &error_text {
+            Some(e) => render_inline(ctx, e),
+            None => fallback,
+        }
+    };
+    let tokens: Vec<String> = args.positional.iter()
+        .map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+    if tokens.is_empty() { return fail(String::new()); }
+
+    const SEPS: &[&str] = &["-", "–", "to", "and", "or", "x", "by", "xx",
+        "×", "+/-", "±", "and(-)"];
+    // 値・区切り・単位の切り分け
+    let mut values: Vec<(f64, String, i32)> = Vec::new();
+    let mut seps: Vec<String> = Vec::new();
+    let mut compound: Option<Vec<(f64, String, &'static ConvertUnit)>> = None;
+    let mut rest: &[String] = &tokens;
+    // 帯分数 1|1/2|in|cm
+    if tokens.len() >= 3
+        && tokens[0].parse::<i64>().is_ok()
+        && tokens[1].contains('/')
+        && convert_unit(&tokens[2]).is_some()
+    {
+        if let Some((fv, fdisp, fdp)) = convert_parse_value(&tokens[1]) {
+            let whole: f64 = tokens[0].parse().unwrap_or(0.0);
+            let sign = if whole < 0.0 { -1.0 } else { 1.0 };
+            values.push((whole + sign * fv,
+                format!("{} {}", convert_fmt_plain(whole, 0), fdisp), fdp));
+            rest = &tokens[2..];
+        }
+    }
+    if values.is_empty() {
+        // 複合入力 6|ft|3|in|m
+        let is_compound = tokens.len() >= 4
+            && convert_parse_value(&tokens[0]).is_some()
+            && convert_unit(&tokens[1]).is_some()
+            && convert_parse_value(&tokens[2]).is_some()
+            && convert_unit(&tokens[3]).is_some()
+            && convert_unit(&tokens[1]).map(|u| u.dim)
+                == convert_unit(&tokens[3]).map(|u| u.dim)
+            && !SEPS.contains(&tokens[2].as_str());
+        if is_compound {
+            let (v1, d1, _) = convert_parse_value(&tokens[0]).unwrap();
+            let (v2, d2, dp2) = convert_parse_value(&tokens[2]).unwrap();
+            let u1 = convert_unit(&tokens[1]).unwrap();
+            let u2 = convert_unit(&tokens[3]).unwrap();
+            compound = Some(vec![(v1, d1, u1), (v2, d2, u2)]);
+            values.push((v1 + v2 * u2.factor / u1.factor, String::new(), dp2));
+            rest = &tokens[4..];
+            // from単位は複合の先頭単位として扱う（rest先頭はto単位）
+            let to_tokens: Vec<String> = rest.to_vec();
+            return convert_finish(ctx, args, abbr_on_default, values, seps,
+                compound, u1, to_tokens, &fail);
+        }
+        // 範囲・単一値
+        let Some(first) = convert_parse_value(&tokens[0]) else {
+            return fail(esc_html(&tokens.join(" ")));
+        };
+        values.push(first);
+        rest = &tokens[1..];
+        while rest.len() >= 2 && SEPS.contains(&rest[0].as_str()) {
+            let Some(v) = convert_parse_value(&rest[1]) else { break };
+            seps.push(rest[0].clone());
+            values.push(v);
+            rest = &rest[2..];
+        }
+    }
+    if rest.is_empty() {
+        return fail(esc_html(&tokens.join(" ")));
+    }
+    let Some(from) = convert_unit(&rest[0]) else {
+        return fail(esc_html(&tokens.join(" ")));
+    };
+    let to_tokens: Vec<String> = rest[1..].to_vec();
+    convert_finish(ctx, args, abbr_on_default, values, seps, compound,
+        from, to_tokens, &fail)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
+                  values: Vec<(f64, String, i32)>, seps: Vec<String>,
+                  compound: Option<Vec<(f64, String, &'static ConvertUnit)>>,
+                  from: &'static ConvertUnit, mut to_tokens: Vec<String>,
+                  fail: &dyn Fn(String) -> String) -> String {
+    let lang = ctx.lang.as_str();
+    // 精度指定（位置引数）を取り出す
+    let mut precision: Option<i32> = args.get(&["precision"])
+        .and_then(|v| v.parse().ok());
+    // to単位は to_tokens[0]、その次が整数なら精度、残りはdisp/adj用追加引数
+    let to_spec = if to_tokens.is_empty() {
+        convert_default_to(from.code).map(|s| s.to_string())
+    } else {
+        Some(to_tokens.remove(0))
+    };
+    if precision.is_none() {
+        if let Some(first) = to_tokens.first() {
+            if let Ok(p) = first.parse::<i32>() {
+                if (-6..=10).contains(&p) {
+                    precision = Some(p);
+                    to_tokens.remove(0);
+                }
+            }
+        }
+    }
+    let extra = to_tokens;
+    let Some(to_spec) = to_spec else {
+        let v = &values[0];
+        return fail(format!("{} {}", esc_html(&v.1), esc_html(from.symbol)));
+    };
+    // 出力単位（空白区切りで複数、ftinは複合出力）
+    let mut outputs: Vec<Option<&'static ConvertUnit>> = Vec::new();
+    let mut ftin = false;
+    for code in to_spec.split_whitespace() {
+        if code == "ftin" {
+            ftin = true;
+            outputs.push(convert_unit("ft"));
+        } else {
+            outputs.push(convert_unit(code));
+        }
+    }
+    if outputs.is_empty() || outputs.iter().any(|o| o.is_none()) {
+        let v = &values[0];
+        return fail(format!("{} {}", esc_html(&v.1), esc_html(from.symbol)));
+    }
+    let mut out_units: Vec<&'static ConvertUnit> =
+        outputs.into_iter().map(|o| o.unwrap()).collect();
+    if args.get(&["order"]) == Some("out") {
+        out_units.retain(|u| u.code != from.code);
+        if out_units.is_empty() { out_units.push(from); }
+    }
+    if out_units.iter().any(|u| u.dim != from.dim) {
+        let v = &values[0];
+        return fail(format!("{} {}", esc_html(&v.1), esc_html(from.symbol)));
+    }
+
+    let abbr = args.get(&["abbr"])
+        .unwrap_or(if abbr_on_default { "on" } else { "out" });
+    let (symbol_in, symbol_out, values_only, both_in) = match abbr {
+        "on" | "unit" | "none" => (true, true, false, false),
+        "off" => (false, false, false, false),
+        "in" => (true, false, false, false),
+        "values" => (true, true, true, false),
+        "~" => (false, true, false, true),
+        _ => (false, true, false, false),
+    };
+    let disp = args.get(&["disp"]).unwrap_or("b");
+    let order_flip = args.get(&["order"]) == Some("flip") || disp == "flip";
+    let sp_us = args.get(&["sp"]) == Some("us");
+    let comma = args.get(&["comma"]).unwrap_or("default");
+    let lk = args.get(&["lk"]).unwrap_or("off");
+    let adj = args.get(&["adj"]).unwrap_or("");
+    let adj_on = adj == "on" || adj == "mid" || adj == "pre";
+    let sigfig: Option<usize> = args.get(&["sigfig"])
+        .and_then(|v| v.parse().ok()).filter(|n| *n >= 1);
+    let frac: Option<i64> = args.get(&["frac"]).and_then(|v| v.parse().ok());
+    let round_each = args.get(&["round"]) == Some("each");
+    let round_step: Option<f64> = args.get(&["round"])
+        .and_then(|v| v.parse().ok()).filter(|n: &f64| *n > 0.0);
+    let spell = args.get(&["spell"]).unwrap_or("");
+    let spell_in = ["in", "In", "on", "On"].contains(&spell);
+    let spell_out = ["on", "On"].contains(&spell);
+    let spell_cap = spell == "In" || spell == "On";
+
+    let unit_text = |unit: &ConvertUnit, symbol: bool, plural: bool,
+                     link: bool| -> String {
+        let text = if symbol {
+            unit.symbol.to_string()
+        } else if lang == "ja" {
+            unit.ja.to_string()
+        } else {
+            let name = if plural && !adj_on { unit.en_pl } else { unit.en };
+            if sp_us {
+                name.replace("metres", "meters").replace("metre", "meter")
+                    .replace("litres", "liters").replace("litre", "liter")
+                    .replace("tonnes", "metric tons")
+                    .replace("tonne", "metric ton")
+            } else {
+                name.to_string()
+            }
+        };
+        if link {
+            let article = if lang == "ja" { unit.ja } else { unit.en };
+            wiki_link_html(ctx, article, &text)
+        } else {
+            esc_html(&text)
+        }
+    };
+    // 値と単位の結合（日本語名は空白なし、adjはハイフン）
+    let join_unit = |value: &str, unit_html: &str, symbol: bool,
+                     unit: &ConvertUnit, hyphen: bool| -> String {
+        if unit_html.is_empty() {
+            value.to_string()
+        } else if hyphen {
+            format!("{value}-{unit_html}")
+        } else if lang == "ja" && !symbol
+            && unit.ja.chars().any(|c| {
+                ('\u{3040}'..='\u{30ff}').contains(&c)
+                    || ('\u{4e00}'..='\u{9fff}').contains(&c)
+            }) {
+            format!("{value}{unit_html}")
+        } else {
+            format!("{value} {unit_html}")
+        }
+    };
+
+    let is_dimension = seps.iter().any(|s| ["x", "by", "xx", "×"].contains(&s.as_str()));
+    let sep_display = |sep: &str, input: bool| -> String {
+        match sep {
+            "-" | "–" => "–".to_string(),
+            "to" => if lang == "ja" { " – ".to_string() } else { " to ".to_string() },
+            "and" | "and(-)" => if lang == "ja" { "、".to_string() } else { " and ".to_string() },
+            "or" => if lang == "ja" { " または ".to_string() } else { " or ".to_string() },
+            "x" => if input { " by ".to_string() } else { " × ".to_string() },
+            "by" => " by ".to_string(),
+            "xx" | "×" => " × ".to_string(),
+            "+/-" | "±" => " ± ".to_string(),
+            other => format!(" {other} "),
+        }
+    };
+
+    // 入力側文字列
+    let input_values: Vec<String> = values.iter().map(|(v, disp_str, dp)| {
+        if spell_in {
+            let mut s = convert_spell(*v);
+            if spell_cap {
+                let mut chars = s.chars();
+                if let Some(c) = chars.next() {
+                    s = c.to_uppercase().collect::<String>() + chars.as_str();
+                }
+            }
+            s
+        } else if let Some(ri) = adj.strip_prefix("ri")
+            .and_then(|n| n.parse::<i32>().ok()) {
+            convert_fmt_comma(*v, ri, comma, false)
+        } else if disp_str.is_empty() {
+            convert_fmt_comma(*v, *dp, comma, true)
+        } else {
+            // 入力表示は桁区切りだけ付け直す（分数表示はそのまま）
+            if disp_str.contains('⁄') || disp_str.contains('+') {
+                esc_html(disp_str)
+            } else {
+                convert_fmt_comma(*v, *dp, comma, true)
+            }
+        }
+    }).collect();
+    let plural_in = values.iter().any(|(v, _, _)| v.abs() != 1.0);
+    let preunit: Option<(String, Option<String>)> = if disp == "preunit" {
+        extra.first().map(|t| (t.clone(), extra.get(1).cloned()))
+    } else { None };
+    let build_side = |value_strs: &[String], unit: &ConvertUnit,
+                      symbol: bool, plural: bool, link: bool,
+                      input: bool, pre: Option<&str>| -> String {
+        if values_only {
+            let mut s = value_strs[0].clone();
+            for (i, sep) in seps.iter().enumerate() {
+                s.push_str(&sep_display(sep, input));
+                s.push_str(&value_strs[i + 1]);
+            }
+            return s;
+        }
+        let unit_html = if both_in && input {
+            format!("{} ({})",
+                unit_text(unit, false, plural, link),
+                esc_html(unit.symbol))
+        } else {
+            unit_text(unit, symbol, plural, link)
+        };
+        if is_dimension && symbol {
+            // 寸法表示で記号の場合は各値に単位を付ける
+            let mut s = join_unit(&value_strs[0], &unit_html, symbol, unit, adj_on && input);
+            for (i, sep) in seps.iter().enumerate() {
+                s.push_str(&sep_display(sep, input));
+                s.push_str(&join_unit(&value_strs[i + 1], &unit_html, symbol, unit, adj_on && input));
+            }
+            return s;
+        }
+        let mut s = value_strs[0].clone();
+        for (i, sep) in seps.iter().enumerate() {
+            s.push_str(&sep_display(sep, input));
+            s.push_str(&value_strs[i + 1]);
+        }
+        if let Some(pre) = pre {
+            s = format!("{s} {}", render_inline(ctx, pre));
+            return format!("{s} {unit_html}");
+        }
+        if adj == "pre" && input {
+            if let Some(text) = extra.first() {
+                return format!("{s} {} {unit_html}", render_inline(ctx, text));
+            }
+        }
+        let joined = join_unit(&s, &unit_html, symbol, unit, adj_on && input);
+        if adj == "mid" && input {
+            if let Some(text) = extra.first() {
+                return format!("{joined}{}", render_inline(ctx, text));
+            }
+        }
+        joined
+    };
+    let input_str = if let Some(parts) = &compound {
+        // 複合入力: 6 ft 3 in / 6フィート3インチ
+        parts.iter().map(|(v, d, u)| {
+            let vs = if spell_in { convert_spell(*v) } else { esc_html(d) };
+            let uh = unit_text(u, symbol_in, v.abs() != 1.0,
+                lk == "on" || lk == "in");
+            if values_only { vs } else { join_unit(&vs, &uh, symbol_in, u, adj_on) }
+        }).collect::<Vec<_>>().join(" ")
+    } else {
+        build_side(&input_values, from, symbol_in, plural_in,
+            lk == "on" || lk == "in", true,
+            preunit.as_ref().map(|(a, _)| a.as_str()))
+    };
+
+    // 出力側（単位ごと）
+    let convert_value = |v: f64, to: &ConvertUnit, uncertainty: bool| -> f64 {
+        if from.dim == "temp" {
+            if uncertainty {
+                v * from.factor / to.factor
+            } else {
+                let celsius = match from.code {
+                    "C" => v,
+                    "F" => (v - 32.0) * 5.0 / 9.0,
+                    "K" => v - 273.15,
+                    "R" => (v - 491.67) * 5.0 / 9.0,
+                    _ => v,
+                };
+                match to.code {
+                    "C" => celsius,
+                    "F" => celsius * 9.0 / 5.0 + 32.0,
+                    "K" => celsius + 273.15,
+                    "R" => (celsius + 273.15) * 9.0 / 5.0,
+                    _ => celsius,
+                }
+            }
+        } else {
+            v * from.factor / to.factor
+        }
+    };
+    let format_output = |out_v: f64, dp: i32| -> String {
+        if spell_out {
+            let scale = 10f64.powi(dp);
+            let mut s = convert_spell((out_v * scale).round() / scale);
+            if spell_cap {
+                let mut chars = s.chars();
+                if let Some(c) = chars.next() {
+                    s = c.to_uppercase().collect::<String>() + chars.as_str();
+                }
+            }
+            return s;
+        }
+        if let Some(f) = frac {
+            return convert_fmt_fraction(out_v, f);
+        }
+        if let Some(sf) = sigfig {
+            return convert_fmt_sigfig(out_v, sf, comma);
+        }
+        if let Some(step) = round_step {
+            let rounded = (out_v / step).round() * step;
+            let dp = if step < 1.0 {
+                (-step.log10().ceil() as i32).max(0)
+            } else { 0 };
+            return convert_fmt_comma(rounded, dp, comma, false);
+        }
+        convert_fmt_comma(out_v, dp, comma, false)
+    };
+    // 既定精度: 入力精度に見合う桁、ただし最低2有効数字
+    let default_dp = |to: &ConvertUnit, outs: &[f64]| -> i32 {
+        let factor = from.factor / to.factor;
+        let min_input_dp = values.iter().map(|(_, _, dp)| *dp).min().unwrap_or(0);
+        let uncertainty = factor.abs() * 10f64.powi(-min_input_dp);
+        let unc_dp = if uncertainty > 0.0 {
+            (-uncertainty.log10()).floor() as i32
+        } else { 2 };
+        let min_abs = outs.iter().map(|v| v.abs())
+            .filter(|v| *v > 0.0).fold(f64::INFINITY, f64::min);
+        let sf_dp = if min_abs.is_finite() && min_abs > 0.0 {
+            1 - min_abs.log10().floor() as i32
+        } else { 0 };
+        unc_dp.max(sf_dp).clamp(-6, 10)
+    };
+
+    let mut output_strs: Vec<String> = Vec::new();
+    let mut output_numbers: Vec<String> = Vec::new();
+    for to in &out_units {
+        if ftin && to.code == "ft" && from.dim == "length" {
+            // ftin複合出力: 6 ft 1 in
+            let mut parts_out: Vec<String> = Vec::new();
+            for (i, (v, _, _)) in values.iter().enumerate() {
+                let total_ft = convert_value(*v, to, false);
+                let sign = if total_ft < 0.0 { -1.0 } else { 1.0 };
+                let abs_ft = total_ft.abs();
+                let mut whole_ft = abs_ft.floor();
+                let mut inches = (abs_ft - whole_ft) * 12.0;
+                if let Some(f) = frac {
+                    let denom = f.abs().max(1) as f64;
+                    inches = (inches * denom).round() / denom;
+                } else if let Some(p) = precision {
+                    let scale = 10f64.powi(p);
+                    inches = (inches * scale).round() / scale;
+                } else {
+                    inches = inches.round();
+                }
+                if inches >= 12.0 { whole_ft += 1.0; inches -= 12.0; }
+                let ft_str = convert_fmt_comma(sign * whole_ft, 0, comma, false);
+                let in_str = if let Some(f) = frac {
+                    let whole_in = inches.floor();
+                    let frac_part = inches - whole_in;
+                    if frac_part > 1e-9 && whole_in > 0.0 {
+                        format!("{}+ {}", whole_in as i64,
+                            convert_fmt_fraction(frac_part, f))
+                    } else {
+                        convert_fmt_fraction(inches, f)
+                    }
+                } else {
+                    convert_fmt_comma(inches, precision.unwrap_or(0), comma, false)
+                };
+                let ft_unit = convert_unit("ft").unwrap();
+                let in_unit = convert_unit("in").unwrap();
+                let ft_html = unit_text(ft_unit, symbol_out, whole_ft != 1.0,
+                    lk == "on" || lk == "out");
+                let in_html = unit_text(in_unit, symbol_out, inches != 1.0,
+                    lk == "on" || lk == "out");
+                let _ = i;
+                parts_out.push(format!("{} {}",
+                    join_unit(&ft_str, &ft_html, symbol_out, ft_unit, false),
+                    join_unit(&in_str, &in_html, symbol_out, in_unit, false)));
+            }
+            let mut s = parts_out[0].clone();
+            for (i, sep) in seps.iter().enumerate() {
+                s.push_str(&sep_display(sep, false));
+                s.push_str(&parts_out[i + 1]);
+            }
+            output_numbers.push(s.clone());
+            output_strs.push(s);
+            continue;
+        }
+        let outs: Vec<f64> = values.iter().enumerate().map(|(i, (v, _, _))| {
+            let uncertainty = i > 0
+                && seps.get(i - 1).map(|s| s == "+/-" || s == "±").unwrap_or(false);
+            convert_value(*v, to, uncertainty)
+        }).collect();
+        let dp = precision.unwrap_or_else(|| default_dp(to, &outs));
+        let out_strs: Vec<String> = outs.iter().map(|ov| {
+            if round_each && precision.is_none() && sigfig.is_none()
+                && frac.is_none() && round_step.is_none() {
+                format_output(*ov, default_dp(to, &[*ov]))
+            } else {
+                format_output(*ov, dp)
+            }
+        }).collect();
+        output_numbers.push(out_strs.join(
+            &seps.first().map(|s| sep_display(s, false)).unwrap_or_default()));
+        let plural_out = outs.iter().any(|v| v.abs() != 1.0);
+        output_strs.push(build_side(&out_strs, to, symbol_out, plural_out,
+            lk == "on" || lk == "out", false,
+            preunit.as_ref().and_then(|(a, b)| b.as_deref().or(Some(a.as_str())))));
+    }
+    let output_joined = if disp == "(or)" {
+        output_strs.join(if lang == "ja" { " または " } else { " or " })
+    } else {
+        output_strs.join("; ")
+    };
+    let (left, right) = if order_flip {
+        (output_joined.clone(), input_str.clone())
+    } else {
+        (input_str.clone(), output_joined.clone())
+    };
+    let result = match disp {
+        "out" | "output only" => output_joined.clone(),
+        "number" | "output number only" => output_numbers.join("; "),
+        "unit" => unit_text(from, symbol_in, plural_in, lk == "on" || lk == "in"),
+        "unit2" => unit_text(out_units[0], symbol_out, true,
+            lk == "on" || lk == "out"),
+        "sqbr" => format!("{left} [{right}]"),
+        "br" => format!("{left}<br />{right}"),
+        "br()" => format!("{left}<br />({right})"),
+        "comma" => format!("{left}, {right}"),
+        "semicolon" => format!("{left}; {right}"),
+        "or" => format!("{left}{} {right}",
+            if lang == "ja" { " または" } else { " or" }),
+        "x" => {
+            let before = extra.first().cloned().unwrap_or_default();
+            let after = extra.get(1).cloned().unwrap_or_default();
+            format!("{left}{}{right}{}",
+                render_inline(ctx, &before), render_inline(ctx, &after))
+        }
+        "table" => format!("{left}</td><td style=\"text-align:right\">{right}"),
+        "tablecen" => format!("{left}</td><td style=\"text-align:center\">{right}"),
+        _ => format!("{left} ({right})"),
+    };
+    if args.get(&["sortable"]) == Some("on") {
+        format!("<span style=\"display:none\">{:.6}</span>{result}",
+            values[0].0 * from.factor)
+    } else {
+        result
+    }
+}
+
+/// 参考文献リスト（{{reflist}} / {{notelist}} / 末尾自動追加 共通）。
+/// group で対象脚注を絞り、col は列数（"2"）または列幅（"30em"）、
+/// liststyle は ol のマーカー様式（本家 reflist 引数）。
+fn references_html(ctx: &RenderCtx, group: &str, col: Option<&str>,
+                   liststyle: Option<&str>) -> String {
+    let mut entries: Vec<usize> = ctx.refs.iter().enumerate()
+        .filter(|(_, r)| r.used && r.group == group)
+        .map(|(i, _)| i)
+        .collect();
+    if entries.is_empty() { return String::new(); }
+    entries.sort_by_key(|&i| ctx.refs[i].order);
+    let liststyle = liststyle.map(|v| v.trim().to_lowercase())
+        .filter(|v| ["decimal", "lower-alpha", "upper-alpha", "lower-roman",
+                     "upper-roman", "lower-greek", "disc", "none"]
+            .contains(&v.as_str()));
+    let styled = liststyle.as_deref().map(|v| v != "decimal").unwrap_or(false);
+    let mut s = String::new();
+    // 列組みは本家同様 div.reflist で包む
+    let col_style = col.map(|c| c.trim()).filter(|c| !c.is_empty())
+        .and_then(|c| {
+            if let Ok(n) = c.parse::<usize>() {
+                if n >= 2 {
+                    // 列幅が20em未満にならないよう本家と同じ下限を付ける
+                    return Some(format!(
+                        "column-count:{};column-width:20em", n.min(6)));
+                }
+                return None;
+            }
+            // "30em" / "20em" / "300px" 等の列幅指定
+            let (num, unit) = c.split_at(
+                c.find(|ch: char| ch.is_ascii_alphabetic()).unwrap_or(c.len()));
+            if num.parse::<f64>().is_ok()
+                && ["em", "rem", "px", "ch"].contains(&unit) {
+                return Some(format!("column-width:{c}"));
+            }
+            None
+        });
+    if let Some(style) = &col_style {
+        s.push_str(&format!(
+            "<div class=\"reflist\" style=\"{style}\">"));
+    }
+    let class = if styled { "references reflist-liststyle" } else { "references" };
+    let style_attr = match &liststyle {
+        Some(v) if styled => format!(" style=\"list-style-type:{v}\""),
+        _ => String::new(),
+    };
+    s.push_str(&format!(
+        "<ol class=\"{class}\" data-ref-group=\"{}\"{style_attr}>",
+        esc_html(group)));
+    for &i in &entries {
+        let r = &ctx.refs[i];
+        let text = if r.text.trim().is_empty() {
             "（出典の詳細は未定義）".to_string()
         } else {
-            render_inline(ctx, r.trim())
+            render_inline(ctx, r.text.trim())
         };
-        s.push_str(&format!(
-            "<li id=\"cite_note-{n}\"><span class=\"reference-number\">[{n}]</span> {text}</li>",
-            n = i + 1));
+        if styled {
+            // liststyle指定時はolマーカーが番号になるため span は出さない
+            s.push_str(&format!(
+                "<li id=\"{}\">{text}</li>", ref_anchor(&ctx.refs, i)));
+        } else {
+            s.push_str(&format!(
+                "<li id=\"{}\"><span class=\"reference-number\">[{}]</span> {text}</li>",
+                ref_anchor(&ctx.refs, i), esc_html(&ref_label(&ctx.refs, i))));
+        }
     }
     s.push_str("</ol>");
+    if col_style.is_some() { s.push_str("</div>"); }
     s
 }
 
@@ -2812,8 +3767,10 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
                     flush_list(&mut blocks, &mut list_items);
                     let kind = if HATNOTE_TEMPLATES.contains(&name.as_str()) {
                         "hatnote"
-                    } else if name == "reflist" || name == "notelist" {
+                    } else if name == "reflist" {
                         "reflist"
+                    } else if name.starts_with("notelist") {
+                        "notelist"
                     } else if name == "Navbox" {
                         "navbox"
                     } else if name == "告知" || name == "要出典"
@@ -3013,11 +3970,35 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
         }
         match b.kind {
             "navbox" => { tail.navboxes.push_str(&b.html); continue; }
-            "reflist" => {
-                if tail.references.is_empty() {
-                    // 見出しなしで {{reflist}} だけ置かれた記事（茶道等）は
-                    // 「出典」見出しを補う。
-                    let heading = if ctx.lang == "ja" { "出典" } else { "References" };
+            "reflist" | "notelist" => {
+                if b.html.is_empty() { continue; }
+                // 同じグループのリストは2回目以降出さない（本家準拠）
+                if let Some(start) = b.html.find("data-ref-group=\"") {
+                    let rest = &b.html[start + 16..];
+                    if let Some(end) = rest.find('"') {
+                        let marker = format!(
+                            "data-ref-group=\"{}\"", &rest[..end]);
+                        if tail.references.contains(&marker) { continue; }
+                    }
+                }
+                // 見出しなしで置かれた場合は「出典」/「注釈」見出しを補う
+                let (heading, alts): (&str, &[&str]) = if b.kind == "notelist" {
+                    if ctx.lang == "ja" { ("注釈", &["注釈", "Notes"]) }
+                    else { ("Notes", &["Notes", "注釈"]) }
+                } else if ctx.lang == "ja" {
+                    ("出典", &["出典", "参考文献", "脚注", "References",
+                               "Bibliography", "Citations"])
+                } else {
+                    ("References", &["References", "Bibliography",
+                                     "Citations", "出典", "参考文献"])
+                };
+                let has_heading = alts.iter().any(|h| {
+                    tail.references.contains(
+                        &format!("mw-headline\">{h}</span>"))
+                });
+                if !has_heading
+                    && (tail.references.is_empty()
+                        || tail.references.contains("class=\"references")) {
                     tail.references.push_str(&format!(
                         "<h2 id=\"{heading}\"><span class=\"mw-headline\">{heading}</span>\
                          <span class=\"mw-editsection\">[<a href=\"/wiki/{}\" \
@@ -3367,25 +4348,59 @@ fn render_body_only(ctx: &RenderCtx, body: &str) -> String {
 /// {{reflist}} が無い記事では脚注一覧を出典節として末尾に自動追加する。
 fn render_body_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
     let converted = convert_footnote_defs(body);
-    let (marked, refs) = ssr_extract_refs(&converted);
+    let (marked, refs) = ssr_extract_refs(&converted, &ctx.lang);
     let mut ctx = ctx.clone();
     ctx.refs = refs;
     let (main, mut tail) = render_blocks_split(&ctx, &marked);
-    if !ctx.refs.is_empty()
-        && !tail.references.contains("class=\"references\"") {
-        if tail.references.is_empty() {
-            let heading = if ctx.lang == "ja" { "出典" } else { "References" };
+    // リストが置かれていないグループは末尾に自動追加する
+    // （注釈グループ→カスタム→通常出典の順）
+    let mut used: Vec<&RefEntry> = ctx.refs.iter().filter(|r| r.used).collect();
+    used.sort_by_key(|r| r.order);
+    let mut groups: Vec<String> = Vec::new();
+    for r in used {
+        if !groups.contains(&r.group) { groups.push(r.group.clone()); }
+    }
+    let group_rank = |g: &str| match g {
+        "注釈" | "note" | "注" | "*" | "lower-alpha" | "upper-alpha"
+        | "lower-roman" | "upper-roman" | "lower-greek" => 0,
+        "" => 2,
+        _ => 1,
+    };
+    groups.sort_by_key(|g| group_rank(g));
+    for group in &groups {
+        let marker = format!("data-ref-group=\"{}\"", esc_html(group));
+        if main.contains(&marker) || tail.references.contains(&marker) {
+            continue;
+        }
+        let list = references_html(&ctx, group, None, None);
+        if list.is_empty() { continue; }
+        let heading: &str = match group.as_str() {
+            "" => if ctx.lang == "ja" { "出典" } else { "References" },
+            "注釈" | "note" => if ctx.lang == "ja" { "注釈" } else { "Notes" },
+            "注" => "注",
+            g => g,
+        };
+        let alts: &[&str] = if group.is_empty() {
+            &["出典", "参考文献", "脚注", "References", "Bibliography"]
+        } else {
+            &[heading]
+        };
+        let has_heading = alts.iter().any(|h| {
+            tail.references.contains(&format!("mw-headline\">{h}</span>"))
+        });
+        if !has_heading {
+            let level = if tail.references.is_empty() { 2 } else { 3 };
             tail.references.push_str(&format!(
-                "<h2 id=\"{heading}\"><span class=\"mw-headline\">{heading}</span>\
+                "<h{level} id=\"{}\"><span class=\"mw-headline\">{}</span>\
                  <span class=\"mw-editsection\">[<a href=\"/wiki/{}\" \
-                 title=\"参加方法\">編集</a>]</span></h2>",
+                 title=\"参加方法\">編集</a>]</span></h{level}>",
+                esc_html(heading), esc_html(heading),
                 encode_uri_component("特別:参加方法")));
         }
-        tail.references.push_str(&references_html(&ctx));
+        tail.references.push_str(&list);
     }
     (main, tail)
 }
-
 
 /// テンプレート {{...}} を入れ子ごと取り除く。
 fn strip_templates(s: &str) -> String {
@@ -3982,6 +4997,189 @@ mod render_tests {
             "<span class=\"reference-number\">[3]</span> <a href=\"https://www.unesco.org/en\""),
             "{html}");
     }
+    #[test]
+    fn efn_notelist_separated_from_reflist() {
+        // efnは[注釈 1]でnotelist側、citeは[1]でreflist側に分離する
+        let html = render_body_only(&ctx(),
+            "本文{{efn|注釈の内容}}と主張{{cite web|title=例|url=https://example.com/}}。\n\n\
+             ==注釈==\n{{notelist}}\n\n==出典==\n{{reflist}}");
+        assert!(html.contains("[注釈 1]"), "{html}");
+        assert!(html.contains(">[1]</a>"), "{html}");
+        assert!(html.contains("data-ref-group=\"注釈\""), "{html}");
+        assert!(html.contains("data-ref-group=\"\""), "{html}");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("注釈の内容") < pos("mw-headline\">出典</span>"), "{html}");
+        assert!(pos("mw-headline\">出典</span>") < pos("example.com"), "{html}");
+        // efn2=[注 1]、efn-la=[a]、name再利用は同一番号
+        let html = render_body_only(&ctx(),
+            "A{{efn2|注の内容}}B{{efn-la|英字注}}C{{efn|説明|name=x}}D{{efn|name=x}}\n\n\
+             {{notelist2}}\n\n{{notelist-la}}\n\n{{notelist}}");
+        assert!(html.contains("[注 1]"), "{html}");
+        assert!(html.contains("[a]"), "{html}");
+        assert_eq!(html.matches("[注釈 1]").count(), 3, "{html}");
+        assert_eq!(html.matches("説明</li>").count(), 1, "{html}");
+        // efn内のsfnは通常脚注になり、notelist内から参照される
+        let html = render_body_only(&ctx(),
+            "本文{{efn|説明{{sfn|Smith|2009|p=2}}}}。\n\n             ==注釈==\n{{notelist}}\n\n==出典==\n{{reflist}}");
+        assert!(html.contains("Smith 2009, p. 2"), "{html}");
+        assert!(html.contains("[注釈 1]"), "{html}");
+        // citeと<ref>が混在しても文書順に採番する
+        let html = render_body_only(&ctx(),
+            "先{{cite web|title=先行|url=https://example.com/a}}後<ref>後行</ref>\n\n{{reflist}}");
+        let pos = |n: &str| html.find(n).unwrap_or_else(|| panic!("{n}: {html}"));
+        assert!(pos("[1]</span> <a href=\"https://example.com/a\"")
+            < pos("[2]</span> 後行"), "{html}");
+    }
+
+    #[test]
+    fn reflist_args_columns_group_refs() {
+        // 列数・列幅・group・refs=定義（未使用定義は出ない）
+        let html = render_body_only(&ctx(),
+            "A<ref name=\"a\"/>B<ref group=\"※\">記号注</ref>C{{efn|注釈文}}\n\n\
+             {{reflist|2|refs=<ref name=\"a\">定義A</ref><ref name=\"unused\">未使用定義</ref>}}\n\n\
+             {{reflist|group=※}}\n\n{{notelist|30em}}");
+        assert!(html.contains("column-count:2"), "{html}");
+        assert!(html.contains("column-width:30em"), "{html}");
+        assert!(html.contains("[※ 1]"), "{html}");
+        assert!(html.contains("[注釈 1]"), "{html}");
+        assert!(html.contains("定義A"), "{html}");
+        assert!(!html.contains("未使用定義"), "{html}");
+        assert!(html.contains("記号注"), "{html}");
+        // <references group> もグループ分離する
+        let html = render_body_only(&ctx(),
+            "A<ref group=\"注釈\">注の内容</ref>B<ref>出典の内容</ref>\n\n\
+             <references group=\"注釈\" />\n\n{{reflist}}");
+        assert!(html.contains("[注釈 1]"), "{html}");
+        assert!(html.contains("data-ref-group=\"注釈\""), "{html}");
+        assert!(html.contains("data-ref-group=\"\""), "{html}");
+    }
+
+    #[test]
+    fn sfn_becomes_footnote() {
+        // sfnは脚注化され、同一内容は統合、CITEREFへリンクする
+        let html = render_body_only(&ctx(),
+            "主張{{sfn|田中|佐藤|2020|p=10}}。再掲{{sfn|田中|佐藤|2020|p=10}}。\
+             別頁{{sfn|田中|佐藤|2020|pp=20-21}}。\n\n\
+             ==出典==\n{{reflist}}\n\n==参考文献==\n\
+             *{{harvard citation|田中|佐藤|2020|title=書名|publisher=出版社}}");
+        assert!(html.contains("田中・佐藤 2020, p. 10"), "{html}");
+        assert!(html.contains("田中・佐藤 2020, pp. 20-21"), "{html}");
+        assert!(html.contains("id=\"CITEREF田中佐藤2020\""), "{html}");
+        assert_eq!(html.matches(">[1]</a>").count(), 2, "{html}");
+        assert_eq!(html.matches(">[2]</a>").count(), 1, "{html}");
+        // 英語版は & 区切り
+        let mut en = ctx();
+        en.lang = "en".into();
+        let html = render_body_only(&en,
+            "Claim{{sfn|Smith|Jones|2009|p=2}}.\n\n{{reflist}}");
+        assert!(html.contains("Smith &amp; Jones 2009, p. 2"), "{html}");
+        assert!(html.contains("[note 1]") == false, "{html}");
+        let html = render_body_only(&en,
+            "Text{{efn|a note}}.\n\n{{notelist}}");
+        assert!(html.contains("[note 1]"), "{html}");
+    }
+
+    #[test]
+    fn cs1_kind_specific_formats() {
+        let cases: &[(&str, &str)] = &[
+            ("{{cite encyclopedia|author=山田|title=項目|encyclopedia=事典|volume=3|publisher=出版社|year=2020|pages=10-12}}",
+             "「項目」、『事典』、第3巻、出版社、2020、10-12頁"),
+            ("{{cite conference|author=山田|title=論文|book-title=会議録|conference=国際会議|location=東京|publisher=学会|year=2021|pages=1-5}}",
+             "「論文」、『会議録』、国際会議、東京、学会、2021、1-5頁"),
+            ("{{cite thesis|author=山田|title=論文|type=博士論文|university=東京大学|year=2022}}",
+             "『論文』、（博士論文）、東京大学、2022"),
+            ("{{cite episode|title=始まり|series=番組|season=2|number=3|network=放送局|date=2023年1月1日|minutes=30}}",
+             "「始まり」、『番組』、第2シーズン第3話、放送局、2023年1月1日、30分"),
+            ("{{cite report|author=機関|title=報告書|series=調査報告|number=第5号|institution=研究所|year=2020}}",
+             "『報告書』、〈調査報告〉、第5号、研究所、2020"),
+            ("{{cite map|author=測量|title=地形図|scale=1:25000|publisher=地図院|year=2020}}",
+             "『地形図』、（地図）、縮尺1:25000、地図院、2020"),
+            ("{{cite magazine|author=山田|title=記事|magazine=週刊誌|issue=5|date=2020年1月1日|pages=10-12}}",
+             "「記事」、『週刊誌』、第5号、2020年1月1日、10-12頁"),
+            ("{{cite av media|author=監督|title=映画|type=映画|publisher=配給|year=2020|minutes=120}}",
+             "『映画』、（映画）、配給、2020、120分"),
+            ("{{cite arxiv|author=山田|title=論文|arxiv=2001.00001|year=2020}}",
+             "arXiv 2001.00001"),
+            ("{{cite patent|inventor=発明者|title=装置|country=日本|number=1234567|date=2020年1月1日}}",
+             "日本特許1234567"),
+            ("{{cite podcast|host=司会|title=回|series=番組|publisher=配信|date=2020年1月1日|minutes=45}}",
+             "「回」、『番組』、配信、2020年1月1日、45分"),
+            ("{{cite interview|author=対象|title=対談|interviewer=聞き手|work=雑誌|year=2020}}",
+             "聞き手：聞き手"),
+            ("{{cite book|author=山田|chapter=章題|title=書名|publisher=出版社|year=2020|ref=harv}}",
+             "「章題」、『書名』"),
+        ];
+        for (body, expect) in cases {
+            let html = render_body_only(&ctx(),
+                &format!("主張{body}。\n\n{{{{reflist}}}}"));
+            assert!(html.contains(expect), "{body}: {html}");
+            assert!(!html.contains("template-missing"), "{body}: {html}");
+        }
+        // ref=harv は CITEREF アンカーが付く
+        let html = render_body_only(&ctx(),
+            "主張{{cite book|last=山田|title=書名|year=2020|ref=harv}}。\n\n{{reflist}}");
+        assert!(html.contains("id=\"CITEREF山田2020\""), "{html}");
+    }
+
+    #[test]
+    fn convert_ranges_fractions_options() {
+        let cases: &[(&str, &str)] = &[
+            ("{{convert|100|km|mi}}", "100キロメートル (62 mi)"),
+            ("{{convert|100|km|mi|abbr=on}}", "100 km (62 mi)"),
+            ("{{convert|100|km|mi|abbr=off}}", "100キロメートル (62マイル)"),
+            ("{{convert|100|km|mi|abbr=in}}", "100 km (62マイル)"),
+            ("{{convert|100|km|mi|abbr=values}}", "100 (62)"),
+            ("{{convert|3|-|6|ft|m}}", "3–6フィート (0.91–1.83 m)"),
+            ("{{convert|100|x|120|x|210|mm|in}}",
+             "100 by 120 by 210ミリメートル (3.9 in × 4.7 in × 8.3 in)"),
+            ("{{convert|1|1/2|in|cm}}", "1 1⁄2インチ (3.8 cm)"),
+            ("{{convert|5+3/4|in|mm}}", "5+ 3⁄4インチ (150 mm)"),
+            ("{{convert|5.56|cm|in|frac=16}}", "5.56センチメートル (2 3⁄16 in)"),
+            ("{{convert|100|km|mi|sigfig=4}}", "(62.14 mi)"),
+            ("{{convert|100|km|mi|2}}", "(62.14 mi)"),
+            ("{{convert|100|km|mi|round=5}}", "(60 mi)"),
+            ("{{convert|10|km|mi|disp=or}}", "10キロメートル または 6.2 mi"),
+            ("{{convert|10|km|mi|disp=comma}}", "10キロメートル, 6.2 mi"),
+            ("{{convert|10|km|mi|disp=sqbr}}", "10キロメートル [6.2 mi]"),
+            ("{{convert|10|km|mi|disp=out}}", "6.2 mi"),
+            ("{{convert|10|km|mi|disp=number}}", "6.2"),
+            ("{{convert|10|km|mi|order=flip}}", "6.2 mi (10キロメートル)"),
+            ("{{convert|10|C|F K}}", "10 °C (50 °F; 283 K)"),
+            ("{{convert|1.85|m|ftin|abbr=on}}", "1.85 m (6 ft 1 in)"),
+            ("{{convert|6|ft|3|in|m|2|abbr=on}}", "6 ft 3 in (1.91 m)"),
+            ("{{convert|60|+/-|10|m|ft}}", "60 ± 10メートル (197 ± 33 ft)"),
+            ("{{convert|2|坪|m2}}", "2坪 (6.6 m²)"),
+            ("{{cvt|10|km|mi}}", "10 km (6.2 mi)"),
+            ("{{convert|10|km|mi|disp=br}}", "10キロメートル<br />6.2 mi"),
+            ("{{convert|10|km|mi|abbr=~}}", "10キロメートル (km) (6.2 mi)"),
+            ("{{convert|12300|m2|ha|comma=off}}", "12300平方メートル (1.23 ha)"),
+            ("{{convert|5.56|cm|in|frac=-16}}", "class=\"frac\""),
+            ("{{convert|10|km|kg|error=変換不可}}", "変換不可"),
+        ];
+        for (body, expect) in cases {
+            let html = render_body_only(&ctx(), &format!("値{body}。"));
+            assert!(html.contains(expect), "{body}: {html}");
+            assert!(!html.contains("template-missing"), "{body}: {html}");
+        }
+        // 英語版は英語単位名・sp=us
+        let mut en = ctx();
+        en.lang = "en".into();
+        let html = render_body_only(&en, "{{convert|123.4|ft|m}}");
+        assert!(html.contains("123.4 feet (37.6 m)"), "{html}");
+        let html = render_body_only(&en,
+            "{{convert|1|m|ft|abbr=off|sp=us}}");
+        assert!(html.contains("1 meter (3.3 feet)"), "{html}");
+        let html = render_body_only(&en,
+            "{{convert|3|to|6|ft|abbr=off|sp=us}}");
+        assert!(html.contains("3 to 6 feet (0.91 to 1.83 meters)"), "{html}");
+        let html = render_body_only(&en,
+            "a {{convert|10|mi|km|adj=on}} distance");
+        assert!(html.contains("10-mile (16 km)"), "{html}");
+        let html = render_body_only(&en,
+            "{{convert|10|mi|km|spell=in}}");
+        assert!(html.contains("ten miles (16 km)"), "{html}");
+    }
+
 }
 
 /// カテゴリページ情報（act_get_article と SSR で共用、派生インデックス利用）。
