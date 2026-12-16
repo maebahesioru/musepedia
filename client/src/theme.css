@@ -1166,6 +1166,19 @@ header {
 .mw-parser-output.ssr-body .mw-collapsible-toggle:hover { text-decoration: underline; }
 .mw-parser-output.ssr-body .toc-toggle { font-size: 0.85em; }
 .mw-parser-output.ssr-body .mw-collapsible-toggle { float: right; font-size: 0.85em; }
+/* {{hidden begin}}…{{hidden end}} 折りたたみ（初期状態は閉。expand指定で開） */
+.mw-parser-output.ssr-body details.hidden-begin {
+  border: 1px solid var(--border-subtle, var(--border));
+  padding: 0.4em 0.8em;
+  margin: 0.6em 0;
+}
+.mw-parser-output.ssr-body details.hidden-begin > summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+.mw-parser-output.ssr-body details.hidden-begin-toggle-left > summary {
+  list-style-position: inside;
+}
 .mw-parser-output.ssr-body table.sortable th.sortable-header {
   cursor: pointer;
   padding-right: 1.1em;

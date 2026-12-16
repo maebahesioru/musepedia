@@ -127,7 +127,7 @@ fn canonical_template(name: &str) -> String {
         "color box" | "色見本" => Some("color box"),
         "key press" | "キー" => Some("key press"),
         "official website" | "公式サイト" => Some("official website"),
-        "hidden begin" => Some("hidden begin"),
+        "hidden begin" | "hidden" => Some("hidden begin"),
         "hidden end" => Some("hidden end"),
         "succession box" => Some("succession box"),
         "party color" | "政党色" => Some("party color"),
@@ -205,9 +205,9 @@ fn canonical_template(name: &str) -> String {
         "政治家" => Some("Infobox政治家"), "日本の政党" => Some("Infobox政党"),
         "日本の大学" => Some("Infobox大学"), "駅情報" => Some("Infobox駅"),
         "公園" => Some("Infobox公園"), "動物園" => Some("Infobox動物園"),
-        "水族館" | "植物園" | "基礎情報 テーマパーク" | "基礎情報テーマパーク" => Some("Infobox施設"),
+        "水族館" | "植物園" | "基礎情報 テーマパーク" | "基礎情報テーマパーク" => Some("Infobox施設/ja-facility"),
         "地震" => Some("Infobox自然現象"),
-        "基礎情報 雑誌" | "基礎情報雑誌" => Some("Infoboxメディア"),
+        "基礎情報 雑誌" | "基礎情報雑誌" => Some("Infoboxメディア/ja-magazine"),
         "山系" => Some("Infobox山脈"), "chembox" => Some("Infobox化学物質"),
         "actoractress" => Some("Infobox俳優"), "基礎情報 会社" | "基礎情報会社" => Some("Infobox企業"),
         "基礎情報 過去の国" | "基礎情報過去の国" => Some("Infobox歴史的国家"),
@@ -312,27 +312,38 @@ fn canonical_template(name: &str) -> String {
         // Infobox spacecraft class（機種）/ Infobox space station（宇宙ステーション）、
         // ja Template:宇宙機。"infobox spacecraft" は本家に実在しない旧名で、
         // 既存記事の後方互換のためだけに残す
-        "infobox spaceflight" | "infobox spacecraft class"
-            | "infobox space station" | "infobox spacecraft"
-            | "宇宙機" => Some("Infobox宇宙機"),
+        // 細分型は順序競合解消のため保持する（Infobox宇宙機/spaceflight 等。
+        // 統合型名で書かれた記事は引数から細分型を推定する）
+        "infobox spaceflight" => Some("Infobox宇宙機/spaceflight"),
+        "infobox spacecraft class" => Some("Infobox宇宙機/spacecraft-class"),
+        "infobox space station" => Some("Infobox宇宙機/space-station"),
+        "宇宙機" => Some("Infobox宇宙機/ja-spacecraft"),
+        "infobox spacecraft" => Some("Infobox宇宙機"),
         "infobox drug" | "drugbox" => Some("Infobox医薬品"),
         "infobox writing system" | "infobox ws" => Some("Infobox文字"),
         // メディア細分型: 雑誌・新聞・学術雑誌・テレビ/ラジオ局・チャンネル
-        "infobox magazine" | "infobox newspaper" | "infobox journal"
-            | "infobox television channel" | "infobox radio station"
-            | "infobox television station" => Some("Infoboxメディア"),
+        "infobox magazine" => Some("Infoboxメディア/magazine"),
+        "infobox newspaper" => Some("Infoboxメディア/newspaper"),
+        "infobox journal" => Some("Infoboxメディア/journal"),
+        "infobox television channel" | "infobox television station"
+            => Some("Infoboxメディア/tv-channel"),
+        "infobox radio station" => Some("Infoboxメディア/radio"),
         // 施設細分型: 劇場・水族館・植物園・庭園・テーマパーク。
         // en Infobox venue は競技場と共用のため既存の競技場対応を維持し、
         // 劇場（venueへ統合済み）は施設として受ける
-        "infobox theatre" | "infobox aquarium"
-            | "infobox botanical garden" | "infobox garden"
-            | "infobox amusement park" => Some("Infobox施設"),
+        "infobox theatre" | "infobox amusement park"
+            => Some("Infobox施設/venue"),
+        "infobox aquarium" => Some("Infobox施設/zoo"),
+        "infobox botanical garden" | "infobox garden"
+            => Some("Infobox施設/garden"),
         "infobox automobile" => Some("Infobox自動車"),
         "infobox aircraft" => Some("Infobox航空機"),
         "infobox ship" => Some("Infobox船舶"),
         "infobox bridge" => Some("Infobox橋"),
         "infobox dam" => Some("Infoboxダム"),
-        "infobox art movement" | "infobox dance" | "infobox music genre" => Some("Infobox文化"),
+                "infobox art movement" => Some("Infobox文化/art-movement"),
+        "infobox dance" => Some("Infobox文化/dance"),
+        "infobox music genre" => Some("Infobox文化/music-genre"),
         // 汎用専用型が無い型の細分型エイリアス（自然現象・技術・社会制度）
         "infobox earthquake" | "infobox flood" | "infobox storm"
             | "infobox tropical cyclone" | "infobox wildfire"
@@ -384,6 +395,170 @@ fn is_infobox(name: &str) -> bool {
         || name.starts_with("Chembox ")
 }
 
+/// 統合型Infoboxの基底型名。細分型名で書かれた場合 canonical_template は
+/// "Infoboxメディア/magazine" のように細分型IDを保持する（表示順の競合
+/// 解消用）。色・ラベル・統合順は基底型で引く。animangaモジュール
+/// （Infobox animanga/Print）は対象外。
+fn infobox_base(name: &str) -> &str {
+    match name.split_once('/') {
+        Some((base, _)) if ["Infobox文化", "Infobox施設", "Infoboxメディア",
+                             "Infobox宇宙機"].contains(&base) => base,
+        _ => name,
+    }
+}
+
+/// 明示された細分型ID（無ければ None。統合型名の場合は引数から推定する）。
+fn infobox_subtype(name: &str) -> Option<&str> {
+    match name.split_once('/') {
+        Some((base, sub)) if infobox_base(name) == base && base != name
+            => Some(sub),
+        _ => None,
+    }
+}
+
+/// 統合型名で書かれた記事の細分型推定。引数の組み合わせが細分型固有の
+/// ものだけを判定し、曖昧な場合は None（統合順のまま）にする。
+fn infobox_infer_subtype(base: &str, args: &TArgs) -> Option<&'static str> {
+    let has = |keys: &[&str]| args.get(keys).is_some();
+    match base {
+        "Infobox文化" => {
+            if has(&["signature", "tempo", "related_dances", "拍子", "テンポ",
+                     "関連する踊り"]) {
+                Some("dance")
+            } else if has(&["stylistic_origins", "cultural_origins", "様式的起源",
+                            "文化的起源", "derivatives", "subgenres",
+                            "fusiongenres", "派生ジャンル", "サブジャンル",
+                            "融合ジャンル"]) {
+                Some("music-genre")
+            } else if has(&["branch", "majorfigures", "yearsactive",
+                            "主要人物"]) {
+                Some("art-movement")
+            } else { None }
+        }
+        "Infobox施設" => {
+            if has(&["専門分野", "事業主体", "管理運営", "頭数",
+                     "主な飼育動物"]) {
+                Some("ja-facility")
+            } else if has(&["largest_tank_vol", "total_tank_vol",
+                            "num_animals", "最大水槽容量", "水槽総容量"]) {
+                Some("zoo")
+            } else if has(&["capacity", "seating_type", "suites",
+                            "record_attendance", "収容人員", "座席形式"]) {
+                Some("venue")
+            } else if has(&["plants", "collections", "植物"])
+                && has(&["visitors", "visitation_num", "来園者数"]) {
+                Some("garden")
+            } else { None }
+        }
+        "Infoboxメディア" => {
+            if has(&["callsign", "sister_stations", "airdate",
+                     "コールサイン", "姉妹局"]) {
+                Some("radio")
+            } else if has(&["network", "picture_format", "sister_channels",
+                            "subchannels", "tv_stations", "ネットワーク",
+                            "映像形式", "姉妹チャンネル", "サブチャンネル"]) {
+                Some("tv-channel")
+            } else if has(&["英文誌名", "編集部名", "編集人1氏名",
+                            "編集人2氏名", "雑誌名コード"]) {
+                Some("ja-magazine")
+            } else if has(&["discipline", "impact", "openaccess"]) {
+                Some("journal")
+            } else if has(&["chief_editor", "chiefeditor", "news_editor"])
+                || (has(&["owner", "owners", "所有者"])
+                    && has(&["headquarters", "本社所在地"])) {
+                Some("newspaper")
+            } else if has(&["editor", "editor_title", "previous_editor",
+                            "staff_writer"])
+                || (has(&["category", "分類"])
+                    && has(&["frequency", "刊行頻度", "発行頻度"])) {
+                Some("magazine")
+            } else { None }
+        }
+        "Infobox宇宙機" => {
+            if has(&["station", "space_station", "宇宙ステーション"])
+                || (has(&["crew", "乗員"]) && has(&["sign", "carrier_rocket",
+                                                  "launch_pad", "発射台"])) {
+                Some("space-station")
+            } else if has(&["constellation", "payload_capacity",
+                            "applications", "コンステレーション", "搭載能力"]) {
+                Some("spacecraft-class")
+            } else if has(&["mission_type", "COSPAR_ID", "SATCAT",
+                            "launch_mass", "ミッション種別", "打上げ時質量"]) {
+                Some("spaceflight")
+            } else if has(&["所属", "主製造業者", "打上げ日時", "観測対象",
+                            "設計寿命"]) {
+                Some("ja-spacecraft")
+            } else { None }
+        }
+        _ => None,
+    }
+}
+
+/// Infoboxラベル（ja/en分離）。日本語版は本家jaラベル表、英語版は
+/// en本家ラベル上書き表＋キー名の機械変換（文頭大文字・空白区切り・
+/// 略語は大文字）。英語版で日本語ラベルを出さないための分離。
+fn infobox_label(ctx: &RenderCtx, name: &str, key: &str) -> String {
+    let base = infobox_base(name);
+    if ctx.lang == "ja" {
+        return INFOBOX_TYPE_LABELS.iter()
+            .find(|(t, k, _)| *t == base && *k == key)
+            .map(|(_, _, l)| l.to_string())
+            .or_else(|| INFOBOX_LABELS.iter().find(|(k, _)| *k == key)
+                .map(|(_, l)| l.to_string()))
+            .unwrap_or_else(|| key.to_string());
+    }
+    if let Some((_, _, l)) = INFOBOX_TYPE_LABELS_EN.iter()
+        .find(|(t, k, _)| *t == base && *k == key) {
+        return l.to_string();
+    }
+    if let Some((_, l)) = INFOBOX_LABELS_EN.iter().find(|(k, _)| *k == key) {
+        return l.to_string();
+    }
+    // 日本語キーのうち訳表に無いものはそのまま（値側の言語と揃うため。
+    // 主要キーは INFOBOX_LABELS_EN に訳を用意済み）
+    if !key.is_ascii() {
+        return key.to_string();
+    }
+    // 英語キーの機械変換: birth_place→Birth place、ISSN→ISSN、
+    // editor2→Editor、area_km2→Area km² 等。本家ラベルと異なる主要な
+    // ものは上書き表で吸収済み。
+    const ACRONYMS: &[&str] = &["issn", "eissn", "isbn", "url", "id", "gdp",
+        "iso", "iata", "icao", "cas", "atc", "iupac", "smiles", "inchi",
+        "inchikey", "unii", "einecs", "kegg", "chebi", "chembl", "pubchem",
+        "chemspider", "drugbank", "nfpa", "ghs", "cospar", "satcat", "os",
+        "tv", "ai", "ph", "ld50", "lc50", "icd10", "cctld", "utc"];
+    let mut words: Vec<String> = Vec::new();
+    for w in key.split(['_', ' ', '-']) {
+        if w.is_empty() { continue; }
+        let lower = w.to_lowercase();
+        // editor2 / label1 の末尾数字はラベルに出さない
+        let stem = lower.trim_end_matches(|c: char| c.is_ascii_digit());
+        if stem.is_empty() { continue; }
+        if ACRONYMS.contains(&stem) {
+            words.push(match stem {
+                "eissn" => "eISSN".to_string(),
+                "cctld" => "ccTLD".to_string(),
+                "ph" => "pH".to_string(),
+                other => other.to_uppercase(),
+            });
+        } else if stem == "km2" {
+            words.push("km²".to_string());
+        } else if stem == "mi2" {
+            words.push("sq mi".to_string());
+        } else {
+            words.push(stem.to_string());
+        }
+    }
+    if words.is_empty() { return key.to_string(); }
+    let mut label = words.join(" ");
+    // 文頭大文字（本家enラベルは sentence case）。略語始まりはそのまま
+    let first = label.chars().next().unwrap_or(' ');
+    if first.is_ascii_lowercase() {
+        label.replace_range(..1, &first.to_ascii_uppercase().to_string());
+    }
+    label
+}
+
 const HATNOTE_TEMPLATES: &[&str] = &[
     "main", "main list", "see also", "hatnote", "about", "otheruses", "otheruses2",
     "otheruseslist", "redirect", "redirect2", "redirect3", "混同", "簡易区別", "別人",
@@ -402,7 +577,7 @@ fn is_block_template(name: &str) -> bool {
             "s-inc", "s-vac", "s-tul", "s-pre", "s-break", "s-ref", "s-hou",
             "s-reg", "s-roy", "s-pol", "s-off", "s-gov", "s-edu", "s-ach",
             "s-civ", "s-cul", "s-rel", "s-sports", "s-awd", "s-award",
-            "Authority control", "hidden begin", "election box candidate",
+            "Authority control", "hidden begin", "hidden end", "election box candidate",
             "harvard citation"]
             .contains(&name)
         || name.ends_with("-stub") || name == "Stub" || name.ends_with("のスタブ")
@@ -2051,12 +2226,39 @@ fn render_template(ctx: &RenderCtx, inner: &str, block: bool) -> String {
             }
         }
         "hidden begin" => {
-            let title = args.pos(0).unwrap_or("");
-            let body = args.pos(1).unwrap_or("");
-            format!("<details class=\"hidden-begin\"><summary>{}</summary>{}</details>",
-                render_inline(ctx, title), render_inline(ctx, body))
+            // 本家 Template:Hidden begin: {{hidden begin|title=題名}}
+            // …内容… {{hidden end}} の対で使い、初期状態は折りたたみ。
+            // expand / expanded に値があるときだけ初期展開する。
+            // 従来の Musepedia 形式 {{hidden begin|題名|内容}}（第2引数に
+            // 内容を入れる単体形式）と header/content 名前付きも受ける。
+            let title = args.get(&["title", "header", "題名"])
+                .or_else(|| args.pos(0)).unwrap_or("");
+            let expanded = args.get(&["expand", "expanded"])
+                .map(|v| !matches!(v.trim().to_lowercase().as_str(),
+                                    "" | "no" | "false" | "0"))
+                .unwrap_or(false);
+            let open = if expanded { " open" } else { "" };
+            let toggle_left = matches!(
+                args.get(&["toggle", "showhide"]),
+                Some(v) if v.trim().eq_ignore_ascii_case("left"));
+            let class = if toggle_left {
+                "hidden-begin hidden-begin-toggle-left"
+            } else { "hidden-begin" };
+            let summary = format!("<summary>{}</summary>",
+                render_inline(ctx, title));
+            match args.get(&["content", "contents", "text", "内容"])
+                .or_else(|| args.pos(1)) {
+                // 単体形式: 内容まで含めて1つの details で閉じる
+                Some(body) => format!(
+                    "<details class=\"{class}\"{open}>{summary}{}</details>",
+                    render_inline(ctx, body)),
+                // 対形式: 開きタグだけ出し、{{hidden end}} で閉じる。
+                // 間のブロック（段落・リスト・表）はそのまま details の
+                // 中に入るため、初期状態で折りたたまれる。
+                None => format!("<details class=\"{class}\"{open}>{summary}"),
+            }
         }
-        "hidden end" => String::new(),
+        "hidden end" => "</details>".to_string(),
         _ if efn_default_group(&name, &ctx.lang).is_some() => {
             // 通常は ssr_extract_refs が脚注として抽出する。抽出されなかった
             // 場合（ユーザー定義テンプレート内・表示例等）は注釈マーカーとして出す。
@@ -4203,7 +4405,7 @@ fn infobox_title_color(name: &str, args: &TArgs)
     if let Some(c) = args.get(&["color", "colour", "背景色"]).and_then(valid_css_color) {
         return Some((c, false, None));
     }
-    INFOBOX_COLORS.iter().find(|(k, _)| *k == name)
+    INFOBOX_COLORS.iter().find(|(k, _)| *k == infobox_base(name))
         .map(|(_, c)| (c.to_string(), false, None))
 }
 
@@ -4343,8 +4545,7 @@ fn animanga_label(ctx: &RenderCtx, key: &str, module: &str) -> String {
         "designer" => ("Designed by", "デザイナー"),
         "engine" => ("Engine", "エンジン"),
         "platforms" => ("Platform", "対応機種"),
-        _ => return INFOBOX_LABELS.iter().find(|(k, _)| *k == key)
-            .map(|(_, l)| l.to_string()).unwrap_or_else(|| key.to_string()),
+        _ => return infobox_label(ctx, "Infobox漫画", key),
     };
     if ja { pair.1.to_string() } else { pair.0.to_string() }
 }
@@ -5035,8 +5236,10 @@ fn map_relief_requested(args: &TArgs) -> bool {
 
 /// Wikidata QID から境界ポリゴンを引く（本家 geoshape 相当）。
 /// maps.wikimedia.org/geoshape は外部利用が承認制のため、Natural Earth
-/// （パブリックドメイン）の国境 110m と行政区画1級 10m（都道府県・州・
-/// 省など）を QID 対応表付きで同梱して代替する。
+/// （パブリックドメイン）の国境・行政区画1級（都道府県・州・省など）・
+/// 行政区画2級（米国郡など）・公園（米国 NPS 単位）と、国土数値情報
+/// （CC BY 4.0 互換）の日本の市区町村・区を QID 対応表付きで同梱して
+/// 代替する。
 /// 出典・形式・未収録範囲は assets/geoshape/README.md。
 /// 未収録QIDは空を返す。
 fn geoshape_polygons(ids: &str) -> Vec<Vec<(f64, f64)>> {
@@ -5065,34 +5268,43 @@ fn geoshape_polygons(ids: &str) -> Vec<Vec<(f64, f64)>> {
                 if !polys.is_empty() { map.insert(qid, polys); }
             }
         }
-        // 行政区画1級: {QID: [[経度*100, 緯度*100, Δ経度*100, Δ緯度*100, ...], ...]}
-        // （デルタ整数符号化。生成は scripts/build_geoshape.py）
-        let raw = include_str!("../assets/geoshape/admin1.json");
-        if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
-            for (qid, rings) in obj {
-                if map.contains_key(&qid) { continue; }
-                let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
-                if let Value::Array(rings) = rings {
-                    for ring in rings {
-                        if let Value::Array(flat) = ring {
-                            let mut poly: Vec<(f64, f64)> = Vec::new();
-                            let (mut lon, mut lat) = (0i64, 0i64);
-                            for pair in flat.chunks_exact(2) {
-                                let (Some(dlon), Some(dlat)) =
-                                    (pair[0].as_i64(), pair[1].as_i64())
-                                    else { break };
-                                lon += dlon;
-                                lat += dlat;
-                                poly.push((lat as f64 / 100.0,
-                                           lon as f64 / 100.0));
+        // デルタ整数符号化ファイル: {QID: [[経度*scale, 緯度*scale,
+        // Δ経度*scale, Δ緯度*scale, ...], ...]}（生成は
+        // scripts/build_geoshape.py）。先に読んだファイルを優先する
+        // （国境 > 行政区画1級 > 日本の市区町村 > 行政区画2級 > 公園）。
+        let mut load_delta = |raw: &str, scale: f64| {
+            if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw) {
+                for (qid, rings) in obj {
+                    if map.contains_key(&qid) { continue; }
+                    let mut polys: Vec<Vec<(f64, f64)>> = Vec::new();
+                    if let Value::Array(rings) = rings {
+                        for ring in rings {
+                            if let Value::Array(flat) = ring {
+                                let mut poly: Vec<(f64, f64)> = Vec::new();
+                                let (mut lon, mut lat) = (0i64, 0i64);
+                                for pair in flat.chunks_exact(2) {
+                                    let (Some(dlon), Some(dlat)) =
+                                        (pair[0].as_i64(), pair[1].as_i64())
+                                        else { break };
+                                    lon += dlon;
+                                    lat += dlat;
+                                    poly.push((lat as f64 / scale,
+                                               lon as f64 / scale));
+                                }
+                                if poly.len() >= 3 { polys.push(poly); }
                             }
-                            if poly.len() >= 3 { polys.push(poly); }
                         }
                     }
+                    if !polys.is_empty() { map.insert(qid, polys); }
                 }
-                if !polys.is_empty() { map.insert(qid, polys); }
             }
-        }
+        };
+        // 行政区画1級（都道府県・州・省など）は小数2桁、その他は
+        // 小さい形状が潰れないよう小数3桁
+        load_delta(include_str!("../assets/geoshape/admin1.json"), 100.0);
+        load_delta(include_str!("../assets/geoshape/jp_admin.json"), 1000.0);
+        load_delta(include_str!("../assets/geoshape/admin2.json"), 1000.0);
+        load_delta(include_str!("../assets/geoshape/parks.json"), 1000.0);
         map
     });
     let mut out: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -5365,6 +5577,49 @@ fn nfpa_diamond_html(h: &str, f: &str, r: &str, s: &str, lang: &str) -> String {
          <figcaption>{caption}</figcaption></figure>")
 }
 
+/// 動的ラベル（引数値がラベル自体になる本家仕様）。
+/// - Infobox magazine: editor_title〜editor_title6 が editor〜editor6 の
+///   ラベル（既定 Editor / 編集者）。ja形式の 編集者の肩書 も同様。
+/// - Infobox historical era: monarch title が monarch 行、leader title が
+///   leader/leaders 行のラベル（既定 Monarch/Leader・君主/指導者）。
+fn dynamic_infobox_label(base: &str, key: &str, args: &TArgs)
+    -> Option<String> {
+    if base == "Infoboxメディア" {
+        let title_key = match key {
+            "editor" | "編集者" => Some("editor_title"),
+            "editor2" => Some("editor_title2"),
+            "editor3" => Some("editor_title3"),
+            "editor4" => Some("editor_title4"),
+            "editor5" => Some("editor_title5"),
+            "editor6" => Some("editor_title6"),
+            _ => None,
+        }?;
+        if let Some(title) = args.get(&[title_key]) {
+            let plain = plain_field_text(title);
+            if !plain.is_empty() { return Some(plain); }
+        }
+        if key == "editor" || key == "編集者" {
+            if let Some(title) = args.get(&["編集者の肩書"]) {
+                let plain = plain_field_text(title);
+                if !plain.is_empty() { return Some(plain); }
+            }
+        }
+        return None; // 既定ラベル（Editor/編集者）は通常表で出す
+    }
+    if base == "Infobox時代" {
+        let title_key = match key {
+            "monarch" => Some("monarch title"),
+            "leader" | "leaders" => Some("leader title"),
+            _ => None,
+        }?;
+        if let Some(title) = args.get(&[title_key]) {
+            let plain = plain_field_text(title);
+            if !plain.is_empty() { return Some(plain); }
+        }
+    }
+    None
+}
+
 /// Infobox行の構築（除外キー・ラベル変換・順序・座標統合・汎用header/label/data）。
 fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
     const EXCLUDE: &[&str] = &[
@@ -5400,8 +5655,19 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         "latitude", "longitude",
         "ja_kanji", "ja_romaji",
     ];
+    let base = infobox_base(name);
+    // 細分型: 明示（Infobox magazine等）優先、統合型名なら引数から推定。
+    // 細分型順が統合順より優先し、細分型順に無い引数は統合順で後段に続く
+    // （順序競合の解消。既存引数を落とさない）。
+    let subtype: Option<&str> = infobox_subtype(name)
+        .or_else(|| infobox_infer_subtype(base, args));
+    let subtype_order: &[&str] = subtype
+        .and_then(|sub| INFOBOX_SUBTYPE_ORDER.iter()
+            .find(|(t, s, _)| *t == base && *s == sub)
+            .map(|(_, _, v)| *v))
+        .unwrap_or(&[]);
     let order: &[&str] = INFOBOX_FIELD_ORDER.iter()
-        .find(|(k, _)| *k == name).map(|(_, v)| *v).unwrap_or(&[]);
+        .find(|(k, _)| *k == base).map(|(_, v)| *v).unwrap_or(&[]);
     let mut fields: Vec<(String, String, usize)> = Vec::new(); // (key, value, 出現順)
     for (i, (k, v)) in args.named.iter().enumerate() {
         if EXCLUDE.contains(&k.as_str()) || v.trim().is_empty() { continue; }
@@ -5413,6 +5679,17 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
         }
         if k.starts_with("Section") || k.starts_with("section") { continue; }
         if ["subbox", "module", "embed"].contains(&k.as_str()) { continue; }
+        // 動的ラベルの供給引数は行にしない（本家 magazine の editor_title
+        // は editor 行のラベル自体になる。editor が無ければ行も出ない）。
+        // 時代の monarch title / leader title も同様。
+        if base == "Infoboxメディア"
+            && (k.starts_with("editor_title") || k == "編集者の肩書") {
+            continue;
+        }
+        if base == "Infobox時代"
+            && ["monarch title", "leader title"].contains(&k.as_str()) {
+            continue;
+        }
         fields.push((k.clone(), v.clone(), i));
     }
     // 軍事紛争の旧形式分解
@@ -5529,8 +5806,16 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             else if k.starts_with("統計:人口") { "統計:人口" }
             else if k.starts_with("統計:面積") { "統計:面積" }
             else { k };
-        let base = order.iter().position(|o| *o == probe).unwrap_or(usize::MAX);
-        if k.starts_with("肩書ラベル:") && base != usize::MAX { base + 1 } else { base }
+        // 細分型順を最優先、次に統合順（+10000）、どちらにも無ければ末尾
+        let rank = if let Some(pos) = subtype_order.iter()
+            .position(|o| *o == probe) {
+            pos
+        } else if let Some(pos) = order.iter().position(|o| *o == probe) {
+            pos + 10_000
+        } else { usize::MAX };
+        if k.starts_with("肩書ラベル:") && rank != usize::MAX {
+            rank + 1
+        } else { rank }
     };
     fields.sort_by_key(|(k, _, i)| (rank(k), *i));
     // 軍事紛争の正式フィールドはキー名のまま渡す。ここで日本語ラベルへ
@@ -5638,13 +5923,10 @@ fn infobox_rows(ctx: &RenderCtx, name: &str, args: &TArgs) -> Vec<InfoboxRow> {
             "団体コード".to_string()
         } else if name == "Infobox都道府県" && k == "ISO 3166-2" {
             "ISO 3166-2:JP".to_string()
+        } else if let Some(dynamic) = dynamic_infobox_label(base, &k, args) {
+            dynamic
         } else {
-            INFOBOX_TYPE_LABELS.iter()
-                .find(|(t, key, _)| *t == name && *key == k)
-                .map(|(_, _, l)| l.to_string())
-                .or_else(|| INFOBOX_LABELS.iter().find(|(key, _)| *key == k)
-                    .map(|(_, l)| l.to_string()))
-                .unwrap_or(k)
+            infobox_label(ctx, base, &k)
         };
         rows.push(InfoboxRow::Pair(label, v));
     }
@@ -7071,6 +7353,13 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
     while out.contains(joiner) {
         out = out.replace(joiner, "");
     }
+    // {{hidden begin}} の閉じ忘れ（{{hidden end}} 無し）で後続全体が
+    // 折りたたまれたままにならないよう、本編末尾で details を補完する
+    let hidden_opens = out.matches("<details class=\"hidden-begin").count();
+    let hidden_closes = out.matches("</details>").count();
+    for _ in hidden_closes..hidden_opens {
+        out.push_str("</details>");
+    }
     (out, tail)
 }
 
@@ -8197,6 +8486,30 @@ mod render_tests {
                 }
             }
         }
+        // 日本の市区町村・区（jp_admin.json）、行政区画2級（米国郡）、
+        // 公園（米国 NPS 単位）もQIDで引ける（小数3桁デルタ復号）
+        for (qid, lat_range, lon_range) in [
+            ("Q37951", (42.7, 43.3), (140.9, 141.6)),   // 札幌市（区の和集合）
+            ("Q214051", (35.6, 35.8), (139.7, 139.9)),  // 千代田区
+            ("Q156623", (48.5, 49.1), (-123.2, -120.5)), // ワットコム郡
+            ("Q351", (44.0, 45.2), (-111.3, -109.7)),   // イエローストーン国立公園
+        ] {
+            let polys = geoshape_polygons(qid);
+            assert!(!polys.is_empty(), "{qid}");
+            for poly in &polys {
+                assert!(poly.len() >= 4, "{qid}");
+                for (lat, lon) in poly {
+                    assert!(lat_range.0 <= *lat && *lat <= lat_range.1,
+                        "{qid} lat {lat}");
+                    assert!(lon_range.0 <= *lon && *lon <= lon_range.1,
+                        "{qid} lon {lon}");
+                }
+            }
+        }
+        // 市区町村QIDの mapframe 描画（ExternalData geoshape）
+        let html = render_blocks(&ctx(),
+            "<mapframe text=\"札幌市\">{\"type\":\"ExternalData\",\"service\":\"geoshape\",\"ids\":\"Q37951\"}</mapframe>");
+        assert!(html.contains("map-boundary-polygon"), "{html}");
         // 都道府県QIDの mapframe 描画（ExternalData geoshape）
         let html = render_blocks(&ctx(),
             "<mapframe text=\"北海道\">{\"type\":\"ExternalData\",\"service\":\"geoshape\",\"ids\":\"Q35581\"}</mapframe>");
@@ -8435,16 +8748,16 @@ mod render_tests {
             && pos(&html, "文化的起源") < pos(&html, "使用楽器")
             && pos(&html, "使用楽器") < pos(&html, "派生ジャンル")
             && pos(&html, "派生ジャンル") < pos(&html, "サブジャンル"), "{html}");
-        // dance: 統合順では origin/year/inventor が起源・成立の位置、
-        // signature→tempo→instruments が流派の後（細分型同士の競合を統合）
+        // dance: 本家順 genre→signature→tempo→instruments→inventor→
+        // year→origin（細分型を保持し統合順に潰さない）
         let html = render_blocks(&ctx(),
             "{{Infobox dance|name=ワルツ|origin=ウィーン|year=18世紀|inventor=不明|instruments=管弦楽|tempo=アレグレット|signature=3/4|genre=社交ダンス}}\n\n本文。");
-        assert!(pos(&html, "ジャンル") < pos(&html, "発祥地")
-            && pos(&html, "発祥地") < pos(&html, "成立年")
-            && pos(&html, "成立年") < pos(&html, "考案者")
-            && pos(&html, "考案者") < pos(&html, "拍子")
+        assert!(pos(&html, "ジャンル") < pos(&html, "拍子")
             && pos(&html, "拍子") < pos(&html, "テンポ")
-            && pos(&html, "テンポ") < pos(&html, "使用楽器"), "{html}");
+            && pos(&html, "テンポ") < pos(&html, "使用楽器")
+            && pos(&html, "使用楽器") < pos(&html, "考案者")
+            && pos(&html, "考案者") < pos(&html, "成立年")
+            && pos(&html, "成立年") < pos(&html, "発祥地"), "{html}");
         // 既存引数（分類・起源・流派・国際的評価）も従来どおり
         let html = render_blocks(&ctx(),
             "{{Infobox文化|分類=伝統芸能|起源=江戸時代|流派=裏千家|国際的評価=ユネスコ登録}}\n\n本文。");
@@ -8462,39 +8775,40 @@ mod render_tests {
             && pos(&html, "開館") < pos(&html, "所在地"), "{html}");
         let html = render_blocks(&ctx(),
             "{{Infobox theatre|name=劇場|architect=建築家|opened=1900年|capacity=1000席|operator=運営会社|owner=市|location=札幌市}}\n\n本文。");
-        // 統合順はja施設情報（所在地は開館の後）を優先
-        assert!(pos(&html, "所有者") < pos(&html, "運営者")
+        // venue本家順: location→owner→operator→capacity→opened→architect
+        // （ja施設情報の所在地後置とは競合するが細分型順を優先）
+        assert!(pos(&html, "所在地") < pos(&html, "所有者")
+            && pos(&html, "所有者") < pos(&html, "運営者")
             && pos(&html, "運営者") < pos(&html, "収容人員")
             && pos(&html, "収容人員") < pos(&html, "開館・開園")
-            && pos(&html, "開館・開園") < pos(&html, "設計者")
-            && pos(&html, "設計者") < pos(&html, "所在地"), "{html}");
+            && pos(&html, "開館・開園") < pos(&html, "設計者"), "{html}");
         // メディア: magazine（editor→category→frequency→format→
         // circulation→publisher→founder→founded→country→language→issn）と
         // ja基礎情報 雑誌（誌名が見出し、ジャンル→刊行頻度→出版社→編集長→
         // ISSN→刊行期間→発行部数）
         let html = render_blocks(&ctx(),
             "{{Infobox magazine|title=誌|issn=1234-5678|language=日本語|country=日本|founded=2000年|founder=創設者|publisher=発行者|circulation=1万部|format=A4|frequency=月刊|category=科学|editor=編集者名}}\n\n本文。");
-        // 統合順: 種別・判型・頻度（newspaper/ja雑誌）→編集者（magazine）→
-        // 創設者→発行者→創刊→発行国→言語→発行部数（ja雑誌）→ISSN
-        assert!(pos(&html, "分類") < pos(&html, "判型・形式")
-            && pos(&html, "判型・形式") < pos(&html, "刊行頻度")
-            && pos(&html, "刊行頻度") < pos(&html, "創設者")
-            && pos(&html, "創設者") < pos(&html, "発行者")
-            && pos(&html, "発行者") < pos(&html, "編集者")
-            && pos(&html, "編集者") < pos(&html, "創刊・設立")
+        // magazine本家順: editor→category→frequency→format→circulation→
+        // publisher→founder→founded→country→language→issn
+        assert!(pos(&html, "編集者") < pos(&html, "分類")
+            && pos(&html, "分類") < pos(&html, "刊行頻度")
+            && pos(&html, "刊行頻度") < pos(&html, "判型・形式")
+            && pos(&html, "判型・形式") < pos(&html, "発行部数")
+            && pos(&html, "発行部数") < pos(&html, "発行者")
+            && pos(&html, "発行者") < pos(&html, "創設者")
+            && pos(&html, "創設者") < pos(&html, "創刊・設立")
             && pos(&html, "創刊・設立") < pos(&html, "発行国")
             && pos(&html, "発行国") < pos(&html, "言語")
-            && pos(&html, "言語") < pos(&html, "発行部数")
-            && pos(&html, "発行部数") < pos(&html, "ISSN"), "{html}");
+            && pos(&html, "言語") < pos(&html, "ISSN"), "{html}");
         let html = render_blocks(&ctx(),
             "{{基礎情報 雑誌|誌名=テスト誌|発行部数=1万部|刊行期間=2000年 -|ISSN=1234-5678|編集人1氏名=編集長名|出版社=出版社名|刊行頻度=月刊|ジャンル=科学}}\n\n本文。");
         assert!(html.contains(">テスト誌<") && !html.contains(">誌名<"), "{html}");
         assert!(pos(&html, "ジャンル") < pos(&html, "刊行頻度")
             && pos(&html, "刊行頻度") < pos(&html, "出版社")
             && pos(&html, "出版社") < pos(&html, "編集人1氏名")
-            && pos(&html, "編集人1氏名") < pos(&html, "刊行期間")
-            && pos(&html, "刊行期間") < pos(&html, "発行部数")
-            && pos(&html, "発行部数") < pos(&html, "ISSN"), "{html}");
+            && pos(&html, "編集人1氏名") < pos(&html, "ISSN")
+            && pos(&html, "ISSN") < pos(&html, "刊行期間")
+            && pos(&html, "刊行期間") < pos(&html, "発行部数"), "{html}");
         // newspaper: type→owner→publisher→chief_editor→founded→headquarters→circulation
         let html = render_blocks(&ctx(),
             "{{Infobox newspaper|name=紙|circulation=10万部|headquarters=札幌市|founded=1900年|chief_editor=編集長名|publisher=発行者|owner=所有社|type=日刊紙}}\n\n本文。");
@@ -8523,21 +8837,137 @@ mod render_tests {
             && pos(&html, "軌道") < pos(&html, "軌道傾斜角"), "{html}");
         let html = render_blocks(&ctx(),
             "{{Infobox spaceflight|name=Sat|inclination=97度|periapsis=500km|launch_date=2020年|launch_mass=500kg|manufacturer=メーカー|COSPAR_ID=2020-001A|operator=JAXA|mission_type=地球観測}}\n\n本文。");
-        // 統合順はja宇宙機（主製造業者→打上げ日時→寸法・質量）を優先
+        // spaceflight本家順: mission_type→operator→COSPAR_ID→
+        // manufacturer→launch_mass→launch_date→periapsis→inclination
         assert!(pos(&html, "ミッション種別") < pos(&html, "運用者")
-            && pos(&html, "運用者") < pos(&html, "主製造業者")
-            && pos(&html, "主製造業者") < pos(&html, "COSPAR ID")
-            && pos(&html, "COSPAR ID") < pos(&html, "打上げ日時")
-            && pos(&html, "打上げ日時") < pos(&html, "打上げ時質量")
+            && pos(&html, "運用者") < pos(&html, "COSPAR ID")
+            && pos(&html, "COSPAR ID") < pos(&html, "主製造業者")
+            && pos(&html, "主製造業者") < pos(&html, "打上げ時質量")
+            && pos(&html, "打上げ時質量") < pos(&html, "打上げ日時")
             && pos(&html, "打上げ日時") < pos(&html, "近点高度")
             && pos(&html, "近点高度") < pos(&html, "軌道傾斜角"), "{html}");
         // space station: stationが見出し、crew→launch→carrier_rocket→mass
         let html = render_blocks(&ctx(),
             "{{Infobox space station|station=テスト駅|mass=400t|carrier_rocket=ロケット|launch=1998年|crew=6人}}\n\n本文。");
         assert!(html.contains(">テスト駅<") && !html.contains(">station<"), "{html}");
-        assert!(pos(&html, ">打上げ機<") < pos(&html, ">打上げ<")
-            && pos(&html, ">打上げ<") < pos(&html, ">質量<")
-            && pos(&html, ">質量<") < pos(&html, ">乗員<"), "{html}");
+        // space station本家順: crew→launch→carrier_rocket→mass
+        assert!(pos(&html, ">乗員<") < pos(&html, ">打上げ<")
+            && pos(&html, ">打上げ<") < pos(&html, ">打上げ機<")
+            && pos(&html, ">打上げ機<") < pos(&html, ">質量<"), "{html}");
+    }
+
+    #[test]
+    fn integrated_subtype_inference_dynamic_label_en_labels_hidden() {
+        let pos = |html: &str, n: &str| html.find(n)
+            .unwrap_or_else(|| panic!("{n}: {html}"));
+        // 統合型名でも引数から細分型を推定して本家順にする
+        // （magazine: editor先行。統合順の分類・頻度先行にならない）
+        let html = render_blocks(&ctx(),
+            "{{Infoboxメディア|title=誌|issn=1234-5678|frequency=月刊|category=科学|editor=編集者名|publisher=発行者}}\n\n本文。");
+        assert!(pos(&html, "編集者") < pos(&html, "分類")
+            && pos(&html, "分類") < pos(&html, "刊行頻度"), "{html}");
+        // dance推定（signature/tempo）
+        let html = render_blocks(&ctx(),
+            "{{Infobox文化|name=ワルツ|origin=ウィーン|inventor=不明|tempo=アレグレット|signature=3/4|genre=社交ダンス}}\n\n本文。");
+        assert!(pos(&html, "ジャンル") < pos(&html, "拍子")
+            && pos(&html, "拍子") < pos(&html, "考案者")
+            && pos(&html, "考案者") < pos(&html, "発祥地"), "{html}");
+        // venue推定（capacity）: 所在地が所有者より前
+        let html = render_blocks(&ctx(),
+            "{{Infobox施設|name=劇場|opened=1900年|capacity=1000席|owner=市|location=札幌市}}\n\n本文。");
+        assert!(pos(&html, "所在地") < pos(&html, "所有者")
+            && pos(&html, "所有者") < pos(&html, "収容人員"), "{html}");
+        // spaceflight推定（COSPAR_ID/launch_mass）
+        let html = render_blocks(&ctx(),
+            "{{Infobox宇宙機|name=Sat|launch_date=2020年|launch_mass=500kg|manufacturer=メーカー|COSPAR_ID=2020-001A|operator=JAXA}}\n\n本文。");
+        assert!(pos(&html, "運用者") < pos(&html, "COSPAR ID")
+            && pos(&html, "COSPAR ID") < pos(&html, "主製造業者")
+            && pos(&html, "主製造業者") < pos(&html, "打上げ時質量")
+            && pos(&html, "打上げ時質量") < pos(&html, "打上げ日時"), "{html}");
+        // magazine動的ラベル: editor_title が editor 行のラベル自体になる。
+        // editor_title 単独では行を出さない。
+        let html = render_blocks(&ctx(),
+            "{{Infobox magazine|title=誌|editor=山田|editor_title=編集長|editor2=佐藤|editor_title2=副編集長|category=科学}}\n\n本文。");
+        assert!(html.contains(">編集長</th><td>山田</td>"), "{html}");
+        assert!(html.contains(">副編集長</th><td>佐藤</td>"), "{html}");
+        assert!(!html.contains("編集者の肩書"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{Infobox magazine|title=誌|editor_title=編集長|category=科学}}\n\n本文。");
+        assert!(!html.contains("編集長"), "{html}");
+        // ja形式 編集者の肩書 も動的ラベルになる
+        let html = render_blocks(&ctx(),
+            "{{Infoboxメディア|誌名=誌|編集者=山田|編集者の肩書=編集長|ジャンル=科学}}\n\n本文。");
+        assert!(html.contains(">編集長</th><td>山田</td>"), "{html}");
+        // 時代の monarch title 動的ラベル
+        let html = render_blocks(&ctx(),
+            "{{Infobox historical era|name=時代|monarch=天皇名|monarch title=天皇|start=2000年}}\n\n本文。");
+        assert!(html.contains(">天皇</th><td>天皇名</td>"), "{html}");
+        assert!(!html.contains("君主の肩書"), "{html}");
+        // 英語版ラベル分離: en記事では英語ラベル（日本語ラベルを出さない）
+        let mut en = ctx();
+        en.lang = "en".into();
+        en.title = "Magazine X".into();
+        let html = render_blocks(&en,
+            "{{Infobox magazine|title=Magazine X|editor=Jane|editor_title=Editor-in-chief|category=Science|frequency=Monthly|format=A4|circulation=10,000|publisher=Pub|founder=John|founded=2000|country=Japan|language=Japanese|issn=1234-5678}}\n\nBody.");
+        for text in [">Editor-in-chief</th>", ">Categories</th>",
+                     ">Frequency</th>", ">Format</th>", ">Circulation</th>",
+                     ">Publisher</th>", ">Founder</th>", ">Founded</th>",
+                     ">Country</th>", ">Language</th>", ">ISSN</th>"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        for ja in ["編集者", "分類", "刊行頻度", "発行部数", "発行者",
+                   "創設者", "創刊", "発行国", "言語"] {
+            assert!(!html.contains(ja), "{ja}: {html}");
+        }
+        // 人物・映画・国も英語ラベル
+        let html = render_blocks(&en,
+            "{{Infobox person|name=Jane|birth_date=1990|birth_place=Tokyo|occupation=Writer|alma_mater=University|known_for=Books}}\n\nBody.");
+        for text in [">Born</th>", ">Occupation</th>", ">Alma mater</th>",
+                     ">Known for</th>"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        assert!(!html.contains("生年月日") && !html.contains("職業"), "{html}");
+        let html = render_blocks(&en,
+            "{{Infobox film|name=Film|director=Dir|producer=Prod|starring=Star|music=Comp|studio=Studio|distributor=Dist|released=2020|runtime=90 minutes|budget=$1|gross=$2}}\n\nBody.");
+        for text in [">Directed by</th>", ">Produced by</th>",
+                     ">Starring</th>", ">Music by</th>",
+                     ">Production company</th>", ">Distributed by</th>",
+                     ">Release date</th>", ">Running time</th>",
+                     ">Box office</th>"] {
+            assert!(html.contains(text), "{text}: {html}");
+        }
+        // 日本語キーで書かれた英語版記事も主要ラベルは英語化する
+        let html = render_blocks(&en,
+            "{{Infoboxメディア|誌名=誌|編集者=山田|ジャンル=科学|刊行頻度=月刊|発行部数=1万部}}\n\nBody.");
+        assert!(html.contains(">Editor</th>") && html.contains(">Genre</th>")
+            && html.contains(">Frequency</th>")
+            && html.contains(">Circulation</th>"), "{html}");
+        // hidden begin/end 対形式: 初期状態は折りたたみ（openなし）、
+        // 間の内容が details の中に入る
+        let html = render_blocks(&ctx(),
+            "前。\n\n{{hidden begin|title=詳細}}\n\n隠れる段落。\n\n* 項目1\n* 項目2\n\n{{hidden end}}\n\n後。");
+        assert!(html.contains("<details class=\"hidden-begin\"><summary>詳細</summary>"),
+            "{html}");
+        assert!(pos(&html, "<details") < pos(&html, "隠れる段落")
+            && pos(&html, "項目2") < pos(&html, "</details>")
+            && pos(&html, "</details>") < pos(&html, "後。"), "{html}");
+        assert!(!html.contains("open>"), "{html}");
+        // expand 指定で初期展開
+        let html = render_blocks(&ctx(),
+            "{{hidden begin|title=詳細|expand=yes}}\n\n内容。\n\n{{hidden end}}");
+        assert!(html.contains("<details class=\"hidden-begin\" open>"), "{html}");
+        let html = render_blocks(&ctx(),
+            "{{hidden begin|title=詳細|expanded=true}}\n\n内容。\n\n{{hidden end}}");
+        assert!(html.contains(" open>"), "{html}");
+        // 従来の単体形式 {{hidden begin|題名|内容}} も折りたたみで閉じる
+        let html = render_blocks(&ctx(), "{{hidden begin|題名|内容}}\n\n本文。");
+        assert!(html.contains(
+            "<details class=\"hidden-begin\"><summary>題名</summary>内容</details>"),
+            "{html}");
+        // header/content 名前付き（{{hidden}}相当）
+        let html = render_blocks(&ctx(),
+            "{{hidden|header=題名|content=内容}}\n\n本文。");
+        assert!(html.contains("<summary>題名</summary>内容</details>"), "{html}");
     }
 
     #[test]

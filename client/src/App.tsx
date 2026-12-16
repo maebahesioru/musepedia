@@ -2593,7 +2593,7 @@ function templateDocs(): TemplateDoc[] { return [
   { name: "sfn", desc: tr(UI_LANG, "著者・年形式の短縮引用を脚注にする。参考文献側のharvard citationやcite系（ref=harv）へリンクする。同一内容は同一脚注に統合。"), usage: "{{sfn|著者|2026|p=10}}", params: tr(UI_LANG, "著者（最大4人）、年、p=ページ、pp=ページ範囲、loc=位置") },
   { name: "math", desc: tr(UI_LANG, "数式風に表示する。"), usage: "{{math|E=mc^2}}", params: tr(UI_LANG, "数式") },
   { name: "chem", desc: tr(UI_LANG, "化学式（数字は下付き）。"), usage: "{{chem|H|2|O}}", params: tr(UI_LANG, "元素・数字の並び") },
-  { name: "hidden begin", desc: tr(UI_LANG, "折りたたみ表示。"), usage: "{{hidden begin|題名|内容}}", params: tr(UI_LANG, "題名、内容") },
+  { name: "hidden begin", desc: tr(UI_LANG, "折りたたみ表示（初期状態は閉）。{{hidden end}}と対で使う。expand=yesで初期展開。単体形式{{hidden begin|題名|内容}}も可。"), usage: "{{hidden begin|title=題名}}内容{{hidden end}}", params: tr(UI_LANG, "title=題名、expand=初期展開、toggle=left") },
   { name: "official website", desc: tr(UI_LANG, "公式サイトへのリンク。"), usage: "{{official website|https://example.com}}", params: tr(UI_LANG, "URL、表示名") },
   { name: "Infoboxスポーツ競技", desc: tr(UI_LANG, "スポーツ競技用Infobox。本家 Template:基礎情報 スポーツ の形式（統括団体・特徴・用具・選手数・オリンピック競技）。"), usage: "{{Infoboxスポーツ競技|統括団体=|特徴=|用具=|選手数=|オリンピック競技=}}", params: tr(UI_LANG, "統括団体, 特徴, 用具, 選手数, オリンピック競技, image, caption") },
   { name: "Infoboxプログラミング言語", desc: tr(UI_LANG, "プログラミング言語用Infobox。本家 Template:Infobox programming language の形式。"), usage: "{{Infoboxプログラミング言語|登場年=|設計者=|型付け=|ライセンス=}}", params: tr(UI_LANG, "登場年, 設計者, 開発者, 最新リリース, 型付け, 影響を受けた言語, 影響を与えた言語, ライセンス") },
@@ -3167,7 +3167,7 @@ function enhanceReferences(root: HTMLElement, lang: string): (() => void)[] {
 
 /**
  * 汎用折りたたみ（mw-collapsible 形式がHTMLに現れた場合）。
- * {{hidden begin}} 等は描画器が details を出さないため対象外（報告参照）。
+ * {{hidden begin}} は描画器が <details> を出すため対象外（ブラウザ標準の開閉）。
  */
 function enhanceCollapsible(root: HTMLElement, lang: string) {
   for (const el of Array.from(root.querySelectorAll<HTMLElement>(".mw-collapsible"))) {
