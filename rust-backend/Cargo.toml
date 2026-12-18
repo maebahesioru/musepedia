@@ -16,6 +16,8 @@ sha2 = "0.10"
 tower-http = { version = "0.6", features = ["compression-gzip", "compression-br", "cors"] }
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+ab_glyph = "0.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 
 [profile.release]
 opt-level = 3

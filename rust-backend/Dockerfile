@@ -21,7 +21,7 @@ COPY rust-backend/migrations ./migrations
 RUN cargo build --release && cp target/release/musepedia-rust-backend /musepedia-rust-backend
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates fonts-ipaexfont-gothic \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --home /app musepedia
 WORKDIR /app

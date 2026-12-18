@@ -5755,7 +5755,8 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
          ORDER BY CASE af.placement WHEN 'infobox' THEN 0 WHEN 'thumb' THEN 1 ELSE 2 END, af.sort_order \
          LIMIT 200", &[&id]).await.unwrap_or_default();
     let mut files: Vec<SsrFile> = Vec::new();
-    let mut og_image = format!("{SITE_ORIGIN}/og-image.jpg");
+    // OGPは記事ごとに生成する画像（タイトル・要約・カテゴリ・Infobox画像入り）
+    let og_image = format!("{SITE_ORIGIN}/og/{id}.png?v={}", updated.timestamp());
     for r in &file_rows {
         let mime: String = r.get("mime_type");
         if !mime.starts_with("image/") { continue; }
@@ -5767,13 +5768,6 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
                 None => continue,
             },
         };
-        let license: String = r.get("license");
-        if og_image.ends_with("/og-image.jpg") && !mime.contains("svg")
-            && free_license(&license) {
-            og_image = if url.starts_with('/') {
-                format!("{SITE_ORIGIN}{url}")
-            } else { url.clone() };
-        }
         let caption = r.get::<_, Option<String>>("placement_caption")
             .filter(|c| !c.trim().is_empty())
             .unwrap_or_else(|| r.get::<_, String>("caption"));
@@ -6077,6 +6071,12 @@ async fn static_handler(State(app): State<Shared>, headers: HeaderMap, uri: Uri)
             urls.join("\n"));
         return ([(header::CONTENT_TYPE, "application/xml; charset=utf-8"),
             (header::CACHE_CONTROL, "public, max-age=3600")], body).into_response();
+    }
+    if pathname.starts_with("/og/") && pathname.ends_with(".png") {
+        return match og_image_response(&app, &pathname).await {
+            Some(r) => r,
+            None => Err::not_found("OGP画像が見つかりません").into_response(),
+        };
     }
     if let Some(key) = pathname.strip_prefix("/blobs/") {
         // blob keys are relative paths under BLOB_DIR; reject traversal
@@ -6489,6 +6489,7 @@ include!("extra.rs");
 include!("home.rs");
 include!("lua.rs");
 include!("extra2.rs");
+include!("og.rs");
 
 #[cfg(test)]
 mod ssr_tests {
