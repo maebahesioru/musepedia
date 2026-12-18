@@ -3809,6 +3809,16 @@ const SITE_ORIGIN: &str = "https://musepedia.hikamers.app";
 fn wiki_url(title: &str) -> String {
     format!("{SITE_ORIGIN}/wiki/{}", encode_uri_component(&title.replace(' ', "_")))
 }
+/// 記事の正規URLセグメント。slug がタイトル由来（空白→ハイフン）と一致する
+/// 通常記事は従来通りタイトル（空白→アンダースコア）形を正規とし、
+/// 衝突回避で言語サフィックス等が付いた slug（Hikakin-de 等）は
+/// slug 自体を正規とする（タイトル形だと別言語版へ吸われてしまうため）。
+fn article_segment(slug: &str, title: &str) -> String {
+    if slug == slug_of_title(title) { title.replace(' ', "_") } else { slug.to_string() }
+}
+fn article_url(slug: &str, title: &str) -> String {
+    format!("{SITE_ORIGIN}/wiki/{}", encode_uri_component(&article_segment(slug, title)))
+}
 fn json_ld_script(v: &Value) -> String {
     // </script> 混入防止に < をエスケープする
     let s = serde_json::to_string(v).unwrap_or_else(|_| "{}".into()).replace('<', "\\u003c");
@@ -5603,7 +5613,7 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
                 for a in members.iter().take(200) {
                     items.push_str(&format!(
                         "<li><a href=\"/wiki/{}\">{}</a></li>",
-                        encode_uri_component(&a.title.replace(' ', "_")),
+                        encode_uri_component(&article_segment(&a.slug, &a.title)),
                         esc_html(&a.title)));
                 }
                 let desc = format!("カテゴリ「{cat_name}」に属する記事{}件の一覧です。Museだけが編集できる百科事典『Musepedia』のカテゴリページです。", members.len());
@@ -5642,17 +5652,17 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
                 .filter(|a| a.title == title_raw))
             .cloned()
     });
-    let (id, title, summary, category, lang, concept_key, page_type,
+    let (id, art_slug, title, summary, category, lang, concept_key, page_type,
          redirect_to, created, updated, body, category_names, frag_art) =
     if let Some(art) = &snap_art {
-        (art.id, art.title.clone(), art.summary.clone(), art.category.clone(),
+        (art.id, art.slug.clone(), art.title.clone(), art.summary.clone(), art.category.clone(),
          art.language.clone(), art.concept_key.clone(), art.page_type.clone(),
          art.redirect_to.clone(), art.created_at, art.updated_at, art.body.clone(),
          art.categories.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
          Some(art.clone()))
     } else {
         let row = app.one(
-            "SELECT a.id, a.title, a.summary, a.category, a.categories, a.sort_key, \
+            "SELECT a.id, a.slug, a.title, a.summary, a.category, a.categories, a.sort_key, \
              a.language, a.concept_key, \
              a.page_type, a.redirect_to, a.created_at, a.updated_at, \
              lr.body AS body, COALESCE(lr.hidden_text,false) AS hidden_text \
@@ -5684,7 +5694,7 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
                 a
             })
         });
-        (id, s(&row, "title"), s(&row, "summary"), s(&row, "category"),
+        (id, s(&row, "slug"), s(&row, "title"), s(&row, "summary"), s(&row, "category"),
          s(&row, "language"), os(&row, "concept_key"), s(&row, "page_type"),
          os(&row, "redirect_to"), row.get("created_at"), row.get("updated_at"),
          body, cats.into_iter().map(|(n, _)| n).collect::<Vec<_>>(), frag_art)
@@ -5703,12 +5713,13 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
         }
         Some(page)
     };
-    let canonical = wiki_url(&title);
+    let canonical = article_url(&art_slug, &title);
     // URL正規化: slug形・空白形・リダイレクト記事は正規URLへ301
     // （?redirect=no と編集系クエリのときは送らない）
     // pathname はデコード済みなので比較もデコード形で行う（リダイレクトループ防止）
-    let canonical_path = format!("/wiki/{}", encode_uri_component(&title.replace(' ', "_")));
-    let canonical_path_decoded = format!("/wiki/{}", title.replace(' ', "_"));
+    // 衝突回避slug（Hikakin-de等）はslug自体が正規形（article_segment参照）
+    let canonical_path = format!("/wiki/{}", encode_uri_component(&article_segment(&art_slug, &title)));
+    let canonical_path_decoded = format!("/wiki/{}", article_segment(&art_slug, &title));
     if page_type == "redirect" {
         if let Some(target) = redirect_to.as_ref().filter(|t| !t.trim().is_empty()) {
             if !query.contains("redirect=no") {
@@ -5815,19 +5826,20 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
     let mut alternates: Vec<(String, String)> = vec![(lang.clone(), canonical.clone())];
     if let Some(ck) = concept_key.as_ref().filter(|c| !c.is_empty()) {
         if let Some(snap) = &snap {
-            let mut sibs: Vec<(&String, &String)> = snap.arts.iter()
+            let mut sibs: Vec<(&String, &String, &String)> = snap.arts.iter()
                 .filter(|x| x.id != id && x.concept_key.as_deref() == Some(ck.as_str())
                     && x.page_type != "redirect")
-                .map(|x| (&x.language, &x.title)).collect();
+                .map(|x| (&x.language, &x.slug, &x.title)).collect();
             sibs.sort();
-            for (l, t) in sibs { alternates.push((l.clone(), wiki_url(t))); }
+            for (l, sl, t) in sibs { alternates.push((l.clone(), article_url(sl, t))); }
         } else {
             let sibs = app.query(
-                "SELECT title, language FROM articles WHERE concept_key=$1 AND id<>$2 \
+                "SELECT slug, title, language FROM articles WHERE concept_key=$1 AND id<>$2 \
                  AND page_type<>'redirect' ORDER BY language", &[&ck, &id])
                 .await.unwrap_or_default();
             for r in &sibs {
-                alternates.push((r.get::<_, String>("language"), wiki_url(&r.get::<_, String>("title"))));
+                alternates.push((r.get::<_, String>("language"),
+                    article_url(&r.get::<_, String>("slug"), &r.get::<_, String>("title"))));
             }
         }
     }
@@ -6023,16 +6035,16 @@ async fn static_handler(State(app): State<Shared>, headers: HeaderMap, uri: Uri)
         }
         let lang = pathname.trim_start_matches("/sitemap-").trim_end_matches(".xml").to_string();
         let rows = app.query(
-            "SELECT title, concept_key, to_char(updated_at, 'YYYY-MM-DD') FROM articles              WHERE page_type <> 'redirect' AND language=$1 ORDER BY title LIMIT 50000",
+            "SELECT slug, title, concept_key, to_char(updated_at, 'YYYY-MM-DD') FROM articles              WHERE page_type <> 'redirect' AND language=$1 ORDER BY title LIMIT 50000",
             &[&lang]).await.unwrap_or_default();
         // concept_key ごとの言語版（hreflang用）
         let sib_rows = app.query(
-            "SELECT concept_key, language, title FROM articles              WHERE page_type <> 'redirect' AND concept_key IS NOT NULL AND concept_key<>''", &[])
+            "SELECT concept_key, language, slug, title FROM articles              WHERE page_type <> 'redirect' AND concept_key IS NOT NULL AND concept_key<>''", &[])
             .await.unwrap_or_default();
-        let mut by_concept: HashMap<String, Vec<(String, String)>> = HashMap::new();
+        let mut by_concept: HashMap<String, Vec<(String, String, String)>> = HashMap::new();
         for r in &sib_rows {
             by_concept.entry(r.get::<_, String>(0)).or_default()
-                .push((r.get::<_, String>(1), r.get::<_, String>(2)));
+                .push((r.get::<_, String>(1), r.get::<_, String>(2), r.get::<_, String>(3)));
         }
         let mut urls: Vec<String> = Vec::new();
         if lang == "ja" {
@@ -6040,19 +6052,20 @@ async fn static_handler(State(app): State<Shared>, headers: HeaderMap, uri: Uri)
         }
         let mut seen_locs: HashSet<String> = HashSet::new();
         for r in &rows {
-            let title: String = r.get(0);
-            let concept: Option<String> = r.get(1);
-            let lastmod: Option<String> = r.get(2);
-            let loc = wiki_url(&title);
+            let slug: String = r.get(0);
+            let title: String = r.get(1);
+            let concept: Option<String> = r.get(2);
+            let lastmod: Option<String> = r.get(3);
+            let loc = article_url(&slug, &title);
             if !seen_locs.insert(loc.clone()) { continue; }
             let mut entry = format!("  <url><loc>{}</loc>", esc_html(&loc));
             if let Some(d) = lastmod { entry.push_str(&format!("<lastmod>{d}</lastmod>")); }
             if let Some(sibs) = concept.as_ref().and_then(|c| by_concept.get(c)) {
                 if sibs.len() > 1 {
-                    for (l, t) in sibs {
+                    for (l, sl, t) in sibs {
                         entry.push_str(&format!(
                             "<xhtml:link rel=\"alternate\" hreflang=\"{}\" href=\"{}\"/>",
-                            esc_html(l), esc_html(&wiki_url(t))));
+                            esc_html(l), esc_html(&article_url(sl, t))));
                     }
                 }
             }
