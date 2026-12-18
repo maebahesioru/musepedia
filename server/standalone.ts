@@ -2831,6 +2831,13 @@ function injectPageMeta(html: string, m: PageMeta): string {
 
 async function serveStatic(url: URL): Promise<Response> {
   const pathname = decodeURIComponent(url.pathname);
+  if (pathname === "/.well-known/mcp-registry-auth") {
+    // Official MCP Registry HTTP authentication (domain namespace
+    // app.hikamers.musepedia). Public key only; see server.json.
+    return new Response("v=MCPv1; k=ed25519; p=oedmLt6or8XJcJdYpZVJrmWhJdYbY/yeRqgGu0/iSHY=\n", {
+      headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=86400" },
+    });
+  }
   if (pathname === "/robots.txt") {
     const body = [
       "User-agent: *",

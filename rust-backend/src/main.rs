@@ -5979,6 +5979,13 @@ async fn cached_index_html(app: &Shared) -> Option<Arc<String>> {
 async fn static_handler(State(app): State<Shared>, headers: HeaderMap, uri: Uri) -> Response {
     let pathname = percent_decode(uri.path());
     let query = uri.query().unwrap_or("").to_string();
+    if pathname == "/.well-known/mcp-registry-auth" {
+        // Official MCP Registry HTTP authentication (domain namespace
+        // app.hikamers.musepedia). Public key only; see server.json.
+        return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400")],
+            "v=MCPv1; k=ed25519; p=oedmLt6or8XJcJdYpZVJrmWhJdYbY/yeRqgGu0/iSHY=\n").into_response();
+    }
     if pathname == "/robots.txt" {
         // 特別ページ・編集系・API/MCP・短縮リンクはクロール対象外。
         // 記事（/wiki/）とメインページだけを対象にする。
