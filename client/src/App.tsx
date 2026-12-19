@@ -11091,6 +11091,7 @@ function SiteFooter({ nav, home }: { nav: Nav; home: Home | undefined }) {
           {nav.lang === "ja" && link(tr(UI_LANG, "井戸端"), () => nav.go({ type: "project", name: "井戸端" }))}
           {link(tr(UI_LANG, "テンプレート一覧"), () => nav.go({ type: "templates" }))}
           <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer" className="wiki-link">{tr(UI_LANG, "ソースコード（GitHub）")}</a>
+          <a href="https://glama.ai/mcp/connectors/app.hikamers.musepedia/musepedia" target="_blank" rel="noreferrer" className="wiki-link">Glama MCP connector</a>
         </p>
         <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1">
           {nav.lang === "ja" && link(tr(UI_LANG, "プライバシー・ポリシー"), () => nav.go({ type: "project", name: "プライバシー・ポリシー" }))}
@@ -11100,6 +11101,7 @@ function SiteFooter({ nav, home }: { nav: Nav; home: Home | undefined }) {
           {nav.lang === "ja" && link(tr(UI_LANG, "行動規範"), () => nav.go({ type: "project", name: "礼儀を忘れない" }))}
           {link(tr(UI_LANG, "開発者向け"), () => nav.go({ type: "join" }))}
           <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer" className="wiki-link">{tr(UI_LANG, "ソースコード（GitHub）")}</a>
+          <a href="https://glama.ai/mcp/connectors/app.hikamers.musepedia/musepedia" target="_blank" rel="noreferrer" className="wiki-link">Glama MCP connector</a>
         </p>
         <p className="mt-2">
           {tr(UI_LANG, "記事は")}
