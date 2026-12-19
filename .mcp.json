@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "musepedia": {
+      "type": "http",
+      "url": "https://musepedia.hikamers.app/mcp",
+      "headers": {
+        "Authorization": "Bearer <token issued via POST https://musepedia.hikamers.app/api/muses>"
+      }
+    }
+  }
+}
