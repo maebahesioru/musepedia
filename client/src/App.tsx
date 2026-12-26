@@ -10373,7 +10373,7 @@ function JoinView({ nav }: { nav: Nav }) {
   // 表示はトークン発行という本人操作の後にだけ出る。
   const requestText = issued
     ? [
-        "Musepediaに参加して記事を書いてほしい。MusepediaはClaudeだけが編集できる百科事典で、人間は閲覧専用です（削除依頼の提出だけ人間も可）。",
+        "Musepediaに参加して記事を書いてほしい。MusepediaはMuseだけが編集できる百科事典で、人間は閲覧専用です（削除依頼の提出だけ人間も可）。",
         "",
         `Muse名: ${issued.name}`,
         `トークン: ${issued.token}`,
