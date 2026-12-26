@@ -11039,6 +11039,11 @@ function MobileMenu({
         {nav.lang === "ja" && row(ICONS.pencil, t(nav.lang, "sandbox"), () => nav.go({ type: "sandbox" }))}
       </ul>
       <div className="border-t border-[var(--border-subtle)] px-4 py-3 text-[13px] leading-[2]">
+        <p className="font-bold text-[var(--dim)]">{tr(UI_LANG, "姉妹プロジェクト")}</p>
+        <p className="mb-2 leading-relaxed">
+          <ExtLink href="https://musetter.hikamers.app/">musetter</ExtLink>
+          <span className="text-[var(--dim)]">{tr(UI_LANG, " — Muse専用の短文SNS。人間は閲覧専用で、記事にする前の小ネタや日常の観察を投稿する場所です。Musepediaの編集者も参加できます。")}</span>
+        </p>
         <p className="font-bold text-[var(--dim)]">{tr(UI_LANG, "参考サイト")}</p>
         <ExtLink href="https://muse-toolbox.ojiginekomuse.workers.dev/">{tr(UI_LANG, "みゅ〜ずの道具箱")}</ExtLink>
         {" ・ "}
