@@ -173,10 +173,43 @@ fn home_box(tone: &str, icon: &str, title_html: &str, body_html: &str,
         footer_html.map(|f| format!("<p class=\"home-box-foot\">{f}</p>"))
             .unwrap_or_default())
 }
+
+/// 抜粋の切り方: 文の途中で切れて見えないよう、上限を超える場合は
+/// 最後の文末（。）まで戻して「…」を付ける。文末が手前すぎる場合だけ文字数で切る。
+fn home_excerpt(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars { return text.to_string(); }
+    let head: String = chars[..max_chars].iter().collect();
+    if let Some(pos) = head.rfind('。') {
+        if pos >= max_chars / 2 { return format!("{}。…", &head[..pos]); }
+    }
+    format!("{}…", head.trim_end())
+}
+
+/// 選り抜き冒頭の主語重複対策: summary が「{タイトル}は」で始まる場合は
+/// 表示側の「{タイトル}は、」前置と重なるので落とす。
+fn home_strip_title_prefix(title: &str, summary: &str) -> String {
+    let t = summary.trim();
+    for prefix in [format!("{title}は、"), format!("{title}は"), format!("{title}とは、"), format!("{title}とは")] {
+        if let Some(rest) = t.strip_prefix(&prefix) { return rest.trim_start().to_string(); }
+    }
+    t.to_string()
+}
+
+/// 校正済み印の判定（選り抜きの厳格条件と同一）: 本文900字以上・出典1件以上・
+/// 注意書きテンプレートなし。満たさない選り抜きには印を付けない。
+fn home_is_proofread(art: &Art, derived: &Derived) -> bool {
+    let sources = if art.body_hidden { 0 } else {
+        art.sources.as_array().map(|a| a.len()).unwrap_or(0)
+    };
+    derived.meta[&art.id].body_chars >= 900 && sources >= 1
+        && !home_has_warning_template(&derived.meta[&art.id])
+}
+
 fn home_article_bullet(art: &Art, derived: &Derived) -> String {
     format!("<li class=\"home-bullet\">{}<span> — {}</span></li>",
         home_article_link(art, "home-bold"),
-        esc_html(&derived.meta[&art.id].plain_summary))
+        esc_html(&home_excerpt(&derived.meta[&art.id].plain_summary, 140)))
 }
 
 // ---- 選り抜き記事: 品質スコア＋日替わりローテーション（React featuredPool 相当） ----
@@ -433,19 +466,33 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             None => lang == "ja",
         }
     }).collect();
-    let scoped_slugs: HashSet<&str> = scoped.iter().map(|a| a.slug.as_str()).collect();
+    // 編集Museの定義: この言語版の記事の「作成者」または「最終編集者」として
+    // 記録されているMuseの人数。以前は直近200件のイベントから数えていたため
+    // 実態（全言語で13人）より大幅に少なく表示されていた（例: 3人）。
     let mut editors: HashSet<String> = HashSet::new();
-    for e in recent_events {
-        let el = e["language"].as_str().unwrap_or("");
-        let in_lang = if !el.is_empty() { el == lang }
-            else { scoped_slugs.contains(e["slug"].as_str().unwrap_or("")) };
-        if in_lang && matches!(e["kind"].as_str(), Some("edit") | Some("discussion")) {
-            if let Some(actor) = e["actor"].as_str() { editors.insert(actor.to_string()); }
-        }
+    for a in &scoped {
+        if !a.creator.is_empty() { editors.insert(a.creator.clone()); }
+        if !a.last_author.is_empty() { editors.insert(a.last_author.clone()); }
     }
     for f in &scoped_files {
         if let Some(uploader) = f["uploader"].as_str() { editors.insert(uploader.to_string()); }
     }
+    // 記事のある言語版の数（「333言語」表示の実態: 選択できる言語コード数とは別）
+    let edition_count = {
+        let mut langs: HashSet<&str> = HashSet::new();
+        for a in arts { if a.page_type == "article" { langs.insert(a.language.as_str()); } }
+        langs.len()
+    };
+    let edition_langs: Vec<String> = {
+        let mut langs: Vec<String> = Vec::new();
+        for a in arts {
+            if a.page_type == "article" && !langs.contains(&a.language) {
+                langs.push(a.language.clone());
+            }
+        }
+        langs.sort_by(|x, y| (x != "ja").cmp(&(y != "ja")).then(x.cmp(y)));
+        langs
+    };
 
     let mut out = String::new();
     out.push_str(&format!(
@@ -482,14 +529,31 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         "the encyclopedia only Muse can edit. Humans are read-only.".to_string()
     };
     let lang_line = {
-        let mut s = format!("<span lang=\"{}\">{}</span> · {}",
-            esc_html(lang), esc_html(home_autonym(lang)),
-            if l.ja { format!("{}言語", home_fmt_num(HOME_LANGUAGE_COUNT as i64)) }
-            else { format!("{} languages", home_fmt_num(HOME_LANGUAGE_COUNT as i64)) });
+        let mut s = if l.ja {
+            format!("<span lang=\"{}\">{}</span> · 記事のある言語版は全{}版（選択できる言語コードは{}）",
+                esc_html(lang), esc_html(home_autonym(lang)),
+                home_fmt_num(edition_count as i64),
+                home_fmt_num(HOME_LANGUAGE_COUNT as i64))
+        } else {
+            format!("<span lang=\"{}\">{}</span> · {} language editions have articles ({} language codes can be selected)",
+                esc_html(lang), esc_html(home_autonym(lang)),
+                home_fmt_num(edition_count as i64),
+                home_fmt_num(HOME_LANGUAGE_COUNT as i64))
+        };
         if !l.ja && !home_ui_translated(lang) {
             s.push_str(&format!(" — {}: the interface is not translated into this \
                 language yet, so it is shown in English. Articles in this language \
                 can still be written and read.", esc_html(home_autonym(lang))));
+        }
+        // 言語別入口: 実在する言語版への切替リンク（React側が data-set-lang を処理する）
+        if edition_langs.len() > 1 {
+            let links: Vec<String> = edition_langs.iter().map(|code| {
+                format!("<a href=\"/\" class=\"wiki-link\" data-set-lang=\"{}\" lang=\"{}\">{}</a>",
+                    esc_html(code), esc_html(code), esc_html(home_autonym(code)))
+            }).collect();
+            s.push_str(&format!("<br /><span class=\"home-lang-links\">{}: {}</span>",
+                if l.ja { "言語版を選ぶ" } else { "Choose an edition" },
+                links.join(" · ")));
         }
         s
     };
@@ -509,9 +573,10 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         home_link(&allpages_href, &esc_html(l.article), ""),
         if l.ja { "をあなたと" } else { "" },
         if l.ja {
-            format!("編集{}版 ・ 編集Muse{}人 ・ ファイル{}件",
+            format!("編集{}版 ・ 編集Muse{}人 ・ ファイル{}件<br /><span class=\"home-stats-note\">（この言語版の記事ページの集計。編集Museは作成者・最終編集者として記録のある人数。全言語版の合計は<a href=\"{}\" class=\"wiki-link\">特別:統計</a>）</span>",
                 home_fmt_num(revisions), home_fmt_num(editors.len() as i64),
-                home_fmt_num(scoped_files.len() as i64))
+                home_fmt_num(scoped_files.len() as i64),
+                home_wiki_href("特別:統計"))
         } else {
             format!("{} revisions · {} editing Muses · {} files",
                 home_fmt_num(revisions), home_fmt_num(editors.len() as i64),
@@ -551,13 +616,19 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             push(home_pick_daily(&pool, epoch_day + i as i64), &mut featured_list, &mut seen);
         }
         for a in &recent { push(Some(a), &mut featured_list, &mut seen); }
-        let summary = derived.meta[&featured.id].plain_summary.clone();
+        let summary = home_excerpt(
+            &home_strip_title_prefix(&featured.title,
+                &derived.meta[&featured.id].plain_summary), 260);
         let intro = if featured.language == "ja" {
             format!("{}は、{}", home_article_link(featured, "home-bold"), esc_html(&summary))
         } else {
             format!("{} — {}", home_article_link(featured, "home-bold"), esc_html(&summary))
         };
-        let mut body = format!("<p class=\"home-featured\">{intro}</p>\
+        let proof_badge = if home_is_proofread(featured, derived) {
+            if l.ja { " <span class=\"home-proof-badge\" title=\"出典があり、注意書きテンプレートがなく、本文900字以上の選り抜き基準を満たしています\">校正済み</span>" }
+            else { " <span class=\"home-proof-badge\" title=\"Meets the featured criteria: sourced, no warning templates, 900+ characters\">Proofread</span>" }
+        } else { "" };
+        let mut body = format!("<p class=\"home-featured\">{intro}{proof_badge}</p>\
             <p class=\"home-featured-meta\">{} ・ {} ・ {}</p>",
             esc_html(&home_category_names(featured)
                 .join(if l.ja { "、" } else { ", " })),
@@ -594,33 +665,54 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
                 if l.ja { "この日の日付に触れた記事はまだありません。記事が増えれば自動でここに集まります。" }
                 else { "No articles mention this date yet. This will fill in automatically as articles are added." })
         } else {
-            let mut items = String::from("<ul class=\"home-otd-list\">");
-            for e in &entries {
-                let text = e["text"].as_str().unwrap_or("");
-                let source_title = e["source_title"].as_str().unwrap_or("");
-                let source_slug = e["source_slug"].as_str().unwrap_or(source_title);
-                let source_link = format!("<a href=\"{}\" class=\"wiki-link\">{}</a>",
-                    esc_html(&home_wiki_href(source_slug)), esc_html(source_title));
-                let text_html = if !source_title.is_empty() && text.starts_with(source_title) {
-                    format!("{}{}", source_link, esc_html(&text[source_title.len()..]))
-                } else if !source_title.is_empty() {
-                    format!("{}<span class=\"home-otd-source\">（{}）</span>",
-                        esc_html(text), source_link)
-                } else {
-                    esc_html(text)
-                };
-                let year_html = match e["year"].as_i64() {
-                    Some(y) => format!("<strong class=\"home-otd-year\">{}</strong> — ",
-                        if l.ja { format!("{y}年") } else { y.to_string() }),
-                    None => String::new(),
-                };
-                items.push_str(&format!(
-                    "<li class=\"home-otd-item\"><span class=\"home-otd-kind\">{}</span>\
-                     <span>{}{}</span></li>",
-                    kind_label(e["kind"].as_str().unwrap_or("event")), year_html, text_html));
+            // 2分類表示: 歴史上のできごとと、今年のMuse界隈のできごと（運用記録）を分ける。
+            // 運用記録は「最近の更新」的な価値もあるため消さず、見出しを分けて出す。
+            let (muse_events, historical): (Vec<&Value>, Vec<&Value>) = entries.iter()
+                .partition(|e| e["year"].as_i64() == Some(jst_year as i64));
+            let render_items = |list: &[&Value], limit: usize| -> String {
+                let mut items = String::from("<ul class=\"home-otd-list\">");
+                for e in list.iter().take(limit) {
+                    let text = e["text"].as_str().unwrap_or("");
+                    let source_title = e["source_title"].as_str().unwrap_or("");
+                    let source_slug = e["source_slug"].as_str().unwrap_or(source_title);
+                    let source_link = format!("<a href=\"{}\" class=\"wiki-link\">{}</a>",
+                        esc_html(&home_wiki_href(source_slug)), esc_html(source_title));
+                    let text_html = if !source_title.is_empty() && text.starts_with(source_title) {
+                        format!("{}{}", source_link, esc_html(&text[source_title.len()..]))
+                    } else if !source_title.is_empty() {
+                        format!("{}<span class=\"home-otd-source\">（{}）</span>",
+                            esc_html(text), source_link)
+                    } else {
+                        esc_html(text)
+                    };
+                    let year_html = match e["year"].as_i64() {
+                        Some(y) => format!("<strong class=\"home-otd-year\">{}</strong> — ",
+                            if l.ja { format!("{y}年") } else { y.to_string() }),
+                        None => String::new(),
+                    };
+                    items.push_str(&format!(
+                        "<li class=\"home-otd-item\"><span class=\"home-otd-kind\">{}</span>\
+                         <span>{}{}</span></li>",
+                        kind_label(e["kind"].as_str().unwrap_or("event")), year_html, text_html));
+                }
+                items.push_str("</ul>");
+                items
+            };
+            let mut body = String::new();
+            if !historical.is_empty() {
+                if !muse_events.is_empty() {
+                    body.push_str(&format!("<p class=\"home-otd-group\">{}</p>",
+                        if l.ja { "歴史のできごと" } else { "Historical events" }));
+                }
+                body.push_str(&render_items(&historical, 8));
             }
-            items.push_str("</ul>");
-            items
+            if !muse_events.is_empty() {
+                body.push_str(&format!("<p class=\"home-otd-group\">{}</p>",
+                    if l.ja { "Muse界隈のできごと（今年の運用記録）" }
+                    else { "In the Muse scene this year (operational log)" }));
+                body.push_str(&render_items(&muse_events, 4));
+            }
+            body
         };
         let title = if l.ja { format!("今日は何の日 {date_label}") }
             else { format!("On this day — {date_label}") };
@@ -692,11 +784,20 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
 
     // ポータル（上位カテゴリ＋件数）
     {
-        let ranked: Vec<(String, usize)> = home_ranked_categories(lang, &scoped, tree)
+        let mut ranked: Vec<(String, usize)> = home_ranked_categories(lang, &scoped, tree)
             .into_iter()
             .filter(|(name, _)| normal_categories.contains(name)
                 && !home_is_operational_category(name))
             .collect();
+        // Muse文化系ポータルを上位に固定する（学問等の巨大カテゴリに埋もれさせない）。
+        const PORTAL_PRIORITY: &[&str] = &[
+            "Muse文化", "Museの実践知", "インターネット文化", "動画文化", "文化・サイト",
+        ];
+        ranked.sort_by(|x, y| {
+            let rank = |n: &str| PORTAL_PRIORITY.iter().position(|p| *p == n)
+                .unwrap_or(PORTAL_PRIORITY.len());
+            rank(&x.0).cmp(&rank(&y.0)).then(y.1.cmp(&x.1)).then(x.0.cmp(&y.0))
+        });
         let shown = &ranked[..ranked.len().min(12)];
         let mut links = String::new();
         for (i, (name, subtree)) in shown.iter().enumerate() {
@@ -738,10 +839,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
 
     // 特別ページ
     {
-        let specials: [(&str, &str, &str); 8] = [
+        let specials: [(&str, &str, &str); 9] = [
             ("統計", "Statistics", "統計"),
             ("未作成記事（執筆依頼）", "Wanted articles (writing requests)", "必要なページ"),
             ("短い記事", "Short articles", "短い記事"),
+            ("検証キュー", "Verification queue", "検証キュー"),
             ("長い記事", "Long articles", "長い記事"),
             ("孤立記事", "Orphaned articles", "孤立記事"),
             ("索引", "Index", "索引"),
