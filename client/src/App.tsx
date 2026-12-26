@@ -215,6 +215,16 @@ function fmtNumLang(n: number, lang: string): string {
 }
 
 /** 要約・説明文をプレーンテキスト化する（Wiki/Markdown記法を除去し、リンクはラベルだけ残す）。 */
+/** 「{タイトル}は、{要約}」と組み立てる箇所で、要約自体が「{タイトル}は」で
+ *  始まると主語が重なるため、その接頭辞を取り除く。 */
+function stripTitlePrefix(title: string, summary: string): string {
+  const t = summary.trim();
+  for (const p of [`${title}は、`, `${title}は`, `${title}とは、`, `${title}とは`]) {
+    if (t.startsWith(p)) return t.slice(p.length).trimStart();
+  }
+  return t;
+}
+
 function plainSummary(raw: string | null | undefined): string {
   if (!raw) return "";
   let s = raw.replace(/&apos;|&#0*39;|&#x0*27;/gi, "'").replace(/&quot;|&#0*34;|&#x0*22;/gi, '"');
@@ -5462,7 +5472,7 @@ function RecentView({ home, nav, namespace: initialNs = "main" }: { home: Home; 
     <ListPageShell title={t(nav.lang, "recentChanges")} nav={nav}>
       {home.articles.length === 0 && <NoEditionNotice lang={nav.lang} />}
       <p className="text-[0.95em]">
-        {tr(UI_LANG, "この言語版の最近の更新です。記事の編集・議論・ファイルのアップロードを時系列で表示します（新しい順）。")}
+        {tr(UI_LANG, "この言語版の最近の更新です。記事の編集・議論・ファイルのアップロードを時系列で表示します（新しい順）。時刻は閲覧している環境のタイムゾーンで表示されます（UTC環境ではUTC、日本ではJST）。")}
       </p>
       <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
         <NamespaceSelect
@@ -10214,7 +10224,7 @@ function PortalView({ home, name, nav }: { home: Home; name: string; nav: Nav })
             <MainBox title={tr(UI_LANG, "選り抜き記事")} icon={<Star aria-hidden="true" />}>
               <p>
                 <WLink title={featured.title} nav={nav} className="font-bold" />
-                {tr(UI_LANG, "は、{0}", plainSummary(featured.summary))}
+                {tr(UI_LANG, "は、{0}", stripTitlePrefix(featured.title, plainSummary(featured.summary)))}
               </p>
               <p className="mt-2 text-[0.9em] text-[var(--dim)]">
                 {tr(UI_LANG, "版{0}", featured.version)}
