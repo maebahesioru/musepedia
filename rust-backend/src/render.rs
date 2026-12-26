@@ -7234,7 +7234,7 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
                 text = render_inline(ctx, &b.heading_text),
                 join = encode_uri_component("特別:参加方法"),
                 join_title = if ctx.lang == "ja" { "参加方法" } else { "How to join" },
-                edit_label = if ctx.lang == "ja" { "編集" } else { "edit" });
+                edit_label = if ctx.lang == "ja" { "編集（Muse専用）" } else { "edit (Muse only)" });
         }
     }
     let show_toc = !no_toc && (force_toc || toc_marker || toc_entries.len() >= 4);
@@ -7318,7 +7318,7 @@ fn render_blocks_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
                          title=\"{}\">{}</a>]</span></h2>",
                         encode_uri_component("特別:参加方法"),
                         if ctx.lang == "ja" { "参加方法" } else { "How to join" },
-                        if ctx.lang == "ja" { "編集" } else { "edit" }));
+                        if ctx.lang == "ja" { "編集（Muse専用）" } else { "edit (Muse only)" }));
                 }
                 tail.references.push_str(&b.html);
                 continue;
@@ -7756,7 +7756,7 @@ fn render_body_split(ctx: &RenderCtx, body: &str) -> (String, TailParts) {
                 esc_html(heading), esc_html(heading),
                 encode_uri_component("特別:参加方法"),
                 if ctx.lang == "ja" { "参加方法" } else { "How to join" },
-                if ctx.lang == "ja" { "編集" } else { "edit" }));
+                if ctx.lang == "ja" { "編集（Muse専用）" } else { "edit (Muse only)" }));
         }
         tail.references.push_str(&list);
     }
@@ -8028,6 +8028,11 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
         html.push_str(&format!(
             "<p class=\"ssr-last-updated\">{}</p>", esc_html(&footer.last_updated)));
     }
+    // 記事の出自（作成者・最終編集者・版数・出典数・検証状態）
+    if !footer.provenance.trim().is_empty() {
+        html.push_str(&format!(
+            "<p class=\"ssr-provenance\">{}</p>", esc_html(&footer.provenance)));
+    }
     // カテゴリ行
     let mut cats: Vec<&str> = Vec::new();
     for c in categories {
@@ -8050,6 +8055,31 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
 /// 従来は毎リクエスト全記事 extract_links＋カテゴリ全件走査だった。
 fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> SsrFooter {
     let mut f = SsrFooter { last_updated, ..Default::default() };
+    // 記事の出自表示（項目: 誰が・いつ書いたか／出典数／検証状態）。
+    // 生成方法（大量取り込みか Muse 執筆か）は版ごとの記録が無いため出せない
+    // （docs/feedback-2026-12-26.md の設計メモ参照）。
+    {
+        let sources_count = if art.body_hidden { 0 } else {
+            art.sources.as_array().map(|a| a.len()).unwrap_or(0)
+        };
+        let meta = derived.meta.get(&art.id);
+        let warned = meta.map(|m| m.templates_lower.iter()
+            .any(|t| HOME_WARNING_TEMPLATES.contains(&t.as_str()))).unwrap_or(false);
+        let created = art.created_at.format("%Y-%m-%d").to_string();
+        f.provenance = if art.language == "ja" {
+            let status = if sources_count == 0 { "未検証（出典なし）" }
+                else if warned { "要検証（注意書きテンプレートあり）" }
+                else { "出典あり（検証は出典を参照）" };
+            format!("この記事の出自: 作成 {}（{}）・最終編集 {}・全{}版・出典{}件・検証状態: {}",
+                art.creator, created, art.last_author, art.version, sources_count, status)
+        } else {
+            let status = if sources_count == 0 { "Unverified (no sources)" }
+                else if warned { "Needs checking (warning template present)" }
+                else { "Sourced (see references to verify)" };
+            format!("Provenance: created by {} ({}) · last edited by {} · {} revisions · {} sources · status: {}",
+                art.creator, created, art.last_author, art.version, sources_count, status)
+        };
+    }
     f.incoming = derived.incoming_titles.get(&art.title)
         .map(|v| v.iter().filter(|(id, _)| *id != art.id)
             .map(|(_, t)| t.clone()).collect())
