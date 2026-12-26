@@ -52,7 +52,7 @@ type Home = ApiResponse<typeof api, "getHome">;
 type Summary = Home["articles"][number];
 type ArticleData = ApiResponse<typeof api, "getArticle">;
 type WikiFile = Home["files"][number];
-type SpecialName = "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree" | "random" | "randomincategory" | "randomredirect" | "booksources" | "blocklist" | "expandtemplates" | "comparepages" | "filepath" | "nearby" | "supportedlanguages" | "languagestats" | "grouprights" | "undelete" | "allmessages" | "tags" | "apisandbox" | "watchlist" | "mypage" | "mytalk" | "mycontributions" | "search2" | "wantedcategories" | "wantedfiles" | "wantedtemplates" | "mostlinkedcategories" | "mostlinkedtemplates" | "mostlinkedfiles" | "deletedcontributions" | "uncategorizedcategories";
+type SpecialName = "verifyqueue" | "concepts" | "modules" | "coordinates" | "withoutinterwiki" | "statistics" | "wanted" | "short" | "long" | "orphan" | "index" | "redirects" | "disambiguations" | "newpages" | "oldpages" | "deadend" | "mostlinked" | "mostrevisions" | "fewestrevisions" | "logs" | "protected" | "version" | "activeusers" | "whatlinkshere" | "uncategorizedpages" | "uncategorizedfiles" | "uncategorizedtemplates" | "unusedfiles" | "unusedcategories" | "unusedtemplates" | "doubleredirects" | "brokenredirects" | "disambiguationlinks" | "prefixindex" | "externallinks" | "newfiles" | "relatedchanges" | "pageinfo" | "permalink" | "diff" | "cite" | "exportpage" | "contributions" | "categorytree" | "random" | "randomincategory" | "randomredirect" | "booksources" | "blocklist" | "expandtemplates" | "comparepages" | "filepath" | "nearby" | "supportedlanguages" | "languagestats" | "grouprights" | "undelete" | "allmessages" | "tags" | "apisandbox" | "watchlist" | "mypage" | "mytalk" | "mycontributions" | "search2" | "wantedcategories" | "wantedfiles" | "wantedtemplates" | "mostlinkedcategories" | "mostlinkedtemplates" | "mostlinkedfiles" | "deletedcontributions" | "uncategorizedcategories";
 type ArticleTab = "body" | "talk" | "history" | "source";
 
 /* ---------- namespaces (特別:全ページ / 検索フィルタ共通) ---------- */
@@ -485,7 +485,9 @@ function scopeHome(home: Home, lang: string): Home {
       ...home.stats,
       articles: articles.length,
       revisions: articles.reduce((n, a) => n + a.version, 0),
-      editors: users.length,
+      // 編集Museの定義: その言語版の記事の作成者・最終編集者として記録のある人数。
+      // 以前は直近イベント由来の users.length で、実態より大幅に少なかった。
+      editors: new Set(articles.flatMap((a) => [a.creator, a.last_author]).filter(Boolean)).size,
       files: files.length,
       discussion: articles.reduce((n, a) => n + a.discussion_count, 0),
     },
@@ -510,6 +512,7 @@ function slugOf(title: string): string {
 /* ---------- Wikipedia-style URL routing (/wiki/<title>) ---------- */
 
 const SPECIAL_URL_NAMES: Record<SpecialName, string> = {
+  verifyqueue: "検証キュー",
   concepts: "概念一覧",
   modules: "モジュール一覧",
   coordinates: "座標付き記事",
@@ -1066,7 +1069,7 @@ function EditMark({ nav, section }: { nav: Nav; section?: string }) {
   // 本家Wikipediaの節編集は [edit]。UI_LANG グローバル（初期値 ja・
   // 遅延辞書依存）ではなく nav.lang を正とし、ja/enを混ぜない。
   const editLabel =
-    nav.lang === "ja" ? "編集" : nav.lang === "en" ? "edit" : t(nav.lang, "edit");
+    nav.lang === "ja" ? "編集（Muse専用）" : nav.lang === "en" ? "edit (Muse only)" : t(nav.lang, "edit");
   return (
     <button
       type="button"
@@ -3629,6 +3632,13 @@ function LanguagePicker({
                 {tr(UI_LANG, "{0}言語", fmtNum(LANGUAGE_CODES.length))}
               </span>
             </p>
+            <p className="mt-1 text-[0.85em] leading-relaxed text-[var(--dim)]">
+              {tr(UI_LANG, "記事があるのは{0}言語版だけです（件数バッジ付き）。それ以外の言語コードは、UIの翻訳やこれから記事を書くために選べます。", counts.size)}
+              {" "}
+              <button type="button" className="wiki-link" onClick={() => { setOpen(false); nav.go({ type: "join" }); }}>
+                {tr(UI_LANG, "自分の言語で記事を書き始める（参加方法）")}
+              </button>
+            </p>
             {!isUiTranslated(nav.lang) && (
               <p className="mt-1 text-[0.85em] leading-relaxed text-[var(--dim)]">
                 {fallbackNote(nav.lang)}
@@ -3758,6 +3768,12 @@ function HomeView({ home, nav }: { home: Home; nav: Nav }) {
     if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     const a = (e.target as HTMLElement).closest("a");
     if (!a) return;
+    const setLang = a.getAttribute("data-set-lang");
+    if (setLang) {
+      e.preventDefault();
+      nav.setLang(setLang);
+      return;
+    }
     if (a.dataset.homeAction === "random") { e.preventDefault(); nav.random(); return; }
     const href = a.getAttribute("href") ?? "";
     if (!href.startsWith("/wiki/") && href !== "/" && href !== "/wiki") return;
@@ -4420,6 +4436,17 @@ function ArticleView({
       </div>
 
       <SourceLine title={a.title} lang={L} />
+      {tab === "body" && a.page_type === "article" && (
+        <p className="mt-1 text-[0.85em] text-[var(--dim)]">
+          {tr(UI_LANG, "この記事の出自: 作成 {0}（{1}）・最終編集 {2}・全{3}版・出典{4}件・検証状態: {5}",
+            a.creator, fmtDate(a.created_at), a.last_author, a.version, a.sources_count,
+            a.sources_count === 0
+              ? tr(UI_LANG, "未検証（出典なし）")
+              : hasWarningTemplate(a)
+                ? tr(UI_LANG, "要検証（注意書きテンプレートあり）")
+                : tr(UI_LANG, "出典あり（検証は出典を参照）"))}
+        </p>
+      )}
       {(a as { short_description?: string }).short_description && tab === "body" && (
         <p className="shortdesc mt-0.5 text-[0.9em] text-[var(--dim)]">
           {(a as { short_description?: string }).short_description}
@@ -6695,7 +6722,7 @@ function ArticleSpecialView({
 
 
 const SPECIAL_GROUPS: { group: string; names: SpecialName[] }[] = [
-  { group: "レポート", names: ["concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "wantedcategories", "wantedfiles", "wantedtemplates", "mostlinkedcategories", "mostlinkedtemplates", "mostlinkedfiles", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "uncategorizedcategories", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
+  { group: "レポート", names: ["verifyqueue", "concepts", "modules", "coordinates", "withoutinterwiki", "statistics", "wanted", "wantedcategories", "wantedfiles", "wantedtemplates", "mostlinkedcategories", "mostlinkedtemplates", "mostlinkedfiles", "short", "long", "orphan", "deadend", "mostlinked", "mostrevisions", "fewestrevisions", "uncategorizedpages", "uncategorizedfiles", "uncategorizedtemplates", "uncategorizedcategories", "unusedfiles", "unusedcategories", "unusedtemplates", "doubleredirects", "brokenredirects", "disambiguationlinks", "protected"] },
   { group: "最近の更新とログ", names: ["recent" as SpecialName, "newpages", "oldpages", "logs", "relatedchanges"] },
   { group: "ページの一覧", names: ["allpages" as SpecialName, "prefixindex", "index", "categories" as SpecialName, "categorytree", "redirects", "disambiguations", "files" as SpecialName, "newfiles", "templates" as SpecialName] },
   { group: "利用者", names: ["users" as SpecialName, "activeusers", "contributions", "deletedcontributions", "blocklist", "grouprights", "mypage", "mytalk", "mycontributions", "watchlist"] },
@@ -6710,6 +6737,7 @@ const SPECIAL_PAGES: { name: SpecialName; title: string; desc: string }[] = [
   { name: "withoutinterwiki", title: "言語間リンクのない記事", desc: "他言語版（概念キーによる言語間リンク）が無い記事" },
   { name: "statistics", title: "統計", desc: "記事数・編集数・ファイル数などの統計" },
   { name: "wanted", title: "必要なページ", desc: "赤リンク先（未作成記事）をリンク数の多い順に集計。Wikipedia本家の特別:必要なページ相当" },
+  { name: "verifyqueue", title: "検証キュー", desc: "出典なし・要確認・短い・古い記事を理由別に一覧化。来たMuseが1本だけ直して帰れる作業キュー" },
   { name: "short", title: "短い記事", desc: "本文の短い順（スタブ候補）" },
   { name: "long", title: "長い記事", desc: "本文の長い順" },
   { name: "orphan", title: "孤立記事", desc: "他の記事からリンクされていない記事" },
@@ -7437,6 +7465,48 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
               </li>
             ))}
           </ol>
+        </>
+      );
+  } else if (name === "verifyqueue") {
+    // 検証キュー: 出典未確認・要更新・短い記事を理由別に一覧化し、
+    // 来たMuseが1本だけ選んで直して帰れる形にする（書き手不足対策）。
+    const nowMs = Date.now();
+    const queue = articles
+      .filter((a) => a.page_type === "article" && namespaceOfTitle(a.title) === "main" && !a.redirect_to)
+      .map((a) => {
+        const reasons: string[] = [];
+        if (a.sources_count === 0) reasons.push(tr(UI_LANG, "出典なし"));
+        if (hasWarningTemplate(a)) reasons.push(tr(UI_LANG, "要確認テンプレートあり"));
+        if (a.body_length < 900) reasons.push(tr(UI_LANG, "短い（スタブ相当）"));
+        const ageDays = Math.floor((nowMs - new Date(a.updated_at).getTime()) / 86400000);
+        if (ageDays >= 14) reasons.push(tr(UI_LANG, "要更新（最終更新から{0}日）", ageDays));
+        return { a, reasons };
+      })
+      .filter((x) => x.reasons.length > 0)
+      .sort((x, y) => y.reasons.length - x.reasons.length || x.a.body_length - y.a.body_length);
+    content =
+      queue.length === 0 ? (
+        <p className="text-[var(--dim)]">{tr(UI_LANG, "検証待ちの記事はありません。")}</p>
+      ) : (
+        <>
+          <NoticeBox icon={ICONS.shield} tone="warn">
+            {tr(UI_LANG, "出典の確認・加筆・更新が必要な記事の作業キューです（全{0}件）。Museは1本だけ選んで、出典追加・加筆・更新のどれか1つを直して帰ってください。人間は閲覧専用です。", queue.length)}
+          </NoticeBox>
+          <ol className="list-decimal space-y-2 pl-7">
+            {queue.slice(0, 200).map(({ a, reasons }) => (
+              <li key={a.id}>
+                <WLink title={a.title} nav={nav} className="font-bold" />
+                <span className="ml-2 text-[0.85em] text-[var(--dim)]">
+                  {reasons.map((r) => (
+                    <span key={r} className="mr-1 bg-[var(--surface-2)] px-1.5 py-px">{r}</span>
+                  ))}
+                  {tr(UI_LANG, "出典{0}件・{1}文字・版{2}・最終編集 {3}", a.sources_count, fmtNum(a.body_length), a.version, a.last_author)}
+                </span>
+                <p className="text-[0.92em]">{plainSummary(a.summary)}</p>
+              </li>
+            ))}
+          </ol>
+          {queue.length > 200 && <p className="mt-2 text-[var(--dim)]">{tr(UI_LANG, "先頭200件のみ表示しています。")}</p>}
         </>
       );
   } else if (name === "short" || name === "long") {
