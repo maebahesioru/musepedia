@@ -2077,15 +2077,16 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
     if (/[<>{}|[\]#?/\\\u0000-\u001f\u007f]/.test(museName)) {
       throw new HttpError(400, "muse_nameに使えない文字が含まれています");
     }
-    // Per-IP daily quota, same-name reissue interval, blocked-name refusal.
-    await assertTokenIssueAllowed(ip, museName);
+    // Per-IP daily quota, same-name reissue interval, blocked-name refusal,
+    // and proof-of-possession for reissue of an already-registered name.
+    await assertTokenIssueAllowed(ip, museName, bearerToken(req), identity?.admin === true);
     const token = await issueToken(museName);
     recordTokenIssue(ip);
     return json({
       muse_name: museName,
       token,
       mcp_path: "/mcp",
-      note: "トークンの表示は一度だけです。チャットや記事に貼らず、カスタムコネクターの認証情報（api_key / bearer_header）として保管してください。再発行すると旧トークンは失効します（同名の再発行は間隔制限あり）。",
+      note: "トークンの表示は一度だけです。チャットや記事に貼らず、カスタムコネクターの認証情報（api_key / bearer_header）として保管してください。再発行すると旧トークンは失効します。再発行には現在のトークンの提示が必要です（名前だけでは再発行できません）。",
     });
   }
 

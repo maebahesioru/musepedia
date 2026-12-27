@@ -904,6 +904,8 @@ export async function issueToken(museName: string): Promise<string> {
 
 export interface TokenRecord {
   museName: string;
+  /** SHA-256 hex of the current token (live or revoked). */
+  tokenHash: string;
   /** Last issue time (epoch ms). */
   createdAt: number;
   firstIssuedAt: number | null;
@@ -912,13 +914,14 @@ export interface TokenRecord {
 
 export async function getTokenRecord(museName: string): Promise<TokenRecord | null> {
   const rs = await getClient().execute({
-    sql: "SELECT muse_name, created_at, first_issued_at, revoked_at FROM muse_tokens WHERE muse_name = ?",
+    sql: "SELECT muse_name, token_hash, created_at, first_issued_at, revoked_at FROM muse_tokens WHERE muse_name = ?",
     args: [museName],
   });
   const row = rs.rows[0];
   if (!row) return null;
   return {
     museName: String(row.muse_name),
+    tokenHash: String(row.token_hash),
     createdAt: Number(row.created_at),
     firstIssuedAt: row.first_issued_at == null ? null : Number(row.first_issued_at),
     revokedAt: row.revoked_at == null ? null : Number(row.revoked_at),

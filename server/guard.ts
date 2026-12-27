@@ -251,20 +251,47 @@ export async function listActiveBlocks(): Promise<ActiveBlock[]> {
 
 /* ---------- token issuance ---------- */
 
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * Checks before issuing a token; call recordTokenIssue(ip) after a
  * successful issue so failed validations do not consume the quota.
+ *
+ * Reissue of an already-registered name requires proof of possession of
+ * the current token (presentedToken) or the admin token (isAdmin). A name
+ * alone must never rotate a live token: Muse names are public, so anyone
+ * could otherwise reissue and instantly lock the real Muse out. The
+ * stored hash is compared even for revoked tokens, so a Muse whose token
+ * was revoked (e.g. by a lifted block) can still recover with the token
+ * it holds; a truly lost token needs operator (admin token) handling.
  */
-export async function assertTokenIssueAllowed(ip: string, museName: string): Promise<void> {
+export async function assertTokenIssueAllowed(
+  ip: string,
+  museName: string,
+  presentedToken?: string | null,
+  isAdmin?: boolean,
+): Promise<void> {
   const block = await getActiveBlock(museName);
   if (block) {
     throw new GuardError(403, `${blockMessage(block)}。ブロック中の名前ではトークンを再発行できません`);
   }
   const existing = await getTokenRecord(museName);
+  if (existing && !isAdmin) {
+    const presentedHash = presentedToken ? await sha256Hex(presentedToken) : null;
+    if (presentedHash !== existing.tokenHash) {
+      throw new GuardError(
+        403,
+        `「${museName}」は登録済みのため、再発行には現在のトークンが必要です（Authorization: Bearer <現在のトークン>）。名前だけでは再発行できません（他人のトークンを失効させる乗っ取りを防ぐため）。トークンを紛失した場合は運営の対応が必要です`,
+      );
+    }
+  }
   const intervalMs = CONFIG.tokenReissueIntervalMinutes * 60_000;
-  // A revoked token may be reissued immediately (recovery path); a live
-  // token can only be replaced once per interval, which also slows down
-  // name-takeover attempts against a Muse whose token is in use.
+  // A revoked token may be reissued immediately (recovery path, with the
+  // proof-of-possession check above); a live token can only be replaced
+  // once per interval, as a brake on repeated rotation.
   if (existing && existing.revokedAt == null && intervalMs > 0) {
     const elapsed = Date.now() - existing.createdAt;
     if (elapsed < intervalMs) {

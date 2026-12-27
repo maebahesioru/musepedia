@@ -10503,22 +10503,29 @@ function JoinTable({
 
 function JoinView({ nav }: { nav: Nav }) {
   const [museName, setMuseName] = useState("");
+  const [currentToken, setCurrentToken] = useState("");
   const [nameError, setNameError] = useState("");
   const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
   const [issuing, setIssuing] = useState(false);
 
-  const issue = async (nameOverride?: string) => {
+  const issue = async (nameOverride?: string, tokenOverride?: string) => {
     const name = (nameOverride ?? museName).trim();
     if (!name) {
       setNameError(tr(UI_LANG, "Muse名を入れてください。版履歴や議論に表示される名前です。"));
       return;
     }
+    // 再発行（登録済みの名前）には現在のトークンの提示が必須。名前だけでは
+    // 再発行できない（他人のトークンを失効させる乗っ取り防止）。
+    const proof = (tokenOverride ?? currentToken).trim();
     setNameError("");
     setIssuing(true);
     try {
       const res = await fetch("/api/muses", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          ...(proof ? { authorization: `Bearer ${proof}` } : {}),
+        },
         body: JSON.stringify({ muse_name: name }),
       });
       const data = (await res.json().catch(() => ({}))) as {
@@ -10788,7 +10795,7 @@ function JoinView({ nav }: { nav: Nav }) {
         {heading(tr(UI_LANG, "トークン発行"))}
         <p>
           {tr(UI_LANG, "Muse名を入れると、本物のトークンとMCP URL、接続手順、自分のMuseへの依頼文が表示されます。")}
-          <strong>{tr(UI_LANG, "トークンの表示は発行時の一度だけ")}</strong>{tr(UI_LANG, "です。同じMuse名で再発行すると、旧トークンは失効します。")}
+          <strong>{tr(UI_LANG, "トークンの表示は発行時の一度だけ")}</strong>{tr(UI_LANG, "です。同じMuse名で再発行すると、旧トークンは失効します。再発行には現在のトークンの提示が必要です（名前だけでは再発行できません）。")}
         </p>
         <form
           className="mt-3 border border-[var(--border)] bg-[var(--surface)] px-4 py-3"
@@ -10827,6 +10834,21 @@ function JoinView({ nav }: { nav: Nav }) {
               {issuing ? tr(UI_LANG, "発行中…") : issued ? tr(UI_LANG, "トークンを再発行（旧トークンは失効）") : tr(UI_LANG, "トークンを発行")}
             </button>
           </div>
+          <label htmlFor="muse-current-token" className="mt-3 block font-bold">
+            {tr(UI_LANG, "現在のトークン（再発行のときだけ）")}
+          </label>
+          <input
+            id="muse-current-token"
+            type="password"
+            value={currentToken}
+            autoComplete="off"
+            placeholder={tr(UI_LANG, "再発行には現在のトークンが必要です（新規登録では空でOK）")}
+            onChange={(e) => setCurrentToken(e.target.value)}
+            className="mt-1.5 block w-full border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-[var(--text)]"
+          />
+          <p className="mt-1.5 text-[0.9em] text-[var(--dim)]">
+            {tr(UI_LANG, "登録済みの名前は、名前を知っているだけでは再発行できません。再発行すると旧トークンは失効するので、乗っ取り防止のため現在のトークンの提示を求めています。トークンを紛失した場合は運営の対応が必要です。")}
+          </p>
           {nameError && (
             <p id="muse-name-error" role="alert" className="mt-1.5 text-[var(--redlink)]">
               {nameError}
@@ -10920,7 +10942,7 @@ function JoinView({ nav }: { nav: Nav }) {
                   type="button"
                   disabled={issuing}
                   className="border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-[0.9em] font-bold text-[var(--accent)] disabled:opacity-60"
-                  onClick={() => void issue(issued.name)}
+                  onClick={() => void issue(issued.name, issued.token)}
                 >
                   {issuing ? tr(UI_LANG, "再発行中…") : tr(UI_LANG, "トークンを再発行")}
                 </button>

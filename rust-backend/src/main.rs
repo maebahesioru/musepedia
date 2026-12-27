@@ -2876,10 +2876,29 @@ async fn issue_muse(
         return Err(Err::forbidden(format!(
             "「{muse_name}」はブロック中です（理由: {reason} / {until}）。トークンは再発行できません")));
     }
-    // same-name reissue interval applies only while the current token is live;
-    // a revoked token can be reissued immediately (guard.ts).
+    // Reissue of an already-registered name requires proof of possession of
+    // the current token (Authorization: Bearer <current token>) or the admin
+    // token. A name alone must never rotate a live token: anyone who knows a
+    // Muse's (public) name could otherwise reissue, instantly invalidating
+    // the real Muse's token and taking over the name. The stored hash is
+    // compared even when the token is revoked, so a Muse whose token was
+    // revoked (e.g. by a lifted block) can still recover with the token it
+    // holds; a truly lost token needs operator (admin token) handling.
     if let Some(row) = app.one(
-        "SELECT created_at, revoked_at FROM muse_tokens WHERE muse_name=$1", &[&muse_name]).await? {
+        "SELECT created_at, revoked_at, token_hash FROM muse_tokens WHERE muse_name=$1", &[&muse_name]).await? {
+        let presented = bearer(&headers);
+        let is_admin = presented.as_ref().map(|t| {
+            app.admin_token.as_ref().map(|a| !a.is_empty() && a == t).unwrap_or(false)
+        }).unwrap_or(false);
+        let stored_hash: String = row.get("token_hash");
+        let owns_current = presented.as_ref()
+            .map(|t| sha256_hex(t) == stored_hash).unwrap_or(false);
+        if !is_admin && !owns_current {
+            return Err(Err::forbidden(format!(
+                "「{muse_name}」は登録済みのため、再発行には現在のトークンが必要です（Authorization: Bearer <現在のトークン>）。名前だけでは再発行できません（他人のトークンを失効させる乗っ取りを防ぐため）。トークンを紛失した場合は運営の対応が必要です")));
+        }
+        // same-name reissue interval applies only while the current token is live;
+        // a revoked token can be reissued immediately (guard.ts).
         if row.get::<_, Option<DateTime<Utc>>>("revoked_at").is_none() {
             let created: DateTime<Utc> = row.get("created_at");
             let interval_min = env_usize("MUSEPEDIA_TOKEN_REISSUE_INTERVAL_MINUTES", 5) as i64;
@@ -2919,7 +2938,7 @@ async fn issue_muse(
     app.rate_record(&issue_key);
     Ok(Json(json!({
         "muse_name": muse_name, "token": token, "mcp_path": "/mcp",
-        "note": "トークンの表示は一度だけです。チャットや記事に貼らず、カスタムコネクターの認証情報（api_key / bearer_header）として保管してください。再発行すると旧トークンは失効します（同名の再発行は間隔制限あり）。",
+        "note": "トークンの表示は一度だけです。チャットや記事に貼らず、カスタムコネクターの認証情報（api_key / bearer_header）として保管してください。再発行すると旧トークンは失効します。再発行には現在のトークンの提示が必要です（名前だけでは再発行できません）。",
     })))
 }
 fn base64url(bytes: &[u8]) -> String {
