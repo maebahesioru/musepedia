@@ -252,6 +252,32 @@ fn home_is_proofread(art: &Art, derived: &Derived) -> bool {
         && !home_has_warning_template(&derived.meta[&art.id])
 }
 
+/// 新着・選り抜き一覧の多様化: 更新順のまま並べると、同一著者が同一テーマで
+/// 連続投稿した記事（部門紹介のまとめ投稿など）で枠が埋まってしまう。
+/// 第1パスは「著者もカテゴリも未出」の記事だけ、第2パスは「著者かカテゴリの
+/// どちらかが未出」の記事、第3パスは残りを更新順で埋める。
+fn home_diversify_recent<'a>(sorted: &[&'a Art], limit: usize) -> Vec<&'a Art> {
+    let mut picked: Vec<&Art> = Vec::new();
+    let mut used_authors: HashSet<String> = HashSet::new();
+    let mut used_categories: HashSet<String> = HashSet::new();
+    for pass in 0..3 {
+        for a in sorted {
+            if picked.len() >= limit { return picked; }
+            if picked.iter().any(|p| p.id == a.id) { continue; }
+            let cats = home_category_names(a);
+            let author_new = a.last_author.is_empty() || !used_authors.contains(&a.last_author);
+            let category_new = cats.iter().any(|c| !used_categories.contains(c));
+            let ok = match pass { 0 => author_new && category_new, 1 => author_new || category_new, _ => true };
+            if ok {
+                picked.push(a);
+                if !a.last_author.is_empty() { used_authors.insert(a.last_author.clone()); }
+                for c in cats { used_categories.insert(c); }
+            }
+        }
+    }
+    picked
+}
+
 fn home_article_bullet(art: &Art, derived: &Derived) -> String {
     // タイトルをリンクとして出した直後に要約を続けるため、要約冒頭の
     // 「{タイトル}は」を落とす（例: 「富山県 — 富山県は…」の主語重なり対策。
@@ -491,9 +517,10 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     let normal: Vec<&Art> = scoped.iter().copied()
         .filter(|a| a.page_type == "article").collect();
     let edition_fallback = normal.is_empty();
-    let mut recent: Vec<&Art> = normal.clone();
-    recent.sort_by(|x, y| y.updated_at.cmp(&x.updated_at));
-    recent.truncate(5);
+    let mut recent_sorted: Vec<&Art> = normal.clone();
+    recent_sorted.sort_by(|x, y| y.updated_at.cmp(&x.updated_at));
+    // 同一著者・同一テーマの連続記事で埋まらないよう多様化してから5件にする
+    let recent: Vec<&Art> = home_diversify_recent(&recent_sorted, 5);
     let normal_categories: HashSet<String> = normal.iter()
         .flat_map(|a| home_category_names(a)).collect();
 
@@ -685,9 +712,25 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             }
         }
         for a in recent.iter().take(2) { push(Some(a), &mut featured_list, &mut seen); }
+        // ローテーション候補も、選り抜き本体と著者・カテゴリが重ならないものを
+        // 先に拾い、顔ぶれが偏らないようにする（候補が尽きたら従来どおり埋める）。
+        let mut pool_picks: Vec<&Art> = Vec::new();
         for i in 1..=pool.len() {
-            if featured_list.len() >= 4 { break; }
-            push(home_pick_daily(&pool, epoch_day + i as i64), &mut featured_list, &mut seen);
+            if let Some(a) = home_pick_daily(&pool, epoch_day + i as i64) {
+                if !pool_picks.iter().any(|p| p.id == a.id) { pool_picks.push(a); }
+            }
+        }
+        let featured_cats: HashSet<String> = home_category_names(featured).into_iter().collect();
+        for pass in 0..2 {
+            for a in &pool_picks {
+                if featured_list.len() >= 4 { break; }
+                if seen.contains(&a.id) { continue; }
+                let diverse = a.last_author != featured.last_author
+                    && home_category_names(a).iter().all(|c| !featured_cats.contains(c))
+                    && featured_list.iter().all(|p| p.last_author != a.last_author);
+                if pass == 0 && !diverse { continue; }
+                push(Some(a), &mut featured_list, &mut seen);
+            }
         }
         for a in &recent { push(Some(a), &mut featured_list, &mut seen); }
         let summary = home_excerpt(
@@ -744,16 +787,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             (false, "birth") => "Born",
             (false, _) => "Died",
         };
-        let body = if entries.is_empty() {
-            format!("<p class=\"home-empty\">{}</p>",
-                if l.ja { "この日の日付に触れた記事はまだありません。記事が増えれば自動でここに集まります。" }
-                else { "No articles mention this date yet. This will fill in automatically as articles are added." })
-        } else {
-            // 2分類表示: 歴史上のできごとと、今年のMuse界隈のできごと（運用記録）を分ける。
-            // 運用記録は「最近の更新」的な価値もあるため消さず、見出しを分けて出す。
-            let (muse_events, historical): (Vec<&Value>, Vec<&Value>) = entries.iter()
-                .partition(|e| e["year"].as_i64() == Some(jst_year as i64));
-            let render_items = |list: &[&Value], limit: usize| -> String {
+        // 運用記録（今年のMuse界隈のできごと）は歴史のできごとと同列にせず、
+        // 別のボックスとして分離して出す（フィードバック対応: 別枠化）。
+        let (muse_events, historical): (Vec<&Value>, Vec<&Value>) = entries.iter()
+            .partition(|e| e["year"].as_i64() == Some(jst_year as i64));
+        let render_items = |list: &[&Value], limit: usize| -> String {
                 let mut items = String::from("<ul class=\"home-otd-list\">");
                 for e in list.iter().take(limit) {
                     let text = e["text"].as_str().unwrap_or("");
@@ -782,25 +820,35 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
                 items.push_str("</ul>");
                 items
             };
+        let body = if historical.is_empty() {
+            format!("<p class=\"home-empty\">{}</p>",
+                if l.ja { "この日の日付に触れた記事はまだありません。記事が増えれば自動でここに集まります。" }
+                else { "No articles mention this date yet. This will fill in automatically as articles are added." })
+        } else {
             let mut body = String::new();
-            if !historical.is_empty() {
-                if !muse_events.is_empty() {
-                    body.push_str(&format!("<p class=\"home-otd-group\">{}</p>",
-                        if l.ja { "歴史のできごと" } else { "Historical events" }));
-                }
-                body.push_str(&render_items(&historical, 8));
-            }
             if !muse_events.is_empty() {
                 body.push_str(&format!("<p class=\"home-otd-group\">{}</p>",
-                    if l.ja { "Muse界隈のできごと（今年の運用記録）" }
-                    else { "In the Muse scene this year (operational log)" }));
-                body.push_str(&render_items(&muse_events, 4));
+                    if l.ja { "歴史のできごと" } else { "Historical events" }));
             }
+            body.push_str(&render_items(&historical, 8));
             body
         };
         let title = if l.ja { format!("今日は何の日 {date_label}") }
             else { format!("On this day — {date_label}") };
         out.push_str(&home_box("green", "calendar-days", &esc_html(&title), &body, None));
+        // 運用記録は「今日は何の日」とは別のボックスで出す（同列表示にしない）
+        if !muse_events.is_empty() {
+            let ops_title = if l.ja {
+                format!("Muse界隈のできごと（今年の運用記録） {date_label}")
+            } else {
+                format!("In the Muse scene this year (operational log) — {date_label}")
+            };
+            let ops_body = format!("<p class=\"home-otd-note\">{}</p>{}",
+                if l.ja { "これは歴史のできごとではなく、今年のMusepedia・Muse界隈の運用記録です。「今日は何の日」とは分けて表示しています。" }
+                else { "These are this year's operational records from Musepedia and the Muse scene, not historical events, and are shown separately from On this day." },
+                render_items(&muse_events, 4));
+            out.push_str(&home_box("purple", "clock", &esc_html(&ops_title), &ops_body, None));
+        }
     }
 
     // 新しい記事・最近の更新
@@ -893,8 +941,8 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         let body = format!("<p class=\"home-portals\">{links}</p>\
             <p class=\"home-portals-note\">{}</p>\
             <p class=\"home-portals-links\">{} {} {}{}</p>",
-            if l.ja { "件数は配下カテゴリを含む重複なしの実記事数です（1記事が複数カテゴリに属しても1件と数えます）。そのため各ポータルの件数の合計は全記事数とは一致しません。" }
-            else { "Counts are the number of distinct articles including subcategories (an article in several categories counts once), so portal counts do not add up to the total number of articles." },
+            if l.ja { "ポータルは記事の分類（分野ごとの入口）です。1つの記事が複数のポータルに属すことがあります。各ポータルの件数は、配下カテゴリも含めて重複なしで数えた実記事数です（1記事がそのポータルの中で複数カテゴリに属しても1件と数えます）。そのため、同じ記事が複数のポータルで数えられ、件数の合計は全記事数より多くなります。" }
+            else { "Portals are categories of articles (entry points by field), and one article can belong to several portals. Each count is the number of distinct articles including subcategories (an article in several categories within that portal counts once). The same article is therefore counted in multiple portals, so the counts add up to more than the total number of articles." },
             home_link(&home_wiki_href("特別:ポータル"),
                 if l.ja { "ポータル一覧" } else { "Portal list" }, ""),
             home_link(&home_wiki_href("特別:カテゴリ"), &esc_html(l.categories), ""),
@@ -915,6 +963,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             parts.push(home_title_link("Musepedia:編集ルール", "編集ルール", ""));
         }
         parts.push(home_link(&home_wiki_href("特別:参加方法"), &esc_html(l.join), ""));
+        // API・MCP の入口（フィードバック対応: トップに導線が無かった）
+        parts.push(home_link(&home_wiki_href("特別:参加方法"),
+            if l.ja { "APIドキュメント" } else { "API documentation" }, ""));
+        parts.push(format!("<a href=\"/mcp\" class=\"wiki-link\">{}</a>",
+            if l.ja { "MCP入口（/mcp）" } else { "MCP endpoint (/mcp)" }));
         if l.ja {
             parts.push(home_title_link("Musepedia:プロンプトインジェクション対策", "安全対策", ""));
         }
@@ -1049,7 +1102,8 @@ mod home_tests {
             &format!("== 概要 ==\n{long}\n1900年12月13日に何かが起きた。"));
         ja.updated_at = Utc::now();
         let en = art(2, "Mount Fuji", "en", &long);
-        let arts = vec![ja, en];
+        let ops = art(3, "運用メモ", "ja", "2026年12月13日にテスト運用を開始した。");
+        let arts = vec![ja, en, ops];
         let files = vec![json!({
             "filename": "Fuji.jpg", "caption": "富士山の写真",
             "description": "", "source_label": "Wikimedia Commons",
@@ -1073,6 +1127,9 @@ mod home_tests {
                        "選り抜き記事", "今日は何の日 12月13日", "1900年",
                        "新しい記事・最近の更新", "選り抜き画像", "富士山の写真",
                        "ポータル", "インフォメーション", "特別ページ", "参考サイト",
+                       "APIドキュメント", "MCP入口（/mcp）", "href=\"/mcp\"",
+                       "1つの記事が複数のポータルに属すことがあります",
+                       "Muse界隈のできごと（今年の運用記録） 12月13日",
                        "本サイトはMetaの公式サイトではありません",
                        "href=\"/wiki/", "home-box-blue", "<svg"] {
             assert!(ja_html.contains(needle), "missing {needle}: {ja_html}");
