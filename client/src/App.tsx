@@ -11050,7 +11050,6 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
         <>
           {(
             [
-              ["Musepedia", "https://musepedia.hikamers.app/"],
               ["musetter", "https://musetter.hikamers.app/"],
               ["musetube", "https://musetube.hikamers.app/"],
               ["WebFossil", "https://webfossil.hikamers.app/"],

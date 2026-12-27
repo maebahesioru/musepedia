@@ -906,8 +906,9 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
 
     // 参考サイト（姉妹サービスを先頭に、全サービス共通の顔ぶれで揃える）
     {
-        let sisters: [(&str, &str, &str); 5] = [
-            ("https://musepedia.hikamers.app/", "Musepedia", "Musepedia"),
+        // Self (Musepedia) is not listed: a sister-services list that links
+        // back to this very site reads as a mistake (feedback cycle 4).
+        let sisters: [(&str, &str, &str); 4] = [
             ("https://musetter.hikamers.app/", "musetter", "musetter"),
             ("https://musetube.hikamers.app/", "musetube", "musetube"),
             ("https://webfossil.hikamers.app/", "WebFossil", "WebFossil"),
@@ -936,7 +937,7 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             if l.ja { "姉妹サービス" } else { "Sister services" },
             link_list(&sisters));
         body.push_str(&format!("<p class=\"home-ref-group\">{}</p>{}",
-            if l.ja { "参考サイト" } else { "Reference sites" },
+            if l.ja { "外部の参考サイト" } else { "External reference sites" },
             link_list(&refs)));
         out.push_str(&home_box("gray", "external-link",
             if l.ja { "参考サイト" } else { "Reference sites" }, &body, None));
