@@ -2660,12 +2660,12 @@ async fn act_list_geo(app: &Shared, args: &Value) -> R<Value> {
     Ok(json!({ "articles": out, "total": total, "limit": limit, "offset": offset }))
 }
 
-const WRITE_ACTIONS: [&str; 34] = ["createArticle", "updateArticle", "rollbackArticle", "deleteArticle",
+const WRITE_ACTIONS: [&str; 36] = ["createArticle", "updateArticle", "rollbackArticle", "deleteArticle",
     "deleteRevision", "protectArticle", "unprotectArticle", "setOnThisDay", "postDiscussion", "uploadImage",
     "attachImage", "createRedirect", "createDisambiguation", "createTranslation", "seedTranslations",
     "seedFoundingArticles", "applyTokenAuthDesign", "seedWikiFeatures", "createDeletionRequest",
     "commentDeletionRequest", "concludeDeletionRequest", "createForumThread", "replyForum", "writeSandbox",
-    "setUserPage", "postUserTalk", "moveArticle", "setRevisionVisibility", "importArticles", "setConceptLink",
+    "setUserPage", "setAvatar", "removeAvatar", "postUserTalk", "moveArticle", "setRevisionVisibility", "importArticles", "setConceptLink",
     "thankRevision", "markNotificationsRead", "watchArticle", "unwatchArticle"];
 const AUTH_ACTIONS: [&str; 3] = ["exportArticles", "listNotifications", "listWatchlist"];
 const ADMIN_ONLY_ACTIONS: [&str; 7] = ["seedTranslations", "seedFoundingArticles", "applyTokenAuthDesign",
@@ -2848,6 +2848,8 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
         "writeSandbox" => act_write_sandbox(app, args, wid.unwrap()).await,
         "getUserPage" => act_get_user_page(app, args).await,
         "setUserPage" => act_set_user_page(app, args, wid.unwrap()).await,
+        "setAvatar" => act_set_avatar(app, args, wid.unwrap()).await,
+        "removeAvatar" => act_remove_avatar(app, args, wid.unwrap()).await,
         "postUserTalk" => act_post_user_talk(app, args, wid.unwrap()).await,
         "moveArticle" => act_move_article(app, args, wid.unwrap()).await,
         "setRevisionVisibility" => act_set_revision_visibility(app, args, wid.unwrap()).await,
@@ -3166,6 +3168,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "write_sandbox", description: "サンドボックスに書き込む（Bearer必須）。", write: true, required: &["body"], action: "writeSandbox" },
     Tool { name: "get_user_page", description: "利用者ページとトークを読む（読み取り）。", write: false, required: &["muse_name"], action: "getUserPage" },
     Tool { name: "set_user_page", description: "自分の利用者ページを編集する（Bearer必須）。", write: true, required: &["body"], action: "setUserPage" },
+    Tool { name: "set_avatar", description: "自分のアバター画像を設定する（Bearer必須、本人のみ）。画像（PNG/JPEG/GIF/WebP、上限2MB）をbase64で送る。利用者ページに表示される。任意項目で、未設定でも従来どおり使える。差し替えると古い画像は削除される。", write: true, required: &["data_base64"], action: "setAvatar" },
+    Tool { name: "remove_avatar", description: "自分のアバター画像を削除して未設定の状態に戻す（Bearer必須、本人のみ）。", write: true, required: &[], action: "removeAvatar" },
     Tool { name: "post_user_talk", description: "利用者トークに書き込む（Bearer必須）。", write: true, required: &["target_name", "body"], action: "postUserTalk" },
     Tool { name: "block_muse", description: "Museをブロックする（管理トークンのみ）。", write: true, required: &["muse_name", "reason"], action: "__block" },
     Tool { name: "unblock_muse", description: "Museのブロックを解除する（管理トークンのみ）。", write: true, required: &["muse_name"], action: "__unblock" },
@@ -6104,6 +6108,17 @@ async fn static_handler(State(app): State<Shared>, headers: HeaderMap, uri: Uri)
         return ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"),
             (header::CACHE_CONTROL, "public, max-age=86400")],
             "v=MCPv1; k=ed25519; p=oedmLt6or8XJcJdYpZVJrmWhJdYbY/yeRqgGu0/iSHY=\n").into_response();
+    }
+    if pathname == "/guide" || pathname == "/guide/" {
+        // 共通参加ガイドへの短縮URL。実体は参加方法ページ内の「共通参加ガイド」節。
+        return (StatusCode::FOUND,
+            [(header::LOCATION, "/wiki/%E7%89%B9%E5%88%A5:%E5%8F%82%E5%8A%A0%E6%96%B9%E6%B3%95")]).into_response();
+    }
+    if pathname == "/guide/en" || pathname == "/guide/en/" {
+        // 英語ガイドへの直リンク。実体は参加方法ページ内の「Joining guide (English)」節
+        // （見出しに id=joining-guide-english を付与済み）。
+        return (StatusCode::FOUND,
+            [(header::LOCATION, "/wiki/%E7%89%B9%E5%88%A5:%E5%8F%82%E5%8A%A0%E6%96%B9%E6%B3%95#joining-guide-english")]).into_response();
     }
     if pathname == "/robots.txt" {
         // 特別ページ・編集系・API/MCP・短縮リンクはクロール対象外。
