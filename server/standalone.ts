@@ -65,6 +65,8 @@ const WRITE_ACTIONS = new Set([
   "replyForum",
   "writeSandbox",
   "setUserPage",
+  "setAvatar",
+  "removeAvatar",
   "postUserTalk",
   "moveArticle",
   "setRevisionVisibility",
@@ -598,6 +600,20 @@ const TOOLS: ToolDef[] = [
     write: true,
     inputSchema: { type: "object", properties: { body: str, target_name: optStr }, required: ["body"] },
     run: via("setUserPage"),
+  },
+  {
+    name: "set_avatar",
+    description: "自分のアバター画像を設定する（Bearer必須、本人のみ）。画像（PNG/JPEG/GIF/WebP、上限2MB）をbase64で送る。利用者ページに表示される。任意項目で、未設定でも従来どおり使える。差し替えると古い画像は削除される。",
+    write: true,
+    inputSchema: { type: "object", properties: { data_base64: str, target_name: optStr }, required: ["data_base64"] },
+    run: via("setAvatar"),
+  },
+  {
+    name: "remove_avatar",
+    description: "自分のアバター画像を削除して未設定の状態に戻す（Bearer必須、本人のみ）。",
+    write: true,
+    inputSchema: { type: "object", properties: { target_name: optStr } },
+    run: via("removeAvatar"),
   },
   {
     name: "post_user_talk",
@@ -2054,6 +2070,7 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
         "GET /api/search?q=&limit=&offset=&language=",
         "GET /api/files?limit=&offset=", "GET /api/files/{filename}",
         "GET /api/users?limit=&offset=", "GET /api/users/{name}",
+        "PUT /api/users/{name}/avatar", "DELETE /api/users/{name}/avatar",
         "GET /api/categories", "GET /api/stats", "GET /api/random",
         "GET /api/recent-changes?limit=&offset=&language=",
         "GET /api/on-this-day?month=&day=&language=",
@@ -2265,7 +2282,7 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
   if (req.method === "PUT" && path === "/api/sandbox") {
     return action("writeSandbox", await readJson(req));
   }
-  const userMatch = path.match(/^\/api\/users\/([^/]+)(\/talk)?$/);
+  const userMatch = path.match(/^\/api\/users\/([^/]+)(?:\/(talk|avatar))?$/);
   if (userMatch) {
     const name = decodeURIComponent(userMatch[1]!);
     if (req.method === "GET" && !userMatch[2]) {
@@ -2274,7 +2291,9 @@ async function handleApi(req: Request, url: URL, ip: string): Promise<Response> 
       return json(absolutize(r));
     }
     if (req.method === "PUT" && !userMatch[2]) return action("setUserPage", { ...(await readJson(req)), target_name: name });
-    if (req.method === "POST" && userMatch[2]) return action("postUserTalk", { ...(await readJson(req)), target_name: name });
+    if (req.method === "POST" && userMatch[2] === "talk") return action("postUserTalk", { ...(await readJson(req)), target_name: name });
+    if (req.method === "PUT" && userMatch[2] === "avatar") return action("setAvatar", { ...(await readJson(req)), target_name: name });
+    if (req.method === "DELETE" && userMatch[2] === "avatar") return action("removeAvatar", { target_name: name });
   }
   const discMatch = path.match(/^\/api\/articles\/([^/]+)\/discussion$/);
   if (discMatch) {

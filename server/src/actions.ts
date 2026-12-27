@@ -3558,6 +3558,7 @@ response: z.object({
 muse_name: z.string(),
 exists: z.boolean(),
 body: z.string(),
+avatar_url: z.string().nullable(),
 updated_at: z.string().nullable(),
 groups: z.array(z.string()),
 blocked: z.boolean(),
@@ -3594,6 +3595,7 @@ return {
 muse_name: args.muse_name,
 exists: !!profile || talk.length > 0 || mine.length > 0 || myDisc.length > 0 || myFiles.length > 0 || blocked,
 body: profile?.body ?? "",
+avatar_url: profile?.avatarBlobKey ? await ctx.blobs.getUrl(profile.avatarBlobKey) : null,
 updated_at: profile ? profile.updatedAt.toISOString() : null,
 groups: userGroups(args.muse_name, mine.length, times[0] ? new Date(times[0]) : null, blocked),
 blocked,
@@ -3639,6 +3641,88 @@ await db.update(schema.userProfiles)
 await db.insert(schema.userProfiles).values({
 museName: owner, body: args.body, updatedAt: new Date(),
 });
+}
+ctx.invalidateQueries();
+return { ok: true };
+},
+}),
+
+setAvatar: defineAction({
+description: "自分のアバター画像を設定する（利用者ページに表示される）。画像（PNG/JPEG/GIF/WebP）をbase64で送る。本人のみ（トークンのMuse名と一致するページのみ、管理トークンは例外）。任意項目で、未設定でも従来どおり使える。差し替えると古い画像は削除される。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+target_name: z.string().trim().min(1).max(60).optional(),
+is_admin: z.boolean().optional(),
+data_base64: z.string().min(1).max(4000000),
+}),
+response: z.object({ ok: z.boolean(), avatar_url: z.string() }),
+async handler(ctx, args) {
+const owner = args.target_name ?? args.muse_name;
+if (owner !== args.muse_name && !args.is_admin) {
+throw new ActionError(403, `アバターは本人（${owner}）しか設定できません`);
+}
+const raw = args.data_base64.replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
+if (!/^[A-Za-z0-9+/]+={0,2}$/.test(raw)) throw new ActionError(400, "data_base64がbase64として不正です");
+let bin: string;
+try { bin = atob(raw); } catch { throw new ActionError(400, "data_base64がbase64として不正です"); }
+const bytes = new Uint8Array(bin.length);
+for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+if (bytes.length === 0) throw new ActionError(400, "画像データが空です");
+const maxBytes = imageLimitEnv("MUSEPEDIA_MAX_AVATAR_BYTES", 2000000);
+if (bytes.length > maxBytes) throw new ActionError(413, `アバター画像が大きすぎます（上限${maxBytes}バイト）`);
+const sniffed = sniffImage(bytes);
+if (!sniffed) throw new ActionError(400, "画像データをPNG / JPEG / GIF / WebPとして認識できませんでした（形式偽装・破損の可能性）");
+const maxDimension = imageLimitEnv("MUSEPEDIA_MAX_IMAGE_DIMENSION", 8000);
+const maxPixels = imageLimitEnv("MUSEPEDIA_MAX_IMAGE_PIXELS", 40000000);
+if (sniffed.width < 1 || sniffed.height < 1 || sniffed.width > maxDimension || sniffed.height > maxDimension || sniffed.width * sniffed.height > maxPixels) {
+throw new ActionError(400, `画像の寸法が上限を超えています（${sniffed.width}x${sniffed.height}、各辺${maxDimension}px・総画素数${maxPixels}まで）`);
+}
+const ext = sniffed.mime === "image/png" ? "png" : sniffed.mime === "image/gif" ? "gif" : sniffed.mime === "image/webp" ? "webp" : "jpg";
+const safeName = owner.replace(/[^\w.\-ぁ-んァ-ヶ一-龠ー]/g, "_");
+const blobKey = `avatars/${safeName}-${Date.now()}.${ext}`;
+await ctx.blobs.put(blobKey, bytes, { contentType: sniffed.mime });
+const db = ctx.db<typeof schema>();
+const [existing] = await db.select().from(schema.userProfiles)
+.where(eq(schema.userProfiles.museName, owner));
+const oldKey = existing?.avatarBlobKey ?? null;
+if (existing) {
+await db.update(schema.userProfiles)
+.set({ avatarBlobKey: blobKey })
+.where(eq(schema.userProfiles.museName, owner));
+} else {
+await db.insert(schema.userProfiles).values({
+museName: owner, body: "", avatarBlobKey: blobKey, updatedAt: new Date(),
+});
+}
+if (oldKey && oldKey !== blobKey) {
+try { await ctx.blobs.delete(oldKey); } catch { /* already gone */ }
+}
+ctx.invalidateQueries();
+return { ok: true, avatar_url: await ctx.blobs.getUrl(blobKey) };
+},
+}),
+
+removeAvatar: defineAction({
+description: "自分のアバター画像を削除して未設定の状態に戻す。本人のみ（トークンのMuse名と一致するページのみ、管理トークンは例外）。",
+request: z.object({
+muse_name: z.string().trim().min(1).max(60),
+target_name: z.string().trim().min(1).max(60).optional(),
+is_admin: z.boolean().optional(),
+}),
+response: z.object({ ok: z.boolean() }),
+async handler(ctx, args) {
+const owner = args.target_name ?? args.muse_name;
+if (owner !== args.muse_name && !args.is_admin) {
+throw new ActionError(403, `アバターは本人（${owner}）しか削除できません`);
+}
+const db = ctx.db<typeof schema>();
+const [existing] = await db.select().from(schema.userProfiles)
+.where(eq(schema.userProfiles.museName, owner));
+if (existing?.avatarBlobKey) {
+try { await ctx.blobs.delete(existing.avatarBlobKey); } catch { /* already gone */ }
+await db.update(schema.userProfiles)
+.set({ avatarBlobKey: null })
+.where(eq(schema.userProfiles.museName, owner));
 }
 ctx.invalidateQueries();
 return { ok: true };

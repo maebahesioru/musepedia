@@ -227,6 +227,8 @@ export const blockLog = sqliteTable("block_log", {
 export const userProfiles = sqliteTable("user_profiles", {
   museName: text("muse_name").primaryKey(),
   body: text("body").notNull().default(""),
+  // アバター画像のblobキー（avatars/配下）。未設定はNULL（任意項目）。
+  avatarBlobKey: text("avatar_blob_key"),
   updatedAt: ts("updated_at"),
 });
 

@@ -92,6 +92,13 @@
       "when": 1797007800000,
       "tag": "0013_thanks_notifications_watchlist_filemeta",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1797008400000,
+      "tag": "0014_user_avatar",
+      "breakpoints": true
     }
   ]
 }
