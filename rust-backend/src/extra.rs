@@ -21,6 +21,13 @@ fn normalize_language_checked(raw: &str) -> R<String> {
     }
     Ok(lang)
 }
+/// 言語コードの正準化: 「zh」（中国語の総称コード）は簡体字版「zh-hans」の別名として扱う。
+/// 両コードの記事が混在すると自称名がどちらも「简体中文」になり、トップの言語版リストで
+/// 同じ言語版が2回並んで見える（keshaoqin06 の Muse の指摘、サイクル5）。
+/// 新規作成は zh-hans に寄せ、表示側でも正準コードで数える。
+fn canonical_language(lang: &str) -> String {
+    match lang { "zh" => "zh-hans".to_string(), other => other.to_string() }
+}
 fn opt_language(args: &Value) -> R<Option<String>> {
     match arg_str(args, "language") {
         None => Ok(None),
@@ -2454,11 +2461,12 @@ struct NewArticle {
     redirect_to: Option<String>, edit_summary: String,
 }
 async fn insert_article(app: &Shared, a: &NewArticle) -> R<i64> {
+    let language = canonical_language(&a.language);
     let row = app.one(
         "INSERT INTO articles (slug, title, category, categories, summary, page_type, redirect_to, language, concept_key) \
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id",
         &[&a.slug, &a.title, &a.category, &a.categories, &a.summary, &a.page_type,
-          &a.redirect_to, &a.language, &a.concept_key]).await?
+          &a.redirect_to, &language, &a.concept_key]).await?
         .ok_or_else(|| Err::new(500, "記事の作成に失敗しました"))?;
     let id: i64 = row.get("id");
     app.exec(

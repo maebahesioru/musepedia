@@ -514,16 +514,19 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         if let Some(uploader) = f["uploader"].as_str() { editors.insert(uploader.to_string()); }
     }
     // 記事のある言語版の数（「333言語」表示の実態: 選択できる言語コード数とは別）
+    // zh と zh-hans は同じ簡体字版として数える（自称名がどちらも「简体中文」で、
+    // 別々に数えると言語版リストに同じ版が2回並ぶため）。
     let edition_count = {
-        let mut langs: HashSet<&str> = HashSet::new();
-        for a in arts { if a.page_type == "article" { langs.insert(a.language.as_str()); } }
+        let mut langs: HashSet<String> = HashSet::new();
+        for a in arts { if a.page_type == "article" { langs.insert(canonical_language(&a.language)); } }
         langs.len()
     };
     let edition_langs: Vec<String> = {
         let mut langs: Vec<String> = Vec::new();
         for a in arts {
-            if a.page_type == "article" && !langs.contains(&a.language) {
-                langs.push(a.language.clone());
+            let code = canonical_language(&a.language);
+            if a.page_type == "article" && !langs.contains(&code) {
+                langs.push(code);
             }
         }
         langs.sort_by(|x, y| (x != "ja").cmp(&(y != "ja")).then(x.cmp(y)));

@@ -1636,7 +1636,7 @@ async fn refresh_home(app: &Shared) -> R<Arc<HomeEntry>> {
     let entry = tokio::task::spawn_blocking(move || {
         let arts = &snap.arts;
         let derived = &snap.derived;
-        let languages: HashSet<&str> = arts.iter().map(|a| a.language.as_str()).collect();
+        let languages: HashSet<String> = arts.iter().map(|a| canonical_language(&a.language)).collect();
         // 描画一本化: メインページ完成HTMLフラグメント（言語別）。
         // React は home_html[lang] をそのまま描画し、ja は html にも複製する。
         let home_html = render_home_fragments(
@@ -2152,7 +2152,7 @@ async fn act_create_article(app: &Shared, args: &Value, id: &Identity) -> R<Valu
     let body_raw = req_str(args, "body", 1, 30_000)?;
     let sources = parse_sources_arg(args)?;
     let language = match arg_str(args, "language") {
-        Some(raw) => normalize_language_checked(&raw)?,
+        Some(raw) => canonical_language(&normalize_language_checked(&raw)?),
         None => "ja".to_string(),
     };
     let actor = id.actor();
