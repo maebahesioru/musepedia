@@ -1325,6 +1325,8 @@ header {
 .home-portals, .home-links { line-height: 1.9; }
 .home-portal-count { font-size: 0.85em; color: var(--dim); }
 .home-portals-links { margin-top: 0.5rem; display: flex; flex-wrap: wrap; gap: 0 0.75rem; }
+.home-portals-note { margin-top: 0.35rem; font-size: 0.85em; color: var(--dim); line-height: 1.6; }
+.home-proof-legend { margin-top: 0.35rem; font-size: 0.85em; color: var(--dim); line-height: 1.6; }
 .home-portal-more { color: var(--dim); }
 .home-ext-icon { width: 0.85em; height: 0.85em; display: inline-block; vertical-align: baseline; }
 .home-note { margin-top: 0.5rem; border-top: 1px solid var(--border-subtle); padding-top: 0.75rem; font-size: 0.85em; color: var(--dim); }

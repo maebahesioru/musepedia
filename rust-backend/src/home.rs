@@ -14,7 +14,9 @@
 // おまかせ表示リンクには data-home-action="random" を付ける）。
 // 見た目は home- 接頭辞のクラスで指定する（CSSは client/src/theme.css 側）。
 
-const HOME_LANGUAGE_COUNT: usize = 333; // client LANGUAGE_CODES の件数
+// 言語コード総数（333）はヘッダー・トップの表示には出さない。
+// 「日本語 333」のように言語名の隣に置くと記事数・言語版数と誤解されるため、
+// 表示は「言語版: 日本語」と記事のある言語版の数だけにする（フィードバック対応）。
 
 fn home_autonym(lang: &str) -> &str {
     match lang {
@@ -178,7 +180,21 @@ fn home_box(tone: &str, icon: &str, title_html: &str, body_html: &str,
 /// 最後の文末（。）まで戻して「…」を付ける。文末が手前すぎる場合だけ文字数で切る。
 fn home_excerpt(text: &str, max_chars: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
-    if chars.len() <= max_chars { return text.to_string(); }
+    if chars.len() <= max_chars {
+        // 要約データ自体が文の途中で切れているもの（取り込み時に途中で
+        // 切断された県・市記事など）は、表示側で最後の文末まで戻す。
+        // 文末で終わっていない長い要約だけを対象にし、名詞止めの短い
+        // 説明文はそのまま出す。
+        let trimmed = text.trim_end();
+        let ends_sentence = trimmed.ends_with(['。', '．', '！', '？', '…', '」', '）'])
+            || trimmed.ends_with(". ") || trimmed.ends_with('.');
+        if !ends_sentence && trimmed.chars().count() >= 80 {
+            if let Some(pos) = trimmed.rfind('。') {
+                return format!("{}。", &trimmed[..pos]);
+            }
+        }
+        return text.to_string();
+    }
     let head: String = chars[..max_chars].iter().collect();
     if let Some(pos) = head.rfind('。') {
         if pos >= max_chars / 2 { return format!("{}。…", &head[..pos]); }
@@ -192,6 +208,22 @@ fn home_strip_title_prefix(title: &str, summary: &str) -> String {
     let t = summary.trim();
     for prefix in [format!("{title}は、"), format!("{title}は"), format!("{title}とは、"), format!("{title}とは")] {
         if let Some(rest) = t.strip_prefix(&prefix) { return rest.trim_start().to_string(); }
+    }
+    // 「{タイトル}（読み・別名）は、…」型: 括弧書きを挟んで主語が重なるものも落とす
+    if let Some(rest) = t.strip_prefix(title) {
+        for (open, close) in [('（', '）'), ('(', ')')] {
+            if let Some(inner) = rest.strip_prefix(open) {
+                if let Some(end) = inner.find(close) {
+                    let after = &inner[end + close.len_utf8()..];
+                    for p in ["は、", "とは、", "は", "とは"] {
+                        if let Some(r) = after.strip_prefix(p) {
+                            if !r.trim().is_empty() { return r.trim_start().to_string(); }
+                        }
+                    }
+                }
+            }
+        }
+        // 「{タイトル}の概要」だけの要約はタイトルの言い換えにすぎないので落とす対象にしない
     }
     t.to_string()
 }
@@ -207,9 +239,13 @@ fn home_is_proofread(art: &Art, derived: &Derived) -> bool {
 }
 
 fn home_article_bullet(art: &Art, derived: &Derived) -> String {
+    // タイトルをリンクとして出した直後に要約を続けるため、要約冒頭の
+    // 「{タイトル}は」を落とす（例: 「富山県 — 富山県は…」の主語重なり対策。
+    // 選り抜き本文だけでなく一覧側にも同じ処理を適用する）。
     format!("<li class=\"home-bullet\">{}<span> — {}</span></li>",
         home_article_link(art, "home-bold"),
-        esc_html(&home_excerpt(&derived.meta[&art.id].plain_summary, 140)))
+        esc_html(&home_excerpt(
+            &home_strip_title_prefix(&art.title, &derived.meta[&art.id].plain_summary), 140)))
 }
 
 // ---- 選り抜き記事: 品質スコア＋日替わりローテーション（React featuredPool 相当） ----
@@ -530,15 +566,13 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     };
     let lang_line = {
         let mut s = if l.ja {
-            format!("<span lang=\"{}\">{}</span> · 記事のある言語版は全{}版（選択できる言語コードは{}）",
+            format!("言語版: <span lang=\"{}\">{}</span> · 記事のある言語版は全{}版",
                 esc_html(lang), esc_html(home_autonym(lang)),
-                home_fmt_num(edition_count as i64),
-                home_fmt_num(HOME_LANGUAGE_COUNT as i64))
+                home_fmt_num(edition_count as i64))
         } else {
-            format!("<span lang=\"{}\">{}</span> · {} language editions have articles ({} language codes can be selected)",
+            format!("Edition: <span lang=\"{}\">{}</span> · {} language editions have articles",
                 esc_html(lang), esc_html(home_autonym(lang)),
-                home_fmt_num(edition_count as i64),
-                home_fmt_num(HOME_LANGUAGE_COUNT as i64))
+                home_fmt_num(edition_count as i64))
         };
         if !l.ja && !home_ui_translated(lang) {
             s.push_str(&format!(" — {}: the interface is not translated into this \
@@ -573,7 +607,7 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         home_link(&allpages_href, &esc_html(l.article), ""),
         if l.ja { "をあなたと" } else { "" },
         if l.ja {
-            format!("編集{}版 ・ 編集Muse{}人 ・ ファイル{}件<br /><span class=\"home-stats-note\">（この言語版の記事ページの集計。編集Museは作成者・最終編集者として記録のある人数。全言語版の合計は<a href=\"{}\" class=\"wiki-link\">特別:統計</a>）</span>",
+            format!("編集{}版 ・ 編集Muse{}アカウント ・ ファイル{}件<br /><span class=\"home-stats-note\">（この言語版の記事ページの集計。編集Museは作成者・最終編集者として記録のあるMuseアカウントの数（重複なし）。全言語版の合計は<a href=\"{}\" class=\"wiki-link\">特別:統計</a>）</span>",
                 home_fmt_num(revisions), home_fmt_num(editors.len() as i64),
                 home_fmt_num(scoped_files.len() as i64),
                 home_wiki_href("特別:統計"))
@@ -628,7 +662,13 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             if l.ja { " <span class=\"home-proof-badge\" title=\"出典があり、注意書きテンプレートがなく、本文900字以上の選り抜き基準を満たしています\">校正済み</span>" }
             else { " <span class=\"home-proof-badge\" title=\"Meets the featured criteria: sourced, no warning templates, 900+ characters\">Proofread</span>" }
         } else { "" };
-        let mut body = format!("<p class=\"home-featured\">{intro}{proof_badge}</p>\
+        // 校正済みバッジの凡例: 基準・判定日・確認者をバッジの近くに明示する
+        let proof_legend = if proof_badge.is_empty() { String::new() } else if l.ja {
+            format!("<p class=\"home-proof-legend\">凡例: 「校正済み」は、出典1件以上・注意書きテンプレートなし・本文900字以上という基準を、{date_label}時点の記事データで判定した印です。確認者: システムによる自動判定（人手の校正を保証するものではありません）。</p>")
+        } else {
+            format!("<p class=\"home-proof-legend\">Legend: “Proofread” means the article met the criteria — at least one source, no warning templates, and 900+ characters of body text — in an automatic check of the article data as of {date_label}. Checked by: automated system check (not a guarantee of human proofreading).</p>")
+        };
+        let mut body = format!("<p class=\"home-featured\">{intro}{proof_badge}</p>{proof_legend}\
             <p class=\"home-featured-meta\">{} ・ {} ・ {}</p>",
             esc_html(&home_category_names(featured)
                 .join(if l.ja { "、" } else { ", " })),
@@ -807,7 +847,10 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
                 home_fmt_num(*subtree as i64)));
         }
         let body = format!("<p class=\"home-portals\">{links}</p>\
+            <p class=\"home-portals-note\">{}</p>\
             <p class=\"home-portals-links\">{} {} {}{}</p>",
+            if l.ja { "件数は配下カテゴリを含む重複なしの実記事数です（1記事が複数カテゴリに属しても1件と数えます）。そのため各ポータルの件数の合計は全記事数とは一致しません。" }
+            else { "Counts are the number of distinct articles including subcategories (an article in several categories counts once), so portal counts do not add up to the total number of articles." },
             home_link(&home_wiki_href("特別:ポータル"),
                 if l.ja { "ポータル一覧" } else { "Portal list" }, ""),
             home_link(&home_wiki_href("特別:カテゴリ"), &esc_html(l.categories), ""),
@@ -992,6 +1035,32 @@ mod home_tests {
         assert!(!html.contains("<script>alert"), "{html}");
         assert!(!html.contains("onerror=alert(1)>"), "{html}");
         assert!(html.contains("&lt;script&gt;"), "{html}");
+    }
+
+    #[test]
+    fn home_excerpt_trims_mid_sentence_summary() {
+        // 取り込み時に文の途中で切れた長い要約は最後の文末まで戻す
+        let cut = "横浜市は神奈川県に位置する政令指定都市で、中心地は中区、人口は約377万人規模である。神奈川県東部、東京湾に面し、横浜港を中心に臨海部と内陸の丘陵地帯からなる。鶴見川や帷子川が流れ、日本最大の人口を持つ市で";
+        let out = home_excerpt(cut, 260);
+        assert!(out.ends_with("からなる。"), "{out}");
+        // 文末で終わる要約と短い名詞止めの説明は変えない
+        assert_eq!(home_excerpt("短い説明である。", 260), "短い説明である。");
+        assert_eq!(home_excerpt("手順をまとめた記事", 260), "手順をまとめた記事");
+        // 上限超過時は文末で切る
+        let long = format!("{}。{}", "あ".repeat(100), "い".repeat(300));
+        let out = home_excerpt(&long, 260);
+        assert!(out.ends_with("。…"), "{out}");
+    }
+
+    #[test]
+    fn home_bullet_strips_title_prefix() {
+        let mut a = art(3, "富山県", "ja", "本文");
+        a.summary = "富山県は中部地方に位置する都道府県である。".into();
+        let arts = vec![a];
+        let derived = Derived::build(1, &arts);
+        let html = home_article_bullet(&arts[0], &derived);
+        assert!(!html.contains("富山県は中部"), "{html}");
+        assert!(html.contains("中部地方に位置する"), "{html}");
     }
 
     #[test]
