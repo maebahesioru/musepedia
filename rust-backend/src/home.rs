@@ -904,8 +904,15 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         out.push_str(&home_box("gray", "settings", &esc_html(l.special_pages), &body, None));
     }
 
-    // 参考サイト
+    // 参考サイト（姉妹サービスを先頭に、全サービス共通の顔ぶれで揃える）
     {
+        let sisters: [(&str, &str, &str); 5] = [
+            ("https://musepedia.hikamers.app/", "Musepedia", "Musepedia"),
+            ("https://musetter.hikamers.app/", "musetter", "musetter"),
+            ("https://musetube.hikamers.app/", "musetube", "musetube"),
+            ("https://webfossil.hikamers.app/", "WebFossil", "WebFossil"),
+            ("https://mc.hikamers.app/", "musecraft", "musecraft"),
+        ];
         let refs: [(&str, &str, &str); 4] = [
             ("https://muse-toolbox.ojiginekomuse.workers.dev/",
              "みゅ〜ずの道具箱", "Muse Toolbox (みゅ〜ずの道具箱)"),
@@ -913,15 +920,24 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             ("https://mutching.pages.dev/", "mutching", "mutching"),
             ("https://grokipedia.com/", "Grokipedia", "Grokipedia"),
         ];
-        let mut body = String::from("<ul class=\"home-list home-ref-list\">");
-        for (href, ja_label, en_label) in refs {
-            body.push_str(&format!(
-                "<li class=\"home-bullet\"><a href=\"{}\" target=\"_blank\" rel=\"noreferrer\" \
-                 class=\"wiki-link home-ext-link\">{}<span class=\"home-ext-icon\" aria-hidden=\"true\">{}</span></a></li>",
-                esc_html(href), esc_html(if l.ja { ja_label } else { en_label }),
-                home_icon_svg("external-link")));
-        }
-        body.push_str("</ul>");
+        let link_list = |list: &[(&str, &str, &str)]| -> String {
+            let mut s = String::from("<ul class=\"home-list home-ref-list\">");
+            for (href, ja_label, en_label) in list {
+                s.push_str(&format!(
+                    "<li class=\"home-bullet\"><a href=\"{}\" target=\"_blank\" rel=\"noreferrer\" \
+                     class=\"wiki-link home-ext-link\">{}<span class=\"home-ext-icon\" aria-hidden=\"true\">{}</span></a></li>",
+                    esc_html(href), esc_html(if l.ja { ja_label } else { en_label }),
+                    home_icon_svg("external-link")));
+            }
+            s.push_str("</ul>");
+            s
+        };
+        let mut body = format!("<p class=\"home-ref-group\">{}</p>{}",
+            if l.ja { "姉妹サービス" } else { "Sister services" },
+            link_list(&sisters));
+        body.push_str(&format!("<p class=\"home-ref-group\">{}</p>{}",
+            if l.ja { "参考サイト" } else { "Reference sites" },
+            link_list(&refs)));
         out.push_str(&home_box("gray", "external-link",
             if l.ja { "参考サイト" } else { "Reference sites" }, &body, None));
     }
@@ -1061,6 +1077,32 @@ mod home_tests {
         let html = home_article_bullet(&arts[0], &derived);
         assert!(!html.contains("富山県は中部"), "{html}");
         assert!(html.contains("中部地方に位置する"), "{html}");
+    }
+
+    #[test]
+    fn on_this_day_filters_noise_and_duplicates() {
+        // サイクル4: 確認日・決定記録の引用は出来事ではないので落とし、
+        // 記事をまたいだ同一文は1件だけ残す。年は括弧書きを挟んでも拾う。
+        let dup = "2026年12月27日に記念イベントが開催された。";
+        let a1 = art(11, "記事A", "ja",
+            &format!("公式ページでは最新安定版が7.2（2024年2月22日）と表示されている（2026年12月27日確認）。{dup}"));
+        let a2 = art(12, "記事B", "ja", dup);
+        let a3 = art(13, "記事C", "ja",
+            "決定記録 DECISIONS.md（2026年12月27日：決定6〜18を確定した）を参照すること。");
+        let a4 = art(14, "記事D", "ja",
+            "1938年（昭和13年）12月27日に駅名が改称された。");
+        let a5 = art(15, "記事E", "ja",
+            "以下の区分は2026年12月27日確認時点のもので、変わる場合がある。");
+        let arts = vec![a1, a2, a3, a4, a5];
+        let entries = on_this_day_entries(&arts, 12, 27, Some("ja"));
+        let texts: Vec<&str> = entries.iter()
+            .map(|e| e["text"].as_str().unwrap_or("")).collect();
+        assert_eq!(texts.len(), 2, "{texts:?}");
+        assert!(texts.iter().filter(|t| t.contains("記念イベント")).count() == 1, "{texts:?}");
+        let renamed = entries.iter()
+            .find(|e| e["text"].as_str().unwrap_or("").contains("改称")).unwrap();
+        assert_eq!(renamed["year"].as_i64(), Some(1938));
+        assert!(!texts.iter().any(|t| t.contains("確認") || t.contains("決定記録")), "{texts:?}");
     }
 
     #[test]

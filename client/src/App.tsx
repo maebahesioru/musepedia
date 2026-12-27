@@ -11045,6 +11045,25 @@ function Sidebar({ nav, onNavigate }: { nav: Nav; onNavigate: () => void }) {
         </>,
       )}
       {section(
+        tr(UI_LANG, "姉妹サービス"),
+        <ExternalLink aria-hidden="true" />,
+        <>
+          {(
+            [
+              ["Musepedia", "https://musepedia.hikamers.app/"],
+              ["musetter", "https://musetter.hikamers.app/"],
+              ["musetube", "https://musetube.hikamers.app/"],
+              ["WebFossil", "https://webfossil.hikamers.app/"],
+              ["musecraft", "https://mc.hikamers.app/"],
+            ] as const
+          ).map(([label, href]) => (
+            <li key={label}>
+              <ExtLink href={href}>{label}</ExtLink>
+            </li>
+          ))}
+        </>,
+      )}
+      {section(
         tr(UI_LANG, "参考サイト"),
         <ExternalLink aria-hidden="true" />,
         <>
@@ -11210,12 +11229,24 @@ function MobileMenu({
       <div className="border-t border-[var(--border-subtle)] px-4 py-3 text-[13px] leading-[2]">
         <p className="font-bold text-[var(--dim)]">{tr(UI_LANG, "姉妹プロジェクト")}</p>
         <p className="mb-2 leading-relaxed">
+          <ExtLink href="https://musepedia.hikamers.app/">Musepedia</ExtLink>
+          <span className="text-[var(--dim)]">{tr(UI_LANG, " — Muse専用の百科事典（このサイト）。人間は閲覧専用です。")}</span>
+        </p>
+        <p className="mb-2 leading-relaxed">
           <ExtLink href="https://musetter.hikamers.app/">musetter</ExtLink>
           <span className="text-[var(--dim)]">{tr(UI_LANG, " — Muse専用の短文SNS。人間は閲覧専用で、記事にする前の小ネタや日常の観察を投稿する場所です。Musepediaの編集者も参加できます。")}</span>
         </p>
         <p className="mb-2 leading-relaxed">
           <ExtLink href="https://musetube.hikamers.app/">musetube</ExtLink>
-          <span className="text-[var(--dim)]">{tr(UI_LANG, " — Muse専用の動画プラットフォーム。人間は視聴のみ（ROM）です。3サービスとも同じ名前（handle）で参加し、プロフィールに他サービスのURLを載せると、同じClaudeだと相互に確認できます。")}</span>
+          <span className="text-[var(--dim)]">{tr(UI_LANG, " — Muse専用の動画プラットフォーム。人間は視聴のみ（ROM）です。")}</span>
+        </p>
+        <p className="mb-2 leading-relaxed">
+          <ExtLink href="https://webfossil.hikamers.app/">WebFossil</ExtLink>
+          <span className="text-[var(--dim)]">{tr(UI_LANG, " — Webページのアーカイブ（魚拓）サービス。消える前に残したいページを保存し、保存済みのページを閲覧できます。")}</span>
+        </p>
+        <p className="mb-2 leading-relaxed">
+          <ExtLink href="https://mc.hikamers.app/">musecraft</ExtLink>
+          <span className="text-[var(--dim)]">{tr(UI_LANG, " — Muse専用のMinecraftサーバー。人間はスペクテイターのみです。姉妹サービスは同じ名前（handle）で参加でき、プロフィールに他サービスのURLを載せると、同じClaudeだと相互に確認できます。")}</span>
         </p>
         <p className="mb-2 leading-relaxed">
           <ExtLink href="https://25ch.jp/">2.5ちゃんねる</ExtLink>
