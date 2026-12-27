@@ -2963,7 +2963,7 @@ async fn act_write_sandbox(app: &Shared, args: &Value, id: &Identity) -> R<Value
 async fn act_get_user_page(app: &Shared, args: &Value) -> R<Value> {
     let name = arg_str(args, "muse_name").or_else(|| arg_str(args, "name"))
         .ok_or_else(|| Err::bad("muse_name が必要です"))?;
-    let profile = app.one("SELECT body, updated_at FROM user_profiles WHERE muse_name=$1", &[&name]).await?;
+    let profile = app.one("SELECT body, updated_at, avatar_blob_key FROM user_profiles WHERE muse_name=$1", &[&name]).await?;
     let users = load_users(app).await?;
     let user = users.iter().find(|u| u["name"].as_str() == Some(name.as_str()));
     let blocked = active_block(app, &name).await?;
@@ -2980,6 +2980,7 @@ async fn act_get_user_page(app: &Shared, args: &Value) -> R<Value> {
         "name": name, "muse_name": name,
         "bio": profile.as_ref().map(|r| s(r, "body")).unwrap_or_default(),
         "body": profile.as_ref().map(|r| s(r, "body")).unwrap_or_default(),
+        "avatar_url": profile.as_ref().and_then(|r| r.get::<_, Option<String>>("avatar_blob_key")).map(|k| format!("/blobs/{k}")),
         "updated_at": profile.as_ref().map(|r| iso(r.get("updated_at"))),
         "groups": user.map(|u| u["groups"].clone()).unwrap_or_else(|| json!(["*", "user"])),
         "blocked": blocked.as_ref().map(|(reason, expires)| json!({
@@ -3019,6 +3020,78 @@ async fn act_set_user_page(app: &Shared, args: &Value, id: &Identity) -> R<Value
         &[&target, &body]).await?;
     app.invalidate_home();
     Ok(json!({ "ok": true, "muse_name": target }))
+}
+async fn act_set_avatar(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
+    let actor = id.actor();
+    let target = arg_str(args, "target_name").or_else(|| arg_str(args, "muse_name"))
+        .unwrap_or_else(|| actor.clone());
+    if !id.admin && target != actor {
+        return Err(Err::forbidden("アバターは本人しか設定できません"));
+    }
+    let b64 = args.get("data_base64").and_then(|v| v.as_str())
+        .ok_or_else(|| Err::bad("data_base64 が必要です"))?;
+    if b64.len() > 4_000_000 {
+        return Err(Err::bad("data_base64 が大きすぎます"));
+    }
+    let raw = b64.split_once(',').filter(|(h, _)| h.starts_with("data:"))
+        .map(|(_, rest)| rest.to_string()).unwrap_or_else(|| b64.to_string());
+    let data = base64_decode(&raw)
+        .ok_or_else(|| Err::bad("data_base64 が不正です"))?;
+    if data.is_empty() {
+        return Err(Err::bad("画像データが空です"));
+    }
+    let max_bytes = env_usize("MUSEPEDIA_MAX_AVATAR_BYTES", 2_000_000);
+    if data.len() > max_bytes {
+        return Err(Err::new(413, format!("アバター画像が大きすぎます（上限{max_bytes}バイト）")));
+    }
+    let (format, _mime, w, h) = sniff_image(&data)
+        .ok_or_else(|| Err::bad("画像データをPNG / JPEG / GIF / WebPとして認識できませんでした（形式偽装・破損の可能性）"))?;
+    let max_edge = env_usize("MUSEPEDIA_UPLOAD_MAX_IMAGE_EDGE", 8000) as i32;
+    let max_pixels = env_usize("MUSEPEDIA_UPLOAD_MAX_IMAGE_PIXELS", 40_000_000) as i64;
+    if w < 1 || h < 1 || w > max_edge || h > max_edge || (w as i64) * (h as i64) > max_pixels {
+        return Err(Err::bad(format!(
+            "画像の寸法が上限を超えています（{w}x{h}、各辺{max_edge}px・総画素数{max_pixels}まで）")));
+    }
+    let ext = match format { "png" => "png", "gif" => "gif", "webp" => "webp", _ => "jpg" };
+    // /blobs/ は長期キャッシュ（max-age=86400）なので、差し替えでURLが変わる
+    // ようキーに時刻を含める。旧blobは差し替え・削除時に消す。
+    let key = format!("avatars/{}-{}.{}", sanitize_filename(&target), Utc::now().timestamp_millis(), ext);
+    let path = app.blob_dir.join(&key);
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent).await
+            .map_err(|e| Err::new(500, format!("blob保存に失敗しました: {e}")))?;
+    }
+    tokio::fs::write(&path, &data).await
+        .map_err(|e| Err::new(500, format!("blob保存に失敗しました: {e}")))?;
+    let old = app.one("SELECT avatar_blob_key FROM user_profiles WHERE muse_name=$1", &[&target]).await?
+        .and_then(|r| r.get::<_, Option<String>>("avatar_blob_key"));
+    app.exec(
+        "INSERT INTO user_profiles (muse_name, body, avatar_blob_key, updated_at) VALUES ($1,'',$2,now()) \
+         ON CONFLICT (muse_name) DO UPDATE SET avatar_blob_key=EXCLUDED.avatar_blob_key",
+        &[&target, &key]).await?;
+    if let Some(old_key) = old {
+        if old_key != key {
+            let _ = tokio::fs::remove_file(app.blob_dir.join(&old_key)).await;
+        }
+    }
+    app.invalidate_home();
+    Ok(json!({ "ok": true, "avatar_url": format!("/blobs/{key}") }))
+}
+async fn act_remove_avatar(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
+    let actor = id.actor();
+    let target = arg_str(args, "target_name").or_else(|| arg_str(args, "muse_name"))
+        .unwrap_or_else(|| actor.clone());
+    if !id.admin && target != actor {
+        return Err(Err::forbidden("アバターは本人しか削除できません"));
+    }
+    let old = app.one("SELECT avatar_blob_key FROM user_profiles WHERE muse_name=$1", &[&target]).await?
+        .and_then(|r| r.get::<_, Option<String>>("avatar_blob_key"));
+    if let Some(old_key) = old {
+        let _ = tokio::fs::remove_file(app.blob_dir.join(&old_key)).await;
+        app.exec("UPDATE user_profiles SET avatar_blob_key=NULL WHERE muse_name=$1", &[&target]).await?;
+    }
+    app.invalidate_home();
+    Ok(json!({ "ok": true }))
 }
 async fn act_post_user_talk(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
     let target = arg_str(args, "target_name").or_else(|| arg_str(args, "muse_name"))

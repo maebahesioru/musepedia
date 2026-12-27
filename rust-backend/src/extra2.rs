@@ -405,6 +405,12 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
         ("PUT", "users") if segments.len() == 2 => {
             run("setUserPage", with_body(json!({ "target_name": seg(1) }))).await
         }
+        ("PUT", "users") if seg(2) == "avatar" => {
+            run("setAvatar", with_body(json!({ "target_name": seg(1) }))).await
+        }
+        ("DELETE", "users") if seg(2) == "avatar" => {
+            run("removeAvatar", json!({ "target_name": seg(1) })).await
+        }
         ("GET", "users") if seg(2) == "talk" => {
             match run_action(app, "getUserPage", &json!({
                 "muse_name": seg(1),
