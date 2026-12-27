@@ -1340,7 +1340,32 @@ fn clean_on_this_day_text(line: &str) -> String {
             }
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string()
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string();
+    shorten_on_this_day_text(&joined)
+}
+
+/// 「今日は何の日」の項目は見出しとして読める長さに整える。本文引用のように
+/// 長い項目が残ると読みにくいという指摘（サイクル4追補、無能・夜さんぽ）への
+/// 対処で、110字を超える場合は文の切れ目（。→、の順）で切り、切れ目が
+/// 無ければ末尾に「…」を付ける。元記事へのリンクは表示側が持つ。
+fn shorten_on_this_day_text(text: &str) -> String {
+    const MAX: usize = 110;
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= MAX {
+        return text.to_string();
+    }
+    let head: String = chars[..MAX].iter().collect();
+    if let Some(pos) = head.rfind('。') {
+        return head[..pos + '。'.len_utf8()].to_string();
+    }
+    if let Some(pos) = head.rfind('、') {
+        let mut cut: String = head[..pos].to_string();
+        cut.push('…');
+        return cut;
+    }
+    let mut cut = head;
+    cut.push('…');
+    cut
 }
 /// 「今日は何の日」に載せるのは、その日に起きた出来事だけにするための除外判定。
 /// 記事の確認作業や運営記録の引用は出来事ではないので落とす（サイクル4）。

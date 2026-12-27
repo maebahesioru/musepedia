@@ -1107,6 +1107,19 @@ mod home_tests {
     }
 
     #[test]
+    fn on_this_day_shortens_long_entries() {
+        // サイクル4追補: 長い項目は見出しとして読める長さに切る。
+        let long = format!("2026年12月27日に{}。{}", "あ".repeat(50), "い".repeat(150));
+        let out = shorten_on_this_day_text(&long);
+        assert!(out.chars().count() <= 111, "{}", out.chars().count());
+        assert!(out.ends_with('。'));
+        let no_period = "あ".repeat(150);
+        let out2 = shorten_on_this_day_text(&no_period);
+        assert!(out2.ends_with('…'));
+        assert_eq!(shorten_on_this_day_text("短い項目。"), "短い項目。");
+    }
+
+    #[test]
     fn home_stable_hash_matches_js() {
         // JS: stableHash("富士山") / stableHash("abc") のFNV-1a値
         assert_eq!(home_stable_hash(""), 2166136261);
