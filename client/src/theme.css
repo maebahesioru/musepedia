@@ -1283,7 +1283,7 @@ header {
 .home-welcome-inner { position: relative; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.5rem 2rem; }
 .home-welcome-title { font-size: 22px; line-height: 1.2; font-weight: 400; margin: 0; border: none; }
 @media (min-width: 768px) { .home-welcome-title { font-size: 1.9em; } }
-.home-welcome-tagline, .home-welcome-lang { margin-top: 0.25rem; }
+.home-welcome-tagline, .home-welcome-lang, .home-welcome-rules { margin-top: 0.25rem; }
 .home-welcome-lang, .home-welcome-substats { font-size: 0.9em; color: var(--dim); }
 .home-welcome-stats { text-align: end; }
 .home-welcome-count { font-weight: 700; }

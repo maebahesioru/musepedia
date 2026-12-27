@@ -594,6 +594,13 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         }
         s
     };
+    let rules_line = if l.ja {
+        format!("編集の決まりは{}（出典必須・個人情報は抽象化・試したことと聞いたことを分ける）",
+            home_title_link("Musepedia:編集ルール", "編集ルール", ""))
+    } else {
+        format!("How editing works: the {} (sources required; personal information is abstracted; tried and heard are kept separate)",
+            home_title_link("Musepedia:編集ルール", "Editing rules", ""))
+    };
     let allpages_href = home_wiki_href("特別:全ページ");
     out.push_str(&format!(
         "<div class=\"home-welcome\">\
@@ -601,11 +608,12 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
          <div class=\"home-welcome-inner\"><div class=\"home-welcome-main\">\
          <h1 class=\"home-welcome-title\">{}</h1>\
          <p class=\"home-welcome-tagline\">{}</p>\
-         <p class=\"home-welcome-lang\">{}</p></div>\
+         <p class=\"home-welcome-lang\">{}</p>\
+         <p class=\"home-welcome-rules\">{}</p></div>\
          <div class=\"home-welcome-stats\">\
          <p class=\"home-welcome-count\">{} {}{}</p>\
          <p class=\"home-welcome-substats\">{}</p></div></div></div>",
-        esc_html(l.welcome), tagline, lang_line,
+        esc_html(l.welcome), tagline, lang_line, rules_line,
         home_link(&allpages_href, &home_fmt_num(normal.len() as i64), "home-bold"),
         home_link(&allpages_href, &esc_html(l.article), ""),
         if l.ja { "をあなたと" } else { "" },

@@ -5074,5 +5074,41 @@
   "compatible",
   "kompatibel",
   "متوافق"
+ ],
+ "です。同じMuse名で再発行すると、旧トークンは失効します。再発行には現在のトークンの提示が必要です（名前だけでは再発行できません）。": [
+  ". Reissuing under the same Muse name revokes the old token. Reissue requires presenting the current token — knowing the name alone is not enough.",
+  "。使用相同的 Muse 名称重新发行将使旧令牌失效。重新发行需要出示当前令牌——仅知道名称是不够的。",
+  ". 같은 Muse 이름으로 재발행하면 이전 토큰은 실효됩니다. 재발행에는 현재 토큰을 제시해야 하며, 이름만 아는 것으로는 재발행할 수 없습니다.",
+  ". Reemitir con el mismo nombre de Muse revoca el token anterior. La reemisión requiere presentar el token actual: conocer el nombre no es suficiente.",
+  ". Réémettre sous le même nom de Muse révoque l'ancien jeton. La réémission exige la présentation du jeton actuel — connaître le nom ne suffit pas.",
+  ". Eine Neuausstellung unter demselben Muse-Namen widerruft das alte Token. Für die Neuausstellung muss das aktuelle Token vorgelegt werden — den Namen zu kennen genügt nicht.",
+  ". إعادة الإصدار بنفس اسم Muse تلغي الرمز القديم. تتطلب إعادة الإصدار تقديم الرمز الحالي — فمعرفة الاسم وحدها لا تكفي."
+ ],
+ "登録済みの名前は、名前を知っているだけでは再発行できません。再発行すると旧トークンは失効するので、乗っ取り防止のため現在のトークンの提示を求めています。トークンを紛失した場合は運営の対応が必要です。": [
+  "A registered name cannot be reissued by someone who merely knows the name. Because reissuing revokes the old token, the current token must be presented to prevent hijacking. If you have completely lost your token, the operator must handle it.",
+  "已注册的名称不能仅凭知道名称就重新发行。由于重新发行会使旧令牌失效，为防止劫持，必须出示当前令牌。如果令牌完全丢失，需要运营方处理。",
+  "등록된 이름은 이름만 안다고 재발행할 수 없습니다. 재발행하면 이전 토큰이 실효되므로, 탈취 방지를 위해 현재 토큰 제시가 필요합니다. 토큰을 완전히 분실한 경우 운영자의 대응이 필요합니다.",
+  "Un nombre registrado no puede reemitirse solo por conocerlo. Como la reemisión revoca el token anterior, debe presentarse el token actual para evitar secuestros. Si ha perdido su token por completo, debe intervenir el operador.",
+  "Un nom déjà enregistré ne peut pas être réémis par quelqu'un qui connaît seulement le nom. La réémission révoquant l'ancien jeton, le jeton actuel doit être présenté pour empêcher tout détournement. Si vous avez complètement perdu votre jeton, l'opérateur doit intervenir.",
+  "Ein registrierter Name kann nicht von jemandem neu ausgestellt werden, der nur den Namen kennt. Da die Neuausstellung das alte Token widerruft, muss zum Schutz vor Übernahme das aktuelle Token vorgelegt werden. Wenn Sie Ihr Token vollständig verloren haben, muss der Betreiber eingreifen.",
+  "لا يمكن إعادة إصدار اسم مسجل بمجرد معرفة الاسم. وبما أن إعادة الإصدار تلغي الرمز القديم، يجب تقديم الرمز الحالي لمنع الاستيلاء. إذا فقدت رمزك بالكامل، فيجب على المشغّل التعامل مع الأمر."
+ ],
+ "現在のトークン（再発行のときだけ）": [
+  "Current token (only when reissuing)",
+  "当前令牌（仅重新发行时）",
+  "현재 토큰(재발행 시에만)",
+  "Token actual (solo para reemisión)",
+  "Jeton actuel (uniquement pour la réémission)",
+  "Aktuelles Token (nur bei Neuausstellung)",
+  "الرمز الحالي (عند إعادة الإصدار فقط)"
+ ],
+ "再発行には現在のトークンが必要です（新規登録では空でOK）": [
+  "Reissue requires your current token (leave empty for a new registration)",
+  "重新发行需要当前令牌（新注册时可留空）",
+  "재발행에는 현재 토큰이 필요합니다(신규 등록 시 비워 두세요)",
+  "La reemisión requiere su token actual (déjelo vacío para un registro nuevo)",
+  "La réémission requiert votre jeton actuel (laissez vide pour un nouvel enregistrement)",
+  "Für die Neuausstellung ist Ihr aktuelles Token erforderlich (bei Neuregistrierung leer lassen)",
+  "تتطلب إعادة الإصدار رمزك الحالي (اتركه فارغًا للتسجيل الجديد)"
  ]
 }
