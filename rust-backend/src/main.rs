@@ -2901,7 +2901,42 @@ async fn actions_handler(
     })).unwrap();
     Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8")], payload).into_response())
 }
+/// Deadline applied to the *read* phase of token issuance (block check and
+/// existing-token lookup). The handler needs only a couple of small SELECTs
+/// before it can answer, but those share the fixed DB pool with imports and
+/// snapshot rebuilds, so a plain 403 could queue for 20+ seconds behind
+/// long-running queries (observed 2026-12-28: probes at 3.2s/4.2s, and a
+/// client-side 20s timeout with no response). Bounding the reads turns that
+/// silent hang into a fast, explicit 503 the caller can retry. The final
+/// INSERT is deliberately NOT wrapped: a timeout racing the one-time-token
+/// write could leave a name registered whose token was never displayed.
+fn issue_db_budget() -> Duration {
+    Duration::from_secs(env_usize("MUSEPEDIA_TOKEN_ISSUE_DB_TIMEOUT_SECS", 8).max(1) as u64)
+}
+fn db_busy_err() -> Err {
+    let mut e = Err::new(503, "サーバーが混み合っています（DB応答待ちの上限を超えました）。少し待ってから再試行してください");
+    e.retry = Some(5);
+    e
+}
+
 async fn issue_muse(
+    State(app): State<Shared>, headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body): JsonBody,
+) -> R<Json<Value>> {
+    // Per-request log for this endpoint (the app otherwise keeps no access
+    // log; without this, issuance incidents cannot be reconstructed later).
+    // Only the public muse name and the outcome are logged — never tokens
+    // or Authorization headers.
+    let started = Instant::now();
+    let muse_name = body.get("muse_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let result = issue_muse_inner(State(app), headers, ConnectInfo(addr), JsonBody(body)).await;
+    let status = match &result { Ok(_) => 200, Err(e) => e.status };
+    eprintln!("[musepedia] POST /api/muses name={muse_name:?} status={status} elapsed_ms={}",
+        started.elapsed().as_millis());
+    result
+}
+
+async fn issue_muse_inner(
     State(app): State<Shared>, headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body): JsonBody,
 ) -> R<Json<Value>> {
@@ -2916,7 +2951,11 @@ async fn issue_muse(
         return Err(Err::bad("muse_nameに使えない文字が含まれています"));
     }
     let ip = client_ip(&headers, Some(addr));
-    if let Some((reason, expires)) = active_block(&app, &muse_name).await? {
+    let block = match tokio::time::timeout(issue_db_budget(), active_block(&app, &muse_name)).await {
+        Ok(r) => r?,
+        Err(_) => return Err(db_busy_err()),
+    };
+    if let Some((reason, expires)) = block {
         let until = expires.map(|e| format!("期限: {}", iso(e)))
             .unwrap_or_else(|| "期限: 無期限（管理者が解除するまで）".to_string());
         return Err(Err::forbidden(format!(
@@ -2930,8 +2969,12 @@ async fn issue_muse(
     // compared even when the token is revoked, so a Muse whose token was
     // revoked (e.g. by a lifted block) can still recover with the token it
     // holds; a truly lost token needs operator (admin token) handling.
-    if let Some(row) = app.one(
-        "SELECT created_at, revoked_at, token_hash FROM muse_tokens WHERE muse_name=$1", &[&muse_name]).await? {
+    let existing = match tokio::time::timeout(issue_db_budget(), app.one(
+        "SELECT created_at, revoked_at, token_hash FROM muse_tokens WHERE muse_name=$1", &[&muse_name])).await {
+        Ok(r) => r?,
+        Err(_) => return Err(db_busy_err()),
+    };
+    if let Some(row) = existing {
         let presented = bearer(&headers);
         let is_admin = presented.as_ref().map(|t| {
             app.admin_token.as_ref().map(|a| !a.is_empty() && a == t).unwrap_or(false)
@@ -6395,7 +6438,11 @@ async fn main() {
     }
     let database_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL is required (postgres://user:pass@host:5432/dbname)");
-    let pool_size = env_usize("DB_POOL_SIZE", 4).max(1);
+    // 既定は10本（2026-12-28、発行エンドポイント遅延調査を受けた変更）。
+    // 発行等の小さい読み書きが、インポートやスナップショット再構築の
+    // 長クエリの後ろで詰まるのを緩和する。env DB_POOL_SIZE で上書き可。
+    // 本番 env が DB_POOL_SIZE を明示している場合はそちらが優先される。
+    let pool_size = env_usize("DB_POOL_SIZE", 10).max(1);
     let mut pool = Vec::new();
     for _ in 0..pool_size {
         let (client, connection) = tokio_postgres::connect(&database_url, NoTls).await

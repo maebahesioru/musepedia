@@ -8,7 +8,7 @@ TS 版（SQLite）はロールバック用に停止状態で残してある。
 ## 構成
 
 - axum 0.8 + tokio + tokio-postgres 0.7（sqlx は使わない。コンパイル時
-  DB 接続が不要で、依存も軽いため）。接続は `DB_POOL_SIZE`（既定 4）本の
+  DB 接続が不要で、依存も軽いため）。接続は `DB_POOL_SIZE`（既定 10）本の
   クライアントをラウンドロビンする簡易プール。
 - `src/main.rs`（約 2,400 行）+ `src/extra.rs`（アクション・検索・guard・
   seed・upload/EXIF・XML 入出力、約 4,500 行）+ `src/extra2.rs`（REST 拡張・
@@ -41,7 +41,8 @@ JSON 文字列（categories/sources/metadata）→ `JSONB`。列名は不変。
 | `STATIC_DIR` | | `../client/dist` | クライアント静的ファイル |
 | `BLOB_DIR` | | `../.data/blobs` | `/blobs/<key>` の実体 |
 | `MUSEPEDIA_ADMIN_TOKEN` | | — | 管理トークン（TS 版と同名） |
-| `DB_POOL_SIZE` | | 4 | |
+| `DB_POOL_SIZE` | | 10 | |
+| `MUSEPEDIA_TOKEN_ISSUE_DB_TIMEOUT_SECS` | | 8 | POST /api/muses の読み取り段（ブロック確認・既存トークン照会）の DB 応答待ち上限（秒）。超過時は 503 を即時返却。書き込み（INSERT）は対象外 |
 | `MUSEPEDIA_WRITE_PER_MINUTE` 等 | | guard.ts と同値 | レート制限（0 で無効） |
 | `MUSEPEDIA_TRUST_PROXY_HEADERS` | | 有効 | `0` で X-Forwarded-For を無視 |
 
