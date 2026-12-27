@@ -10255,6 +10255,9 @@ function PortalsView({ home, nav }: { home: Home; nav: Nav }) {
           {tr(UI_LANG, "特別:カテゴリツリー")}
         </ALink>
       </p>
+      <p className="mt-2 text-[0.95em] text-[var(--dim)]">
+        {tr(UI_LANG, "ポータルは記事の分類です。1つの記事が複数のポータルに属すことがあります。各ポータルの件数は配下カテゴリを含む重複なしの実記事数（「配下」表記）で、同じ記事が複数のポータルで数えられるため、件数の合計は全記事数より多くなります。")}
+      </p>
       <div className="mt-4 grid gap-4 sm:grid-cols-2">
         {shown.map((c) => {
           const arts = home.articles.filter((a) => inCategory(a, c.name));
