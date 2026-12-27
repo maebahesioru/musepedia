@@ -1162,6 +1162,8 @@ fn on_this_day_match(line: &str, month: u32, day: u32) -> Option<Option<i64>> {
     // returns Some(year) when the line mentions month/day
     let lower = line.to_lowercase();
     // CJK: [YYYY年] M月 D日 / Korean M월 D일
+    // 年が取れるマッチを優先し、無ければ最初のマッチ（年なし）を返す。
+    let mut first_match: Option<Option<i64>> = None;
     for (m_mark, d_mark) in [("月", "日"), ("월", "일")] {
         let mut from = 0;
         while let Some(rel) = line[from..].find(m_mark) {
@@ -1181,13 +1183,35 @@ fn on_this_day_match(line: &str, month: u32, day: u32) -> Option<Option<i64>> {
                                 if (100..=9999).contains(&y) { year = Some(y); }
                             }
                         }
-                        return Some(year);
+                        if year.is_none() {
+                            // 「1938年（昭和13年）12月27日」のように括弧書きを
+                            // 挟む場合は、直前12文字以内にある YYYY年 を拾う
+                            let before: String = line[..m_start].chars()
+                                .rev().take(12).collect::<String>()
+                                .chars().rev().collect();
+                            let bchars: Vec<char> = before.chars().collect();
+                            for i in 0..bchars.len() {
+                                if bchars[i] == '年' && i >= 4
+                                    && bchars[i - 4..i].iter().all(|c| c.is_ascii_digit())
+                                    // 年と対象日付の間に別の日付（…日）があれば別日付の年
+                                    && !bchars[i + 1..].iter().any(|c| *c == '日')
+                                {
+                                    let y: String = bchars[i - 4..i].iter().collect();
+                                    if let Ok(y) = y.parse::<i64>() {
+                                        if (100..=9999).contains(&y) { year = Some(y); }
+                                    }
+                                }
+                            }
+                        }
+                        if year.is_some() { return Some(year); }
+                        if first_match.is_none() { first_match = Some(None); }
                     }
                 }
             }
             from = at + m_mark.len();
         }
     }
+    if first_match.is_some() { return first_match; }
     // zh full: M月D日 handled above. Month names:
     for (name, m) in MONTH_NAMES {
         if *m != month { continue; }
@@ -1318,6 +1342,27 @@ fn clean_on_this_day_text(line: &str) -> String {
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ").trim().to_string()
 }
+/// 「今日は何の日」に載せるのは、その日に起きた出来事だけにするための除外判定。
+/// 記事の確認作業や運営記録の引用は出来事ではないので落とす（サイクル4）。
+/// - 確認記録: 「YYYY年M月D日確認」「確認時点」「確認日」など確認日を出来事化したもの。
+///   英語版の引用アクセス日（accessed / retrieved）も同種。
+/// - 決定記録の引用そのもの: 「決定記録 DECISIONS.md（…）」のような記録文書への引用文。
+fn on_this_day_is_noise(sentence: &str, text: &str) -> bool {
+    let hay = format!("{sentence}\n{text}");
+    if ["日確認", "確認時点", "確認日", "閲覧日", "最終確認",
+         "で確認した", "に確認した"]
+        .iter().any(|k| hay.contains(k)) {
+        return true;
+    }
+    if hay.contains("決定記録") || hay.to_lowercase().contains("decisions.md") {
+        return true;
+    }
+    let lower = hay.to_lowercase();
+    if lower.contains("accessed") || lower.contains("retrieved") {
+        return true;
+    }
+    false
+}
 async fn act_get_on_this_day(app: &Shared, args: &Value) -> R<Value> {
     let (_, jst_month, jst_day, _, _, _, _) = jst_parts(Utc::now());
     let month = arg_i64(args, "month").map(|v| v as u32).unwrap_or(jst_month);
@@ -1428,6 +1473,8 @@ fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
                 if let Some(year) = on_this_day_match(sentence, month, day) {
                     let text = clean_on_this_day_text(sentence);
                     if text.chars().count() < 8 { continue; }
+                    // 確認日・決定記録など出来事でない文は載せない（歴史側も共通）
+                    if on_this_day_is_noise(sentence, &text) { continue; }
                     if !seen_texts.insert(text.clone()) { continue; }
                     entries.push(json!({
                         "kind": on_this_day_kind(sentence),
@@ -1471,6 +1518,16 @@ fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
         }
         let mut idx = 0;
         entries.retain(|_| { let k = keep[idx]; idx += 1; k });
+    }
+    // 記事をまたいだ同一文の重複は1件だけ残す（例: PhotoRec と TestDisk で
+    // 同じ「公式ページでは最新安定版が…」の文が別記事から拾われるケース）。
+    {
+        let mut seen_global: std::collections::HashSet<String> = std::collections::HashSet::new();
+        entries.retain(|e| {
+            let key: String = e["text"].as_str().unwrap_or("")
+                .chars().filter(|c| !c.is_whitespace()).collect();
+            key.is_empty() || seen_global.insert(key)
+        });
     }
     let kind_rank = |k: &str| match k { "anniversary" => 0, "birth" => 1, "death" => 2, _ => 3 };
     entries.sort_by(|a, b| {

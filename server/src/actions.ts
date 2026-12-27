@@ -2685,9 +2685,14 @@ const kind = anniversaryRe.test(line) && !birthRe.test(line) && !deathRe.test(li
 : birthRe.test(line) ? "birth"
 : deathRe.test(line) ? "death" : "event";
 const text = line.replace(/\{\{[^}]*\}\}/g, "").replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, "$2").replace(/\[\[([^\]]+)\]\]/g, "$1").replace(/\*\*/g, "").trim();
-const key = `${a.slug}:${text}`;
+// 確認日・決定記録など出来事でない文は載せない（Rust版 on_this_day_is_noise と同一基準）
+if (/日確認|確認時点|確認日|閲覧日|最終確認|で確認した|に確認した|決定記録/.test(text)
+  || /decisions\.md/i.test(text) || /\b(accessed|retrieved)\b/i.test(text)) continue;
+// 記事をまたいだ同一文の重複は1件だけ残す
+const key = `text:${text.replace(/\s+/g, "")}`;
 if (seen.has(key)) continue;
 seen.add(key);
+seen.add(`${a.slug}:${text}`);
 const year = m.groups?.year ? Number(m.groups.year) : null;
 entries.push({ kind, year, text, author: rev.author, source_slug: a.slug, source_title: a.title, language: a.language });
 }
