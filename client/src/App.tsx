@@ -23,6 +23,7 @@ import { api, type ApiResponse } from "./api";
 import {
   LANGUAGE_CODES,
   autonym,
+  canonicalLang,
   fallbackNote,
   isRTL,
   isUiTranslated,
@@ -431,7 +432,10 @@ function lbl(lang: string, key: string): string {
 function langCounts(home: Home | undefined): Map<string, number> {
   const counts = new Map<string, number>();
   for (const a of home?.articles ?? []) {
-    if (a.page_type === "article") counts.set(a.language, (counts.get(a.language) ?? 0) + 1);
+    if (a.page_type === "article") {
+      const code = canonicalLang(a.language);
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
   }
   return counts;
 }
@@ -8138,7 +8142,10 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
       : <ul>{events.map((e, i) => <EventRow key={`${e.kind}-${e.created_at}-${i}`} e={e} nav={nav} />)}</ul>;
   } else if (name === "supportedlanguages" || name === "languagestats") {
     const counts = new Map<string, number>();
-    for (const a of (allHome?.articles ?? home.articles)) counts.set(a.language, (counts.get(a.language) ?? 0) + 1);
+    for (const a of (allHome?.articles ?? home.articles)) {
+      const code = canonicalLang(a.language);
+      counts.set(code, (counts.get(code) ?? 0) + 1);
+    }
     const codes = name === "languagestats"
       ? [...counts.keys()].sort((x, y) => (counts.get(y) ?? 0) - (counts.get(x) ?? 0))
       : [...LANGUAGE_CODES].sort((x, y) => autonym(x).localeCompare(autonym(y)));

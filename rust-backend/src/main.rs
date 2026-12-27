@@ -2986,16 +2986,21 @@ async fn refresh_stats(app: &Shared) -> R<Value> {
                 (SELECT count(DISTINCT author) FROM revisions) AS editors, \
                 (SELECT count(*) FROM files) AS files, \
                 (SELECT count(*) FROM discussion) AS discussion, \
-                (SELECT count(DISTINCT language) FROM articles) AS languages, \
                 (SELECT count(*) FROM user_names) AS users",
         &[]).await?.ok_or_else(|| Err::new(500, "stats failed"))?;
+    // 言語数は生コードの DISTINCT では数えない（zh と zh-hans は同じ簡体字版。
+    // 生コードで数えると getHome 側の正準化済み集計と食い違い「10版」に戻る）。
+    let languages: i64 = snap.arts.iter()
+        .map(|a| canonical_language(&a.language))
+        .collect::<HashSet<String>>()
+        .len() as i64;
     let stats = json!({
         "articles": row.get::<_, i64>("articles"),
         "revisions": row.get::<_, i64>("revisions"),
         "editors": row.get::<_, i64>("editors"),
         "files": row.get::<_, i64>("files"),
         "discussion": row.get::<_, i64>("discussion"),
-        "languages": row.get::<_, i64>("languages"),
+        "languages": languages,
         "users": row.get::<_, i64>("users"),
         "categories": snap.derived.categories.len(),
     });

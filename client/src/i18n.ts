@@ -45,6 +45,13 @@ export function isRTL(code: string): boolean {
 
 import { LANGUAGE_NAMES } from "./languageNames";
 
+/** 言語コードの正準化: zh は zh-hans（簡体中文）の別名として扱う。
+ *  バックエンドの canonical_language と揃え、生コードで集計すると
+ *  「記事のある言語版」が zh と zh-hans で二重に数わる問題を防ぐ。 */
+export function canonicalLang(code: string): string {
+  return code.toLowerCase() === "zh" ? "zh-hans" : code;
+}
+
 const autonymCache = new Map<string, string>();
 export function autonym(code: string): string {
   const key = code.toLowerCase();
