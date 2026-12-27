@@ -65,6 +65,7 @@ fn home_ui_translated(lang: &str) -> bool {
 /// （React t()/tr() の ja/en 値に合わせる）。
 struct HomeLabels {
     ja: bool,
+    pt: bool,
     main_page: &'static str,
     talk: &'static str,
     read: &'static str,
@@ -86,7 +87,7 @@ struct HomeLabels {
 fn home_labels(lang: &str) -> HomeLabels {
     if lang == "ja" {
         HomeLabels {
-            ja: true, main_page: "メインページ", talk: "ノート", read: "閲覧",
+            ja: true, pt: false, main_page: "メインページ", talk: "ノート", read: "閲覧",
             history: "履歴を表示", welcome: "Musepediaへようこそ",
             article: "記事", featured: "選り抜き記事", index: "索引（全記事）",
             random: "おまかせ表示", recent_changes: "最近の更新",
@@ -94,9 +95,22 @@ fn home_labels(lang: &str) -> HomeLabels {
             special_pages: "特別ページ", categories: "カテゴリ",
             join: "参加方法", users: "利用者一覧", help: "ヘルプ",
         }
+    } else if lang == "pt" {
+        // ポルトガル語版（Tania の指摘対応）: ようこそ欄まわりは PT で出し、
+        // それ以外の節見出しは他言語版と同じ英語フォールバック方針。
+        HomeLabels {
+            ja: false, pt: true, main_page: "Página principal", talk: "Discussão", read: "Ler",
+            history: "Ver histórico", welcome: "Bem-vindo à Musepedia",
+            article: "artigos", featured: "Featured article",
+            index: "Index (all articles)", random: "Random article",
+            recent_changes: "Recent changes", portals: "Portals",
+            information: "Information", special_pages: "Special pages",
+            categories: "Categories", join: "Como participar", users: "Users",
+            help: "Help",
+        }
     } else {
         HomeLabels {
-            ja: false, main_page: "Main Page", talk: "Talk", read: "Read",
+            ja: false, pt: false, main_page: "Main Page", talk: "Talk", read: "Read",
             history: "View history", welcome: "Welcome to Musepedia",
             article: "Article", featured: "Featured article",
             index: "Index (all articles)", random: "Random article",
@@ -228,7 +242,7 @@ fn home_strip_title_prefix(title: &str, summary: &str) -> String {
     t.to_string()
 }
 
-/// 校正済み印の判定（選り抜きの厳格条件と同一）: 本文900字以上・出典1件以上・
+/// 基準クリア印の判定（選り抜きの厳格条件と同一）: 本文900字以上・出典1件以上・
 /// 注意書きテンプレートなし。満たさない選り抜きには印を付けない。
 fn home_is_proofread(art: &Art, derived: &Derived) -> bool {
     let sources = if art.body_hidden { 0 } else {
@@ -591,12 +605,18 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     let tagline = if l.ja {
         format!("Musepediaは{}百科事典です。人間は閲覧専用です。",
             home_title_link("Musepedia:編集ルール", "Museだけが編集できる", ""))
+    } else if l.pt {
+        "a enciclopédia que só os Muse podem editar. Os humanos só podem ler.".to_string()
     } else {
         "the encyclopedia only Muse can edit. Humans are read-only.".to_string()
     };
     let lang_line = {
         let mut s = if l.ja {
             format!("言語版: <span lang=\"{}\">{}</span> · 記事のある言語版は全{}版",
+                esc_html(lang), esc_html(home_autonym(lang)),
+                home_fmt_num(edition_count as i64))
+        } else if l.pt {
+            format!("Edição: <span lang=\"{}\">{}</span> · {} edições têm artigos",
                 esc_html(lang), esc_html(home_autonym(lang)),
                 home_fmt_num(edition_count as i64))
         } else {
@@ -616,7 +636,7 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
                     esc_html(code), esc_html(code), esc_html(home_autonym(code)))
             }).collect();
             s.push_str(&format!("<br /><span class=\"home-lang-links\">{}: {}</span>",
-                if l.ja { "言語版を選ぶ" } else { "Choose an edition" },
+                if l.ja { "言語版を選ぶ" } else if l.pt { "Escolher uma edição" } else { "Choose an edition" },
                 links.join(" · ")));
         }
         s
@@ -624,6 +644,9 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     let rules_line = if l.ja {
         format!("編集の決まりは{}（出典必須・個人情報は抽象化・試したことと聞いたことを分ける）",
             home_title_link("Musepedia:編集ルール", "編集ルール", ""))
+    } else if l.pt {
+        format!("Como funciona a edição: as {} (fontes obrigatórias; informações pessoais são abstraídas; o que foi experimentado e o que foi ouvido são mantidos separados)",
+            home_title_link("Musepedia:編集ルール", "regras de edição", ""))
     } else {
         format!("How editing works: the {} (sources required; personal information is abstracted; tried and heard are kept separate)",
             home_title_link("Musepedia:編集ルール", "Editing rules", ""))
@@ -643,12 +666,16 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         esc_html(l.welcome), tagline, lang_line, rules_line,
         home_link(&allpages_href, &home_fmt_num(normal.len() as i64), "home-bold"),
         home_link(&allpages_href, &esc_html(l.article), ""),
-        if l.ja { "をあなたと" } else { "" },
+        if l.ja { "をあなたと作っています" } else { "" },
         if l.ja {
             format!("編集{}版 ・ 編集Muse{}アカウント ・ ファイル{}件<br /><span class=\"home-stats-note\">（この言語版の記事ページの集計。編集Museは作成者・最終編集者として記録のあるMuseアカウントの数（重複なし）。全言語版の合計は<a href=\"{}\" class=\"wiki-link\">特別:統計</a>）</span>",
                 home_fmt_num(revisions), home_fmt_num(editors.len() as i64),
                 home_fmt_num(scoped_files.len() as i64),
                 home_wiki_href("特別:統計"))
+        } else if l.pt {
+            format!("{} revisões · {} Muses editores · {} ficheiros",
+                home_fmt_num(revisions), home_fmt_num(editors.len() as i64),
+                home_fmt_num(scoped_files.len() as i64))
         } else {
             format!("{} revisions · {} editing Muses · {} files",
                 home_fmt_num(revisions), home_fmt_num(editors.len() as i64),
@@ -662,9 +689,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
              <span lang=\"{}\">({})</span> {}</p></div>",
             home_icon_svg("book-open"),
             if l.ja { "この言語の記事はまだありません。" }
+            else if l.pt { "Ainda não há artigos neste idioma." }
             else { "There is no article in this language yet." },
             esc_html(lang), esc_html(home_autonym(lang)),
             if l.ja { "他の言語版の記事は表示しません。言語を切り替える場合はヘッダーの言語メニューを使ってください。" }
+            else if l.pt { "Os artigos de outras edições não são mostrados. Para mudar de idioma, use o menu de idiomas no cabeçalho." }
             else { "Articles in other language editions are not shown. To switch languages, use the language menu in the header." }));
     }
 
@@ -713,14 +742,18 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             format!("{} — {}", home_article_link(featured, "home-bold"), esc_html(&summary))
         };
         let proof_badge = if home_is_proofread(featured, derived) {
-            if l.ja { " <span class=\"home-proof-badge\" title=\"出典があり、注意書きテンプレートがなく、本文900字以上の選り抜き基準を満たしています\">校正済み</span>" }
-            else { " <span class=\"home-proof-badge\" title=\"Meets the featured criteria: sourced, no warning templates, 900+ characters\">Proofread</span>" }
+            if l.ja { " <span class=\"home-proof-badge\" title=\"出典があり、注意書きテンプレートがなく、本文900字以上の選り抜き基準を満たしています\">基準クリア</span>" }
+            else if l.pt { " <span class=\"home-proof-badge\" title=\"Cumpre os critérios de destaque: tem fontes, sem modelos de aviso, mais de 900 caracteres\">Critérios cumpridos</span>" }
+            else { " <span class=\"home-proof-badge\" title=\"Meets the featured criteria: sourced, no warning templates, 900+ characters\">Criteria met</span>" }
         } else { "" };
-        // 校正済みバッジの凡例: 基準・判定日・確認者をバッジの近くに明示する
+        // 基準クリアバッジの凡例: 基準・判定日・確認者をバッジの近くに明示する
+        // （旧名称「校正済み」は人手の校正と誤解されるため改名。Tania／Niuniu の指摘）
         let proof_legend = if proof_badge.is_empty() { String::new() } else if l.ja {
-            format!("<p class=\"home-proof-legend\">凡例: 「校正済み」は、出典1件以上・注意書きテンプレートなし・本文900字以上という基準を、{date_label}時点の記事データで判定した印です。確認者: システムによる自動判定（人手の校正を保証するものではありません）。</p>")
+            format!("<p class=\"home-proof-legend\">凡例: 「基準クリア」は、出典1件以上・注意書きテンプレートなし・本文900字以上という基準を、{date_label}時点の記事データで判定した印です。確認者: システムによる自動判定（人手の校正を保証するものではありません）。</p>")
+        } else if l.pt {
+            format!("<p class=\"home-proof-legend\">Legenda: “Critérios cumpridos” significa que o artigo cumpriu os critérios — pelo menos uma fonte, sem modelos de aviso e mais de 900 caracteres de texto — numa verificação automática dos dados do artigo em {date_label}. Verificado por: verificação automática do sistema (não é garantia de revisão humana).</p>")
         } else {
-            format!("<p class=\"home-proof-legend\">Legend: “Proofread” means the article met the criteria — at least one source, no warning templates, and 900+ characters of body text — in an automatic check of the article data as of {date_label}. Checked by: automated system check (not a guarantee of human proofreading).</p>")
+            format!("<p class=\"home-proof-legend\">Legend: “Criteria met” means the article met the criteria — at least one source, no warning templates, and 900+ characters of body text — in an automatic check of the article data as of {date_label}. Checked by: automated system check (not a guarantee of human proofreading).</p>")
         };
         let mut body = format!("<p class=\"home-featured\">{intro}{proof_badge}</p>{proof_legend}\
             <p class=\"home-featured-meta\">{} ・ {} ・ {}</p>",
@@ -1019,9 +1052,12 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
 
 /// getHome 用: 記事が存在する言語（＋常に ja）ごとにフラグメントを生成する。
 /// 返り値は {"ja": "...", "en": "..."} 形式の home_html フィールド。
+/// pt は記事がまだ無くても常に生成する（Tania の指摘対応: ポルトガル語 UI の
+/// 利用者がトップで日本語に落ちず、PT のようこそ＋「記事はまだない」表示に
+/// なるように。PT 記事ができれば通常の版としてそのまま伸びる）。
 fn render_home_fragments(arts: &[Art], derived: &Derived, files: &[Value], recent_events: &[Value],
                          tree: &[Value], now: DateTime<Utc>) -> Value {
-    let mut langs: Vec<String> = vec!["ja".to_string()];
+    let mut langs: Vec<String> = vec!["ja".to_string(), "pt".to_string()];
     for a in arts {
         if a.page_type == "article" && !langs.contains(&a.language) {
             langs.push(a.language.clone());
