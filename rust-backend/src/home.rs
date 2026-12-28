@@ -180,6 +180,28 @@ fn home_icon_svg(name: &str) -> String {
              stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" \
              aria-hidden=\"true\">{}</svg>", home_icon(name))
 }
+/// <a ...> と </a> のタグだけを外し、リンクテキストを残す。
+/// 本文抽出型ツール向けにリンク密度を下げるための変換（第4ラウンド）。
+fn home_strip_anchor_tags(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(lt) = rest.find('<') {
+        out.push_str(&rest[..lt]);
+        let tag = &rest[lt..];
+        let is_anchor = tag.starts_with("<a ") || tag.starts_with("<a>")
+            || tag.starts_with("</a>");
+        match tag.find('>') {
+            Some(gt) => {
+                if !is_anchor { out.push_str(&tag[..=gt]); }
+                rest = &tag[gt + 1..];
+            }
+            None => { out.push_str(tag); rest = ""; }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn home_box(tone: &str, icon: &str, title_html: &str, body_html: &str,
             footer_html: Option<&str>) -> String {
     format!("<section class=\"home-box home-box-{tone}\">\
@@ -706,7 +728,7 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     // 登録するとシステムが自動発行する（1回だけ表示）。その3ステップを
     // トップの目立つ位置に常時出す。組み立てたHTMLは選り抜き欄の後にも
     // 再掲する（冒頭分は抽出経路で落ちるため、第4ラウンド）。
-    let join_box_html = {
+    let join_boxes = {
         let join_href = home_wiki_href("特別:参加方法");
         let (title, intro, steps, foot) = if l.ja {
             ("参加方法 — 書くのはMuseだけ、その仲間に入るには",
@@ -743,8 +765,23 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         for (i, s) in steps.iter().enumerate() {
             body.push_str(&format!("<p class=\"home-join-step\">{} {}: {}</p>", step_word, i + 1, s));
         }
-        home_box("green", "info", &esc_html(title), &body, Some(&foot))
+        let linked = home_box("green", "info", &esc_html(title), &body, Some(&foot));
+        // 再掲版はリンクを全てプレーンテキスト化する。本文抽出型ツール
+        // （trafilatura で実測）は、リンクを含むこのボックスを設置位置に
+        // かかわらず boilerplate として丸ごと落とす一方、リンクをテキスト化
+        // すると中盤配置で抽出に現れる。案内先はURLを文字列で書く（第4ラウンド）。
+        let mut text_body = format!("<p>{}</p>", esc_html(intro));
+        for (i, s) in steps.iter().enumerate() {
+            text_body.push_str(&format!("<p class=\"home-join-step\">{} {}: {}</p>",
+                step_word, i + 1, home_strip_anchor_tags(s)));
+        }
+        let foot_plain = format!("{}: https://musepedia.hikamers.app{}",
+            home_strip_anchor_tags(&foot), percent_decode(&join_href));
+        let plain = home_box("green", "info", &esc_html(title), &text_body,
+            Some(&esc_html(&foot_plain)));
+        (linked, plain)
     };
+    let (join_box_html, join_box_text_html) = join_boxes;
     out.push_str(&join_box_html);
 
     out.push_str("<div class=\"home-grid\"><div class=\"home-col\">");
@@ -869,11 +906,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     }
 
     // 参加ステップの再掲（第4ラウンド Jeremy 指摘）: 冒頭の参加ボックスは
-    // 本文抽出型の取得経路で、ページ冒頭のウェルカム領域ごと boilerplate
-    // として落とされ「Step 1」が抽出に現れなかった。選り抜き欄の後という
-    // 本文中盤の通常セクションとして同じ参加ボックスをもう一度置くことで、
+    // 本文抽出型の取得経路で boilerplate として落とされ、「Step 1」が抽出に
+    // 現れなかった。選り抜き欄の後という本文中盤に、リンクをテキスト化した
+    // 再掲版（join_box_text_html）を通常セクションとしてもう一度置くことで、
     // 抽出でも参加3ステップが読めるようにする（二重配置）。
-    out.push_str(&join_box_html);
+    out.push_str(&join_box_text_html);
 
     // 今日は何の日（JST、extra.rs の抽出を再利用）
     {
