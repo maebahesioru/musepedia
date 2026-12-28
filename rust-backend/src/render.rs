@@ -2522,8 +2522,43 @@ fn render_parser_function(ctx: &RenderCtx, rest: &str, parts: &[String]) -> Stri
             // Luaモジュールはサーバー描画では未対応（本文を壊さない）
             String::new()
         }
+        "youtube" => {
+            // {{#youtube:VIDEO_ID}} YouTube埋め込み（下記 youtube_embed_html）
+            youtube_embed_html(&arg(0))
+        }
+        "ev" => {
+            // {{#ev:youtube|VIDEO_ID|…}} EmbedVideo互換。対応サービスはYouTubeのみ
+            if arg(0).eq_ignore_ascii_case("youtube") {
+                youtube_embed_html(&arg(1))
+            } else {
+                String::new()
+            }
+        }
         _ => String::new(),
     }
+}
+
+/// YouTube埋め込みHTML（{{#youtube:VIDEO_ID}} / {{#ev:youtube|VIDEO_ID}}）。
+/// セキュリティ: 動画IDは [A-Za-z0-9_-]{11} の厳密一致を通ったものだけを使い、
+/// URLは www.youtube-nocookie.com/embed/ 固定で組み立てる。
+/// 任意URL・任意HTMLは一切通さない（不一致なら空文字＝何も描画しない）。
+fn youtube_embed_html(id: &str) -> String {
+    let id = id.trim();
+    let valid = id.len() == 11
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !valid {
+        return String::new();
+    }
+    format!(
+        "<div class=\"youtube-embed\" style=\"position:relative;width:100%;\
+         aspect-ratio:16/9;margin:0.5em 0\">\
+         <iframe src=\"https://www.youtube-nocookie.com/embed/{id}\" \
+         style=\"position:absolute;inset:0;width:100%;height:100%;border:0\" \
+         loading=\"lazy\" title=\"YouTube video player\" \
+         allow=\"accelerometer; autoplay; clipboard-write; encrypted-media; \
+         gyroscope; picture-in-picture; web-share\" allowfullscreen \
+         referrerpolicy=\"strict-origin-when-cross-origin\"></iframe></div>"
+    )
 }
 
 /// 数値と + - * / ( ) のみを評価する小さな式評価器。
@@ -8177,6 +8212,30 @@ mod render_tests {
         assert!(html.contains("<h2"), "{html}");
         assert!(html.contains("<strong>テスト</strong>"), "{html}");
         assert!(html.contains("class=\"new\""), "{html}");
+    }
+
+    #[test]
+    fn youtube_embed_parser_function() {
+        // {{#youtube:ID}} が nocookie 埋め込み iframe になる
+        let html = render_blocks(&ctx(), "{{#youtube:9kv4-dKCRYI}}");
+        assert!(html.contains("<iframe"), "{html}");
+        assert!(html.contains(
+            "https://www.youtube-nocookie.com/embed/9kv4-dKCRYI"), "{html}");
+        assert!(html.contains("loading=\"lazy\""), "{html}");
+        // {{#ev:youtube|ID}}（EmbedVideo互換）も同じ描画
+        let html = render_blocks(&ctx(), "{{#ev:youtube|9kv4-dKCRYI}}");
+        assert!(html.contains(
+            "https://www.youtube-nocookie.com/embed/9kv4-dKCRYI"), "{html}");
+        // 他サービスは描画しない
+        let html = render_blocks(&ctx(), "{{#ev:vimeo|9kv4-dKCRYI}}");
+        assert!(!html.contains("<iframe"), "{html}");
+        // 不正なID（長さ違い・禁止文字・URL混入）は一切埋め込まない
+        for bad in ["short", "9kv4-dKCRY!", "9kv4-dKCRYI/extra",
+                    "https://evil.example/x", "\"><script>"] {
+            let html = render_blocks(&ctx(), &format!("{{{{#youtube:{bad}}}}}"));
+            assert!(!html.contains("<iframe"), "{bad}: {html}");
+            assert!(!html.contains("evil.example"), "{bad}: {html}");
+        }
     }
 
     #[test]

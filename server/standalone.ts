@@ -175,7 +175,8 @@ const SECURITY_HEADERS: Record<string, string> = {
   "content-security-policy":
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
     "img-src 'self' data: blob: https:; media-src 'self' blob: https:; " +
-    "connect-src 'self'; font-src 'self' data:; object-src 'none'; " +
+    "connect-src 'self'; font-src 'self' data:; " +
+    "frame-src https://www.youtube-nocookie.com; object-src 'none'; " +
     "base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
   "x-content-type-options": "nosniff",
   "referrer-policy": "strict-origin-when-cross-origin",

@@ -3617,6 +3617,7 @@ async fn security_headers(req: Request, next: Next) -> Response {
         "default-src 'self'; script-src 'self' '{CHUNK_RELOAD_CSP_HASH}'; \
          style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
          media-src 'self' blob: https:; connect-src 'self'; font-src 'self' data:; \
+         frame-src https://www.youtube-nocookie.com; \
          object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
     let pairs: [(&str, &str); 5] = [
         ("content-security-policy", csp.as_str()),
