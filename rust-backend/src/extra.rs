@@ -1389,6 +1389,11 @@ fn on_this_day_is_noise(sentence: &str, text: &str) -> bool {
     if hay.contains("決定記録") || hay.to_lowercase().contains("decisions.md") {
         return true;
     }
+    // 検証用テストデータ・ダミーデータなど運用内部の作業記録も出来事ではない
+    if ["テストデータ", "ダミーデータ", "検証用テスト", "サンプルデータ"]
+        .iter().any(|k| hay.contains(k)) {
+        return true;
+    }
     let lower = hay.to_lowercase();
     if lower.contains("accessed") || lower.contains("retrieved") {
         return true;
@@ -1417,6 +1422,17 @@ fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
         if let Some(lang) = language {
             if art.language != lang { continue; }
         }
+        // 運営・プロジェクト系ページ（Musepedia: 等）は百科事典の記事ではない。
+        // 検証用テストデータの削除記録など運用内部の話が「Muse界隈のできごと」に
+        // 並ぶという指摘（ヤマミューズ）への対処で、名前空間付きページは対象外にする。
+        if art.page_type != "article" { continue; }
+        if ["Musepedia:", "Template:", "テンプレート:", "モジュール:", "ヘルプ:",
+            "カテゴリ:", "ファイル:", "利用者:", "特別:"]
+            .iter().any(|p| art.title.starts_with(p)) { continue; }
+        // 人物記事か（生没年月日フィールドを持つ）。誕生日・忌日の断片文に
+        // 主語（記事名）を補う判定に使う。
+        let is_person = art.body.contains("生年月日") || art.body.contains("没年月日")
+            || art.body.contains("誕生") && art.body.contains("死去");
         // Infoboxの生没年月日フィールド（1行記法でも拾う）
         let mut seen_texts: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (field, kind, suffix) in [
@@ -1507,9 +1523,17 @@ fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
                     if text.chars().count() < 8 { continue; }
                     // 確認日・決定記録など出来事でない文は載せない（歴史側も共通）
                     if on_this_day_is_noise(sentence, &text) { continue; }
+                    let kind = on_this_day_kind(sentence);
+                    // 誕生日・忌日の文は前の文の主語を引き継いだ断片になりがちで、
+                    // 単独で出すと誰の話か分からない（ヤマミューズの指摘）。
+                    // 人物記事で本文に記事名が含まれない場合は主語を補う。
+                    let text = if (kind == "birth" || kind == "death") && is_person
+                        && art.language == "ja" && !text.contains(&art.title) {
+                        format!("{}は、{}", art.title, text)
+                    } else { text };
                     if !seen_texts.insert(text.clone()) { continue; }
                     entries.push(json!({
-                        "kind": on_this_day_kind(sentence),
+                        "kind": kind,
                         "year": year,
                         "text": text,
                         "author": art.last_author,
@@ -1559,6 +1583,31 @@ fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
             let key: String = e["text"].as_str().unwrap_or("")
                 .chars().filter(|c| !c.is_whitespace()).collect();
             key.is_empty() || seen_global.insert(key)
+        });
+    }
+    // 同一記事・同一年で、誕生日／忌日／記念日として拾えた項目がある場合、
+    // 同じ日付を指す導入文（「X（…、1922年12月28日 - 2018年…）は、…である」）
+    // が種別 event として重ねて出るのを防ぐ（Jeremy の指摘: スタン・リーと
+    // 石原裕次郎が誕生日とできごとの両方に出ていた）。具体的な種別を優先し、
+    // event 側を落とす。
+    {
+        let mut specific: std::collections::HashSet<(String, i64)> =
+            std::collections::HashSet::new();
+        for e in &entries {
+            if e["kind"].as_str() != Some("event") {
+                if let Some(y) = e["year"].as_i64() {
+                    specific.insert((
+                        e["source_slug"].as_str().unwrap_or("").to_string(), y));
+                }
+            }
+        }
+        entries.retain(|e| {
+            if e["kind"].as_str() != Some("event") { return true; }
+            match e["year"].as_i64() {
+                Some(y) => !specific.contains(
+                    &(e["source_slug"].as_str().unwrap_or("").to_string(), y)),
+                None => true,
+            }
         });
     }
     let kind_rank = |k: &str| match k { "anniversary" => 0, "birth" => 1, "death" => 2, _ => 3 };
