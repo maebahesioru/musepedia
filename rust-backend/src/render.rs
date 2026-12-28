@@ -4162,6 +4162,41 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
 /// 参考文献リスト（{{reflist}} / {{notelist}} / 末尾自動追加 共通）。
 /// group で対象脚注を絞り、col は列数（"2"）または列幅（"30em"）、
 /// liststyle は ol のマーカー様式（本家 reflist 引数）。
+/// 出典エントリの冗長化: 描画済みエントリに含まれる最初の外部リンクの
+/// ホスト名を返す（可視テキストに既にホスト名が含まれていれば None）。
+/// リンクだけの出典エントリは、リンクを落とす抽出経路（trafilatura /
+/// Readability 等）で出典ごと消えるため、サイト名相当のプレーンテキストを
+/// 併記して出典がテキストとして残るようにする。
+fn ref_host_note(text: &str) -> Option<String> {
+    let mut rest = text;
+    let href = loop {
+        let pos = rest.find("href=\"")?;
+        let after = &rest[pos + 6..];
+        let end = after.find('"')?;
+        let v = &after[..end];
+        if v.starts_with("http://") || v.starts_with("https://") { break v; }
+        rest = &after[end..];
+    };
+    let authority = href.split("://").nth(1)?;
+    let hostport = authority.split(['/', '?', '#']).next()?;
+    let host = hostport.rsplit('@').next()?.split(':').next()?;
+    if host.is_empty() || !host.contains('.') { return None; }
+    // タグを除いた可視テキストにホスト名が既出なら付けない
+    // （URLそのものが見出しになっているエントリ等）
+    let mut visible = String::new();
+    let mut in_tag = false;
+    for c in text.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => visible.push(c),
+            _ => {}
+        }
+    }
+    if visible.contains(host) { return None; }
+    Some(host.to_string())
+}
+
 fn references_html(ctx: &RenderCtx, group: &str, col: Option<&str>,
                    liststyle: Option<&str>) -> String {
     let mut entries: Vec<usize> = ctx.refs.iter().enumerate()
@@ -4210,11 +4245,15 @@ fn references_html(ctx: &RenderCtx, group: &str, col: Option<&str>,
         esc_html(group)));
     for &i in &entries {
         let r = &ctx.refs[i];
-        let text = if r.text.trim().is_empty() {
+        let mut text = if r.text.trim().is_empty() {
             "（出典の詳細は未定義）".to_string()
         } else {
             render_inline(ctx, r.text.trim())
         };
+        // 出典エントリにはサイト名（ホスト名）をプレーンテキストで併記する
+        if let Some(host) = ref_host_note(&text) {
+            text.push_str(&format!("（{host}）"));
+        }
         if styled {
             // liststyle指定時はolマーカーが番号になるため span は出さない
             s.push_str(&format!(
@@ -9228,6 +9267,24 @@ mod render_tests {
         assert!(html.contains(
             "<span class=\"reference-number\">[1]</span> <a href=\"https://example.com/\""),
             "{html}");
+    }
+
+    #[test]
+    fn reflist_entries_carry_plain_text_host() {
+        // リンクだけの出典エントリにはホスト名がプレーンテキストで併記され、
+        // リンクを落とす抽出でも出典（サイト名）がテキストとして残る
+        let html = render_body_only(&ctx(),
+            "本文{{cite web|url=https://www.britannica.com/biography/X|title=項目名 - Britannica}}。\\n\\n{{reflist}}");
+        assert!(html.contains(">項目名 - Britannica</a>"), "{html}");
+        assert!(html.contains("（www.britannica.com）</li>"), "{html}");
+        // URL自体が見出しのエントリは二重に付けない
+        let html = render_body_only(&ctx(),
+            "本文{{cite web|url=https://example.com/a}}。\\n\\n{{reflist}}");
+        assert!(!html.contains("（example.com）"), "{html}");
+        // リンクの無い脚注には付けない
+        let html = render_body_only(&ctx(),
+            "本文<ref>山田太郎『書名』出版社、2020年</ref>。\\n\\n{{reflist}}");
+        assert!(html.contains("山田太郎『書名』出版社、2020年</li>"), "{html}");
     }
 
     #[test]
