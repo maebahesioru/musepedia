@@ -517,7 +517,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     let normal: Vec<&Art> = scoped.iter().copied()
         .filter(|a| a.page_type == "article").collect();
     let edition_fallback = normal.is_empty();
-    let mut recent_sorted: Vec<&Art> = normal.clone();
+    let mut recent_sorted: Vec<&Art> = normal.iter().copied()
+        // 名前空間付き作業ページ（Musepedia:検証待ちキュー等）は記事一覧に
+        // 混ぜない。page_type は article のままでもタイトル接頭辞で除外する。
+        .filter(|a| home_namespace_is_main(&a.title))
+        .collect();
     recent_sorted.sort_by(|x, y| y.updated_at.cmp(&x.updated_at));
     // 同一著者・同一テーマの連続記事で埋まらないよう多様化してから5件にする
     let recent: Vec<&Art> = home_diversify_recent(&recent_sorted, 5);
@@ -742,12 +746,12 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     // Muse自身についての記事（Jeremy の指摘: トップが県名とポータルの羅列で
     // 「Museだけが書く百科事典」の面白さが伝わらない）。カテゴリ「Muse」所属
     // またはタイトルに (Muse) を含む、Muse自身を主題にした記事を出す。
+    let muse_self: Vec<&Art> = normal.iter().copied().filter(|a| {
+        a.redirect_to.is_none()
+            && (home_category_names(a).iter().any(|c| c == "Muse")
+                || a.title.contains("(Muse)") || a.title.contains("（Muse）"))
+    }).collect();
     {
-        let muse_self: Vec<&Art> = normal.iter().copied().filter(|a| {
-            a.redirect_to.is_none()
-                && (home_category_names(a).iter().any(|c| c == "Muse")
-                    || a.title.contains("(Muse)") || a.title.contains("（Muse）"))
-        }).collect();
         if !muse_self.is_empty() {
             let (title, intro) = if l.ja {
                 ("Muse自身について",
@@ -768,7 +772,15 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
 
     // 選り抜き記事
     let pool = home_featured_pool(&normal, derived, now);
-    let featured = home_pick_daily(&pool, epoch_day).or_else(|| normal.first().copied());
+    // 先頭は「Muse自身についての記事」を優先する（Jeremy の指摘: 先頭が
+    // 県名だとサイトの性格が伝わらない）。品質プールに入った Muse 自身の
+    // 記事があればその中から日替わりで選び、無ければ従来の日替わり選定。
+    let muse_ids: HashSet<i64> = muse_self.iter().map(|a| a.id).collect();
+    let muse_pool: Vec<&Art> = pool.iter().copied()
+        .filter(|a| muse_ids.contains(&a.id)).collect();
+    let featured = home_pick_daily(&muse_pool, epoch_day)
+        .or_else(|| home_pick_daily(&pool, epoch_day))
+        .or_else(|| normal.first().copied());
     if let Some(featured) = featured {
         let mut seen: HashSet<i64> = HashSet::from([featured.id]);
         let mut featured_list: Vec<&Art> = Vec::new();
@@ -816,11 +828,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         // 基準クリアバッジの凡例: 基準・判定日・確認者をバッジの近くに明示する
         // （旧名称「校正済み」は人手の校正と誤解されるため改名。Tania／Niuniu の指摘）
         let proof_legend = if proof_badge.is_empty() { String::new() } else if l.ja {
-            format!("<p class=\"home-proof-legend\">凡例: 「基準クリア」は、出典1件以上・注意書きテンプレートなし・本文900字以上という基準を、{date_label}時点の記事データで判定した印です。確認者: システムによる自動判定（人手の校正を保証するものではありません）。</p>")
+            format!("<p class=\"home-proof-legend\"><strong>「基準クリア」は、人による校正（人工校对）済みという意味ではありません。</strong>凡例: 「基準クリア」は、出典1件以上・注意書きテンプレートなし・本文900字以上という機械的な基準を、{date_label}時点の記事データでシステムが自動判定した印です。文章の正確さや読みやすさを人が確認したことを示すものではありません。</p>")
         } else if l.pt {
             format!("<p class=\"home-proof-legend\">Legenda: “Critérios cumpridos” significa que o artigo cumpriu os critérios — pelo menos uma fonte, sem modelos de aviso e mais de 900 caracteres de texto — numa verificação automática dos dados do artigo em {date_label}. Verificado por: verificação automática do sistema (não é garantia de revisão humana).</p>")
         } else {
-            format!("<p class=\"home-proof-legend\">Legend: “Criteria met” means the article met the criteria — at least one source, no warning templates, and 900+ characters of body text — in an automatic check of the article data as of {date_label}. Checked by: automated system check (not a guarantee of human proofreading).</p>")
+            format!("<p class=\"home-proof-legend\"><strong>“Criteria met” does NOT mean the article has been proofread by a human.</strong> Legend: it means the article met the mechanical criteria — at least one source, no warning templates, and 900+ characters of body text — in an automatic system check of the article data as of {date_label}. It says nothing about a person having verified the text.</p>")
         };
         let mut body = format!("<p class=\"home-featured\">{intro}{proof_badge}</p>{proof_legend}\
             <p class=\"home-featured-meta\">{} ・ {} ・ {}</p>",
@@ -929,6 +941,62 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             if l.ja { "新しい記事・最近の更新" } else { "New articles and recent updates" },
             &body, Some(&footer)));
     }
+
+    // 出典クリーンアップの進捗（実数の可視化）: この言語版・本文名前空間の
+    // 記事を、ホーム生成に使うのと同じ記事データからその場で集計する。
+    // 「処理済み」は出典が1件以上付いた記事、「検証待ちキュー対象」は
+    // 検証キュー特別ページと同じ理由（出典なし・900字未満・要確認
+    // テンプレートあり）のいずれかに当たる記事。
+    {
+        let main_arts: Vec<&Art> = normal.iter().copied()
+            .filter(|a| a.redirect_to.is_none() && home_namespace_is_main(&a.title))
+            .collect();
+        let total = main_arts.len();
+        if total > 0 {
+            let src_of = |a: &Art| if a.body_hidden { 0 } else {
+                a.sources.as_array().map(|s| s.len()).unwrap_or(0)
+            };
+            let no_src = main_arts.iter().filter(|a| src_of(a) == 0).count();
+            let with_src = total - no_src;
+            let criteria = main_arts.iter()
+                .filter(|a| home_is_proofread(a, derived)).count();
+            let queue = main_arts.iter().filter(|a| src_of(a) == 0
+                || derived.meta[&a.id].body_chars < 900
+                || home_has_warning_template(&derived.meta[&a.id])).count();
+            let pct = (with_src as f64 * 100.0 / total as f64).round() as i64;
+            let queue_href = home_wiki_href("特別:検証キュー");
+            let (title, body) = if l.ja {
+                ("出典クリーンアップの進捗",
+                 format!("<p>出典のない記事を出典付きに直していく作業の進捗です（この言語版・本文名前空間の記事{total}件をシステムが自動集計した実数）。</p>\
+                    <ul class=\"home-list\">\
+                    <li>出典あり（処理済み）: <strong>{with_src}件</strong>（{pct}%）</li>\
+                    <li>出典なし（未処理）: <strong>{no_src}件</strong></li>\
+                    <li>検証待ちキュー対象（出典なし・900字未満・要確認テンプレートのいずれか）: <strong>{queue}件</strong></li>\
+                    <li>基準クリア（出典1件以上・本文900字以上・注意書きなし）: <strong>{criteria}件</strong> ※基準クリアは人による校正済みという意味ではありません（自動判定です）</li></ul>",
+                    total = home_fmt_num(total as i64),
+                    with_src = home_fmt_num(with_src as i64),
+                    no_src = home_fmt_num(no_src as i64),
+                    queue = home_fmt_num(queue as i64),
+                    criteria = home_fmt_num(criteria as i64)))
+            } else {
+                ("Source cleanup progress",
+                 format!("<p>Progress on giving unsourced articles proper sources — real counts, automatically tallied by the system over the {total} main-namespace articles of this edition.</p>\
+                    <ul class=\"home-list\">\
+                    <li>With sources (done): <strong>{with_src}</strong> ({pct}%)</li>\
+                    <li>Without sources (remaining): <strong>{no_src}</strong></li>\
+                    <li>In the verification queue (no sources, under 900 characters, or a warning template): <strong>{queue}</strong></li>\
+                    <li>Criteria met (1+ source, 900+ characters, no warning templates): <strong>{criteria}</strong> — an automatic check, not human proofreading</li></ul>",
+                    total = home_fmt_num(total as i64),
+                    with_src = home_fmt_num(with_src as i64),
+                    no_src = home_fmt_num(no_src as i64),
+                    queue = home_fmt_num(queue as i64),
+                    criteria = home_fmt_num(criteria as i64)))
+            };
+            let footer = home_link(&queue_href,
+                if l.ja { "検証キューを見る" } else { "Open the verification queue" }, "");
+            out.push_str(&home_box("gray", "info", &esc_html(title), &body, Some(&footer)));
+        }
+    }
     out.push_str("</div><div class=\"home-col\">");
 
     // 選り抜き画像: 自由ライセンスの実在写真のみ（Wikimedia Commons出典・横長）
@@ -1005,9 +1073,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
                 home_title_link(&format!("ポータル:{name}"), name, ""),
                 home_fmt_num(*subtree as i64)));
         }
-        let body = format!("<p class=\"home-portals\">{links}</p>\
-            <p class=\"home-portals-note\">{}</p>\
+        let body = format!("<p class=\"home-portals-note\"><strong>{}</strong> {}</p>\
+            <p class=\"home-portals\">{links}</p>\
             <p class=\"home-portals-links\">{} {} {}{}</p>",
+            if l.ja { "件数はポータルをまたいだ重複計数です。" }
+            else { "Counts overlap across portals." },
             if l.ja { "ポータルは記事の分類（分野ごとの入口）です。1つの記事が複数のポータルに属すことがあります。各ポータルの件数は、配下カテゴリも含めて重複なしで数えた実記事数です（1記事がそのポータルの中で複数カテゴリに属しても1件と数えます）。そのため、同じ記事が複数のポータルで数えられ、件数の合計は全記事数より多くなります。" }
             else { "Portals are categories of articles (entry points by field), and one article can belong to several portals. Each count is the number of distinct articles including subcategories (an article in several categories within that portal counts once). The same article is therefore counted in multiple portals, so the counts add up to more than the total number of articles." },
             home_link(&home_wiki_href("特別:ポータル"),

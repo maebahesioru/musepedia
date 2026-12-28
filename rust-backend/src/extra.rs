@@ -1302,6 +1302,102 @@ fn on_this_day_match(line: &str, month: u32, day: u32) -> Option<Option<i64>> {
     // 年なしMM-DDは住所（例: 1-1）の誤抽出が多いため対象外。ISO形式は上記で拾う。
     None
 }
+/// 文中の全ての日付出現（byte位置・月・日・年）を列挙する。
+/// 「YYYY年M月D日」と「M月D日」の両形を拾う。
+fn on_this_day_dates(line: &str) -> Vec<(usize, usize, u32, u32, Option<i64>)> {
+    let mut out: Vec<(usize, usize, u32, u32, Option<i64>)> = Vec::new();
+    for (m_mark, d_mark) in [("月", "日"), ("월", "일")] {
+        let mut from = 0;
+        while let Some(rel) = line[from..].find(m_mark) {
+            let at = from + rel;
+            if let Some((m, m_start)) = digits_before(line, at, 2) {
+                let mut p = at + m_mark.len();
+                while p < line.len() && line[p..].starts_with(' ') { p += 1; }
+                if let Some((d, d_end)) = digits_after(line, p, 2) {
+                    if line[d_end..].starts_with(d_mark)
+                        && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                        // 直前の YYYY年（括弧書きを挟む場合も12文字以内で拾う）
+                        let mut year = None;
+                        let mut start = m_start;
+                        let before: String = line[..m_start].chars()
+                            .rev().take(12).collect::<String>()
+                            .chars().rev().collect();
+                        let bchars: Vec<char> = before.chars().collect();
+                        for i in 0..bchars.len() {
+                            if bchars[i] == '年' && i >= 4
+                                && bchars[i - 4..i].iter().all(|c| c.is_ascii_digit())
+                                && !bchars[i + 1..].iter().any(|c| *c == '日')
+                            {
+                                let y: String = bchars[i - 4..i].iter().collect();
+                                if let Ok(y) = y.parse::<i64>() {
+                                    if (100..=9999).contains(&y) {
+                                        year = Some(y);
+                                        // 年の開始位置まで start を広げる
+                                        let ychars = before[..].chars().count();
+                                        let _ = ychars;
+                                        let byte_off: usize = before.char_indices()
+                                            .nth(i - 4).map(|(b, _)| b).unwrap_or(0);
+                                        start = m_start - (before.len() - byte_off);
+                                    }
+                                }
+                            }
+                        }
+                        out.push((start, d_end + d_mark.len(), m as u32, d as u32, year));
+                    }
+                }
+            }
+            from = at + m_mark.len();
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+/// 誕生日／忌日の判定は「その日付に結びついた」生没表現だけで行う。
+/// 1文に複数の日付がある場合（例: ウェストミンスター寺院の文は
+/// 「1065年12月28日に献堂…1066年1月5日に死去」と、献堂日と忌日が
+/// 別の日付）、従来の on_this_day_kind は文のどこかに「死去」があれば
+/// 最初にマッチした日付を忌日にしてしまい、12月28日が1065年の忌日に
+/// 見えるずれが出ていた。生没キーワードの直前にある日付をその
+/// キーワードの日付とみなし、対象日と一致するときだけ birth/death にする。
+fn on_this_day_kind_for(line: &str, month: u32, day: u32) -> &'static str {
+    let dates = on_this_day_dates(line);
+    if dates.is_empty() { return on_this_day_kind(line); }
+    let lower = line.to_lowercase();
+    let positions = |words: &[&str], hay: &str| -> Vec<usize> {
+        let mut out = Vec::new();
+        for w in words {
+            let mut from = 0;
+            while let Some(rel) = hay[from..].find(w) {
+                out.push(from + rel);
+                from += rel + w.len();
+            }
+        }
+        out
+    };
+    let death_pos = positions(&["死去", "逝去", "亡くな", "died", "falleció", "fallecio",
+        "décès", "deces", "gestorben", "توفي", "사망", "별세"], &lower);
+    let birth_pos = positions(&["誕生", "生誕", "出生", "生まれ", "born", "nacido",
+        "nacida", "geboren", "ولد", "출생", "탄생"], &lower);
+    // キーワード位置より前に終わる最後の日付が、そのキーワードの日付
+    let associated = |pos: usize| dates.iter().filter(|d| d.1 <= pos).last().copied();
+    for pos in &death_pos {
+        if let Some((_, _, m, d, _)) = associated(*pos) {
+            if m == month && d == day { return "death"; }
+        }
+    }
+    for pos in &birth_pos {
+        if let Some((_, _, m, d, _)) = associated(*pos) {
+            if m == month && d == day { return "birth"; }
+        }
+    }
+    let lower_ref = lower.as_str();
+    if ["記念日", "anniversary", "aniversario", "anniversaire", "jahrestag", "ذكرى", "기념일"]
+        .iter().any(|k| lower_ref.contains(k)) && death_pos.is_empty() && birth_pos.is_empty() {
+        return "anniversary";
+    }
+    "event"
+}
 fn on_this_day_kind(line: &str) -> &'static str {
     let lower = line.to_lowercase();
     let anniversary = ["記念日", "anniversary", "aniversario", "anniversaire", "jahrestag", "ذكرى", "기념일"]
@@ -1527,7 +1623,7 @@ fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
                     if text.chars().count() < 8 { continue; }
                     // 確認日・決定記録など出来事でない文は載せない（歴史側も共通）
                     if on_this_day_is_noise(sentence, &text) { continue; }
-                    let kind = on_this_day_kind(sentence);
+                    let kind = on_this_day_kind_for(sentence, month, day);
                     // 誕生日・忌日の文は前の文の主語を引き継いだ断片になりがちで、
                     // 単独で出すと誰の話か分からない（ヤマミューズの指摘）。
                     // 人物記事で本文に記事名が含まれない場合は主語を補う。
@@ -2132,7 +2228,19 @@ fn search_snippet(art: &Art, terms: &[String]) -> String {
 }
 #[cfg(test)]
 mod snippet_tests {
-    use super::clean_body_for_snippet;
+    use super::{clean_body_for_snippet, on_this_day_kind_for};
+    #[test]
+    fn on_this_day_kind_binds_death_to_its_own_date() {
+        // ウェストミンスター寺院型: 献堂日（12月28日）と忌日（1月5日）が1文にある。
+        // 12月28日は「できごと」、1月5日が「忌日」でなければならない。
+        let s = "新しい聖堂は1065年12月28日に献堂されたが、エドワードは病のため式に出席できず、そのわずか数日後の1066年1月5日に死去し、翌日に新しい聖堂へ葬られた";
+        assert_eq!(on_this_day_kind_for(s, 12, 28), "event");
+        assert_eq!(on_this_day_kind_for(s, 1, 5), "death");
+        // 単一日付の通常形は従来どおり
+        assert_eq!(on_this_day_kind_for("モーリス・ラヴェルは、1937年12月28日、パリで死去した", 12, 28), "death");
+        assert_eq!(on_this_day_kind_for("スタン・リーは、1922年12月28日、ニューヨーク市マンハッタンに生まれた", 12, 28), "birth");
+        assert_eq!(on_this_day_kind_for("石原裕次郎は、1934年（昭和9年）12月28日、兵庫県神戸市須磨区に生まれ、北海道小樽市や神奈川県逗子市で育った", 12, 28), "birth");
+    }
     #[test]
     fn strips_bold_italic_and_links() {
         let body = "'''Model Context Protocol'''（略称'''MCP'''）は、[[人工知能]]の''標準''である。\
@@ -4162,11 +4270,22 @@ async fn act_export_articles(app: &Shared, args: &Value, id: &Identity) -> R<Val
     let language = opt_language(args)?;
     let slugs_filter: Option<HashSet<String>> = args.get("slugs").and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect());
+    // 自助エクスポート（mine=true / exportMyArticles）: ログイン中アカウントが
+    // 自分で作成（初版の著者）または編集（いずれかの版の著者）した記事だけに
+    // 絞る。他人の記事は含まれない。
+    let mine = args.get("mine").and_then(|v| v.as_bool()).unwrap_or(false);
+    let my_article_ids: Option<HashSet<i64>> = if mine {
+        let actor = id.actor();
+        let rows = app.query(
+            "SELECT DISTINCT article_id FROM revisions WHERE author=$1", &[&actor]).await?;
+        Some(rows.iter().map(|r| r.get::<_, i64>("article_id")).collect())
+    } else { None };
     let arts = load_arts(app).await?;
     let selected: Vec<&Art> = arts.iter().filter(|a| {
         language.as_ref().map(|l| &a.language == l).unwrap_or(true)
             && slugs_filter.as_ref().map(|set| set.contains(&a.slug)).unwrap_or(true)
-    }).take(500).collect();
+            && my_article_ids.as_ref().map(|set| set.contains(&a.id)).unwrap_or(true)
+    }).take(if mine { 2000 } else { 500 }).collect();
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<mediawiki xmlns=\"http://www.mediawiki.org/xml/export-0.11/\" \
          xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" version=\"0.11\" xml:lang=\"ja\">\n\
@@ -4240,7 +4359,7 @@ async fn act_export_articles(app: &Shared, args: &Value, id: &Identity) -> R<Val
         &format!("{}件の記事をXMLエクスポートした", slugs.len()), None, "").await;
     Ok(json!({
         "xml": xml, "count": slugs.len(), "slugs": slugs,
-        "include_history": include_history,
+        "include_history": include_history, "mine": mine,
     }))
 }
 fn find_tag_open(xml: &str, tag: &str, from: usize) -> Option<usize> {

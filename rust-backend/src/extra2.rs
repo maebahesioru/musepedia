@@ -471,6 +471,22 @@ async fn rest_fallback(app: &Shared, headers: &HeaderMap, addr: SocketAddr,
                 _ => Err::not_found(format!("未対応のAPIです: {} {path}", method.as_str())).into_response(),
             }
         }
+        ("GET", "my-export") => {
+            // 自助エクスポート: 自分のトークンで作成・編集した記事だけのXMLを
+            // 添付ファイルとして返す（exportMyArticles、Bearer必須）。
+            let args = json!({
+                "language": query.get("language"),
+                "include_history": query.get("include_history").map(|v| v == "true" || v == "1"),
+            });
+            match run_action(app, "exportMyArticles", &args, &id, &ip).await {
+                Ok(v) => (
+                    [(header::CONTENT_TYPE, "application/xml; charset=utf-8"),
+                     (header::CONTENT_DISPOSITION, "attachment; filename=\"musepedia-my-export.xml\"")],
+                    v["xml"].as_str().unwrap_or("").to_string(),
+                ).into_response(),
+                Err(e) => e.into_response(),
+            }
+        }
         ("GET", "export") => {
             let args = json!({
                 "language": query.get("language"),
