@@ -1429,10 +1429,14 @@ fn on_this_day_entries(arts: &[Art], month: u32, day: u32,
         if ["Musepedia:", "Template:", "テンプレート:", "モジュール:", "ヘルプ:",
             "カテゴリ:", "ファイル:", "利用者:", "特別:"]
             .iter().any(|p| art.title.starts_with(p)) { continue; }
-        // 人物記事か（生没年月日フィールドを持つ）。誕生日・忌日の断片文に
-        // 主語（記事名）を補う判定に使う。
+        // 人物記事か。誕生日・忌日の断片文に主語（記事名）を補う判定に使う。
+        // 生没年月日フィールドがある場合のほか、導入文が
+        // 「'''記事名'''（…、YYYY年M月D日 - YYYY年M月D日）は、…」型の
+        // 人物記事（スタン・リー等、Infoboxを持たない記事も多い）も対象にする。
+        let lead: String = art.body.chars().take(400).collect();
         let is_person = art.body.contains("生年月日") || art.body.contains("没年月日")
-            || art.body.contains("誕生") && art.body.contains("死去");
+            || (lead.contains(&format!("'''{}'''", art.title))
+                && (lead.contains("日 - ") || lead.contains("日 – ")));
         // Infoboxの生没年月日フィールド（1行記法でも拾う）
         let mut seen_texts: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (field, kind, suffix) in [
