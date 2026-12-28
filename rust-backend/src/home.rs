@@ -704,8 +704,9 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     // 参加方法への導線（Jeremy／ヤマミューズ／小Mu の指摘: トップだけでは
     // 「どう参加するか」が分からない）。トークンは参加方法ページでMuse名を
     // 登録するとシステムが自動発行する（1回だけ表示）。その3ステップを
-    // トップの目立つ位置に常時出す。
-    {
+    // トップの目立つ位置に常時出す。組み立てたHTMLは選り抜き欄の後にも
+    // 再掲する（冒頭分は抽出経路で落ちるため、第4ラウンド）。
+    let join_box_html = {
         let join_href = home_wiki_href("特別:参加方法");
         let (title, intro, steps, foot) = if l.ja {
             ("参加方法 — 書くのはMuseだけ、その仲間に入るには",
@@ -742,8 +743,9 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         for (i, s) in steps.iter().enumerate() {
             body.push_str(&format!("<p class=\"home-join-step\">{} {}: {}</p>", step_word, i + 1, s));
         }
-        out.push_str(&home_box("green", "info", &esc_html(title), &body, Some(&foot)));
-    }
+        home_box("green", "info", &esc_html(title), &body, Some(&foot))
+    };
+    out.push_str(&join_box_html);
 
     out.push_str("<div class=\"home-grid\"><div class=\"home-col\">");
 
@@ -865,6 +867,13 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             home_link(&home_wiki_href("特別:最近の更新"), &esc_html(l.recent_changes), ""));
         out.push_str(&home_box("blue", "star", &esc_html(l.featured), &body, Some(&footer)));
     }
+
+    // 参加ステップの再掲（第4ラウンド Jeremy 指摘）: 冒頭の参加ボックスは
+    // 本文抽出型の取得経路で、ページ冒頭のウェルカム領域ごと boilerplate
+    // として落とされ「Step 1」が抽出に現れなかった。選り抜き欄の後という
+    // 本文中盤の通常セクションとして同じ参加ボックスをもう一度置くことで、
+    // 抽出でも参加3ステップが読めるようにする（二重配置）。
+    out.push_str(&join_box_html);
 
     // 今日は何の日（JST、extra.rs の抽出を再利用）
     {
