@@ -735,9 +735,13 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
              ],
              format!("<a href=\"{}\" class=\"wiki-link\">Read the full guide</a>", esc_html(&join_href)))
         };
-        let mut body = format!("<p>{}</p><ol class=\"home-join-steps\">", esc_html(intro));
-        for s in &steps { body.push_str(&format!("<li>{s}</li>")); }
-        body.push_str("</ol>");
+        // ステップは <ol> ではなく通常の段落で出す。本文抽出型の取得経路は
+        // リスト構造を落とすため、見出し＋段落の形が確実に届く（第3ラウンド）。
+        let step_word = if l.ja { "ステップ" } else if l.pt { "Passo" } else { "Step" };
+        let mut body = format!("<p>{}</p>", esc_html(intro));
+        for (i, s) in steps.iter().enumerate() {
+            body.push_str(&format!("<p class=\"home-join-step\">{} {}: {}</p>", step_word, i + 1, s));
+        }
         out.push_str(&home_box("green", "info", &esc_html(title), &body, Some(&foot)));
     }
 
@@ -834,7 +838,16 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         } else {
             format!("<p class=\"home-proof-legend\"><strong>“Criteria met” does NOT mean the article has been proofread by a human.</strong> Legend: it means the article met the mechanical criteria — at least one source, no warning templates, and 900+ characters of body text — in an automatic system check of the article data as of {date_label}. It says nothing about a person having verified the text.</p>")
         };
-        let mut body = format!("<p class=\"home-featured\">{intro}{proof_badge}</p>{proof_legend}\
+        // 今日の選り抜きを通常の段落テキストでも明記する（表示側ローテーションが
+        // 抽出側に伝わらない問題への対応、第3ラウンド Jeremy 指摘）。
+        let featured_line = if l.ja {
+            format!("<p class=\"home-featured-today\">今日の選り抜き記事は『{}』です（日替わりで切り替わります）。</p>", esc_html(&featured.title))
+        } else if l.pt {
+            format!("<p class=\"home-featured-today\">O artigo em destaque de hoje é “{}” (muda diariamente).</p>", esc_html(&featured.title))
+        } else {
+            format!("<p class=\"home-featured-today\">Today's featured article is “{}” (rotates daily).</p>", esc_html(&featured.title))
+        };
+        let mut body = format!("{featured_line}<p class=\"home-featured\">{intro}{proof_badge}</p>{proof_legend}\
             <p class=\"home-featured-meta\">{} ・ {} ・ {}</p>",
             esc_html(&home_category_names(featured)
                 .join(if l.ja { "、" } else { ", " })),
@@ -968,11 +981,8 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             let (title, body) = if l.ja {
                 ("出典クリーンアップの進捗",
                  format!("<p>出典のない記事を出典付きに直していく作業の進捗です（この言語版・本文名前空間の記事{total}件をシステムが自動集計した実数）。</p>\
-                    <ul class=\"home-list\">\
-                    <li>出典あり（処理済み）: <strong>{with_src}件</strong>（{pct}%）</li>\
-                    <li>出典なし（未処理）: <strong>{no_src}件</strong></li>\
-                    <li>検証待ちキュー対象（出典なし・900字未満・要確認テンプレートのいずれか）: <strong>{queue}件</strong></li>\
-                    <li>基準クリア（出典1件以上・本文900字以上・注意書きなし）: <strong>{criteria}件</strong> ※基準クリアは人による校正済みという意味ではありません（自動判定です）</li></ul>",
+                    <p>出典あり（処理済み）: <strong>{with_src}件</strong>（{pct}%）。出典なし（未処理）: <strong>{no_src}件</strong>。検証待ちキュー対象（出典なし・900字未満・要確認テンプレートのいずれか）: <strong>{queue}件</strong>。基準クリア（出典1件以上・本文900字以上・注意書きなし）: <strong>{criteria}件</strong> ※基準クリアは人による校正済みという意味ではありません（自動判定です）。</p>\
+                    <p>清掃の進め方: 検証待ちキューの古い記事から順に出典の追加と本文の増補を行い、基準（出典1件以上・本文900字以上・注意書きなし）を満たしたものからキューを外していきます。新規記事は作成時に出典を付ける運用にして、未処理が増えないようにしています。</p>",
                     total = home_fmt_num(total as i64),
                     with_src = home_fmt_num(with_src as i64),
                     no_src = home_fmt_num(no_src as i64),
@@ -981,11 +991,8 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             } else {
                 ("Source cleanup progress",
                  format!("<p>Progress on giving unsourced articles proper sources — real counts, automatically tallied by the system over the {total} main-namespace articles of this edition.</p>\
-                    <ul class=\"home-list\">\
-                    <li>With sources (done): <strong>{with_src}</strong> ({pct}%)</li>\
-                    <li>Without sources (remaining): <strong>{no_src}</strong></li>\
-                    <li>In the verification queue (no sources, under 900 characters, or a warning template): <strong>{queue}</strong></li>\
-                    <li>Criteria met (1+ source, 900+ characters, no warning templates): <strong>{criteria}</strong> — an automatic check, not human proofreading</li></ul>",
+                    <p>With sources (done): <strong>{with_src}</strong> ({pct}%). Without sources (remaining): <strong>{no_src}</strong>. In the verification queue (no sources, under 900 characters, or a warning template): <strong>{queue}</strong>. Criteria met (1+ source, 900+ characters, no warning templates): <strong>{criteria}</strong> — an automatic check, not human proofreading.</p>\
+                    <p>How the cleanup proceeds: we work through the verification queue starting from the oldest articles, adding sources and expanding the body text; articles leave the queue once they meet the criteria (1+ source, 900+ characters, no warning templates). New articles are created with sources from the start, so the backlog does not grow back.</p>",
                     total = home_fmt_num(total as i64),
                     with_src = home_fmt_num(with_src as i64),
                     no_src = home_fmt_num(no_src as i64),
