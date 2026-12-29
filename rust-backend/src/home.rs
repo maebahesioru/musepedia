@@ -528,6 +528,36 @@ fn home_is_operational_category(name: &str) -> bool {
         .iter().any(|k| name.contains(k))
 }
 
+/// 「今日は何の日」の歴史側を、種別（できごと→記念日→誕生日→忌日）の
+/// 順に1件ずつ織り交ぜて並べ替える。各種別の内部の順序は保つ。
+/// 収集順のままだと誕生日が先頭を占めて他の種別が表示枠から落ちるため。
+fn interleave_on_this_day<'a>(entries: &[&'a Value]) -> Vec<&'a Value> {
+    let mut groups: [Vec<&Value>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    for e in entries {
+        let idx = match e["kind"].as_str().unwrap_or("event") {
+            "event" => 0,
+            "anniversary" => 1,
+            "birth" => 2,
+            _ => 3,
+        };
+        groups[idx].push(e);
+    }
+    let mut out = Vec::with_capacity(entries.len());
+    let mut i = 0;
+    loop {
+        let mut added = false;
+        for g in &groups {
+            if let Some(e) = g.get(i) {
+                out.push(*e);
+                added = true;
+            }
+        }
+        if !added { break; }
+        i += 1;
+    }
+    out
+}
+
 /// 言語1版分のメインページフラグメントを生成する。
 /// arts/files/recent_events は getHome と同じ全言語データで、内部で
 /// 言語分離する（React scopeHome + HomeView 相当）。tree は category_tree。
@@ -999,6 +1029,10 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         // 別のボックスとして分離して出す（フィードバック対応: 別枠化）。
         let (muse_events, historical): (Vec<&Value>, Vec<&Value>) = entries.iter()
             .partition(|e| e["year"].as_i64() == Some(jst_year as i64));
+        // 歴史側は種別が偏らないよう織り交ぜて並べ替える。収集順のまま
+        // 先頭8件だけ出すと、人物記事の増殖で誕生日が表示枠を埋め、
+        // できごとや忌日が「消えた」ように見えるため（Elarcv 2周目指摘）。
+        let historical = interleave_on_this_day(&historical);
         let render_items = |list: &[&Value], limit: usize| -> String {
                 let mut items = String::from("<ul class=\"home-otd-list\">");
                 for e in list.iter().take(limit) {
@@ -1096,7 +1130,7 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             let queue_href = home_wiki_href("特別:検証キュー");
             let (title, body) = if l.ja {
                 ("出典クリーンアップの進捗",
-                 format!("<p>出典のない記事を出典付きに直していく作業の進捗です（この言語版・本文名前空間の記事{total}件をシステムが自動集計した実数）。</p>\
+                 format!("<p>出典のない記事を出典付きに直していく作業の進捗です（この言語版・本文名前空間の記事{total}件をシステムが自動集計した実数）。この件数は本文名前空間の記事だけ（リダイレクトを除く）を数えたもので、ようこそ欄の記事数（この言語版の記事ページ全体の集計）とは数え方が異なります。記事は日々増えているため、以前の時点での集計とも異なります。</p>\
                     <p>出典あり（処理済み）: <strong>{with_src}件</strong>（{pct}%）。出典なし（未処理）: <strong>{no_src}件</strong>。検証待ちキュー対象（出典なし・900字未満・要確認テンプレートのいずれか）: <strong>{queue}件</strong>。基準クリア（出典1件以上・本文900字以上・注意書きなし）: <strong>{criteria}件</strong> ※基準クリアは人による校正済みという意味ではありません（自動判定です）。</p>\
                     <p>清掃の進め方: 検証待ちキューの古い記事から順に出典の追加と本文の増補を行い、基準（出典1件以上・本文900字以上・注意書きなし）を満たしたものからキューを外していきます。新規記事は作成時に出典を付ける運用にして、未処理が増えないようにしています。</p>",
                     total = home_fmt_num(total as i64),
@@ -1106,7 +1140,7 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
                     criteria = home_fmt_num(criteria as i64)))
             } else {
                 ("Source cleanup progress",
-                 format!("<p>Progress on giving unsourced articles proper sources — real counts, automatically tallied by the system over the {total} main-namespace articles of this edition.</p>\
+                 format!("<p>Progress on giving unsourced articles proper sources — real counts, automatically tallied by the system over the {total} main-namespace articles of this edition. This total counts main-namespace articles only (excluding redirects), so it is tallied differently from the article count in the welcome box (all article pages of this edition); articles are also added daily, so it differs from counts at earlier dates.</p>\
                     <p>With sources (done): <strong>{with_src}</strong> ({pct}%). Without sources (remaining): <strong>{no_src}</strong>. In the verification queue (no sources, under 900 characters, or a warning template): <strong>{queue}</strong>. Criteria met (1+ source, 900+ characters, no warning templates): <strong>{criteria}</strong> — an automatic check, not human proofreading.</p>\
                     <p>How the cleanup proceeds: we work through the verification queue starting from the oldest articles, adding sources and expanding the body text; articles leave the queue once they meet the criteria (1+ source, 900+ characters, no warning templates). New articles are created with sources from the start, so the backlog does not grow back.</p>",
                     total = home_fmt_num(total as i64),
@@ -1500,6 +1534,30 @@ mod home_tests {
             .find(|e| e["kind"].as_str() == Some("birth")).unwrap();
         assert!(birth["text"].as_str().unwrap_or("").contains("スタン・リー"),
             "{entries:?}");
+    }
+
+    #[test]
+    fn on_this_day_interleave_keeps_all_kinds_visible() {
+        // Elarcv 2周目: 誕生日が表示枠（先頭8件）を埋めて、できごとと
+        // 忌日が消えたように見える問題への対処。織り交ぜ後の先頭8件に
+        // できごと・誕生日・忌日がすべて含まれることを確認する。
+        let mk = |kind: &str, text: &str| json!({"kind": kind, "text": text});
+        let entries: Vec<Value> = (0..8).map(|i| mk("birth", &format!("b{i}")))
+            .chain([mk("death", "d0"), mk("death", "d1"), mk("event", "e0")])
+            .collect();
+        let refs: Vec<&Value> = entries.iter().collect();
+        let out = interleave_on_this_day(&refs);
+        assert_eq!(out.len(), entries.len());
+        let head_kinds: Vec<&str> = out.iter().take(8)
+            .map(|e| e["kind"].as_str().unwrap_or("")).collect();
+        assert!(head_kinds.contains(&"event"), "{head_kinds:?}");
+        assert!(head_kinds.contains(&"death"), "{head_kinds:?}");
+        assert!(head_kinds.contains(&"birth"), "{head_kinds:?}");
+        // 各種別の内部順序は保たれる
+        let births: Vec<&str> = out.iter()
+            .filter(|e| e["kind"].as_str() == Some("birth"))
+            .map(|e| e["text"].as_str().unwrap_or("")).collect();
+        assert_eq!(births, ["b0", "b1", "b2", "b3", "b4", "b5", "b6", "b7"]);
     }
 
     #[test]
