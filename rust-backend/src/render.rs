@@ -8140,18 +8140,50 @@ fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> Ss
         let warned = meta.map(|m| m.templates_lower.iter()
             .any(|t| HOME_WARNING_TEMPLATES.contains(&t.as_str()))).unwrap_or(false);
         let created = art.created_at.format("%Y-%m-%d").to_string();
+        // 出典名の併記（Cycle 6 フォローアップ・Nike／dudu king 分）:
+        // 出典リスト（reflist）はリンク主体のため、リンクを落とす
+        // テキスト抽出経路では出典節ごと消えることがある。出自行に
+        // 「出典N件（出典名1／出典名2）」とプレーンテキストで併記し、
+        // 抽出後も出典の件数と名前が残るようにする。全記事一律に効く。
+        let source_names: Vec<String> = if art.body_hidden { Vec::new() } else {
+            let mut names: Vec<String> = Vec::new();
+            if let Some(arr) = art.sources.as_array() {
+                for s in arr {
+                    let label = s.get("label").and_then(|v| v.as_str())
+                        .map(|v| v.trim().to_string()).unwrap_or_default();
+                    let name = if !label.is_empty() { label } else {
+                        let url = s.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                        url.split("://").nth(1).unwrap_or(url)
+                            .split(['/', '?', '#']).next().unwrap_or("")
+                            .to_string()
+                    };
+                    if !name.is_empty() && !names.contains(&name) { names.push(name); }
+                }
+            }
+            names
+        };
+        let names_note = if source_names.is_empty() { String::new() } else {
+            let shown: Vec<String> = source_names.iter().take(8).cloned().collect();
+            let mut note = shown.join("／");
+            if source_names.len() > shown.len() { note.push_str("／ほか"); }
+            format!("（{note}）")
+        };
         f.provenance = if art.language == "ja" {
             let status = if sources_count == 0 { "未検証（出典なし）" }
                 else if warned { "要検証（注意書きテンプレートあり）" }
                 else { "出典あり（検証は出典を参照）" };
-            format!("この記事の出自: 作成 {}（{}）・最終編集 {}・全{}版・出典{}件・検証状態: {}",
-                art.creator, created, art.last_author, art.version, sources_count, status)
+            format!("この記事の出自: 作成 {}（{}）・最終編集 {}・全{}版・出典{}件{}・検証状態: {}",
+                art.creator, created, art.last_author, art.version, sources_count, names_note, status)
         } else {
             let status = if sources_count == 0 { "Unverified (no sources)" }
                 else if warned { "Needs checking (warning template present)" }
                 else { "Sourced (see references to verify)" };
-            format!("Provenance: created by {} ({}) · last edited by {} · {} revisions · {} sources · status: {}",
-                art.creator, created, art.last_author, art.version, sources_count, status)
+            let names_note_en = if names_note.is_empty() { String::new() }
+                else { format!(" ({})", source_names.iter().take(8).cloned()
+                    .collect::<Vec<_>>().join(" / ")
+                    + if source_names.len() > 8 { " / etc." } else { "" }) };
+            format!("Provenance: created by {} ({}) · last edited by {} · {} revisions · {} sources{} · status: {}",
+                art.creator, created, art.last_author, art.version, sources_count, names_note_en, status)
         };
     }
     f.incoming = derived.incoming_titles.get(&art.title)
