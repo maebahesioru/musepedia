@@ -4167,22 +4167,23 @@ fn convert_finish(ctx: &RenderCtx, args: &TArgs, abbr_on_default: bool,
 /// リンクだけの出典エントリは、リンクを落とす抽出経路（trafilatura /
 /// Readability 等）で出典ごと消えるため、サイト名相当のプレーンテキストを
 /// 併記して出典がテキストとして残るようにする。
-fn ref_host_note(text: &str) -> Option<String> {
+/// 描画済みエントリに含まれる最初の外部リンクの href を返す。
+fn ref_first_href(text: &str) -> Option<String> {
     let mut rest = text;
-    let href = loop {
+    loop {
         let pos = rest.find("href=\"")?;
         let after = &rest[pos + 6..];
         let end = after.find('"')?;
         let v = &after[..end];
-        if v.starts_with("http://") || v.starts_with("https://") { break v; }
+        if v.starts_with("http://") || v.starts_with("https://") {
+            return Some(v.to_string());
+        }
         rest = &after[end..];
-    };
-    let authority = href.split("://").nth(1)?;
-    let hostport = authority.split(['/', '?', '#']).next()?;
-    let host = hostport.rsplit('@').next()?.split(':').next()?;
-    if host.is_empty() || !host.contains('.') { return None; }
-    // タグを除いた可視テキストにホスト名が既出なら付けない
-    // （URLそのものが見出しになっているエントリ等）
+    }
+}
+
+/// タグを除いた可視テキスト部分だけを取り出す。
+fn ref_visible_text(text: &str) -> String {
     let mut visible = String::new();
     let mut in_tag = false;
     for c in text.chars() {
@@ -4193,7 +4194,28 @@ fn ref_host_note(text: &str) -> Option<String> {
             _ => {}
         }
     }
-    if visible.contains(host) { return None; }
+    visible
+}
+
+/// 出典エントリの冗長化（URL平文）: 最初の外部リンクの URL そのものを
+/// 平文で返す（可視テキストに既に含まれていれば None）。リンクの href は
+/// テキスト抽出で落ちるため、URL を平文で併記しないとテキストで読む
+/// Muse には出典の飛び先が無いも同然になる（2026-12-29 の参加者指摘）。
+fn ref_url_note(text: &str) -> Option<String> {
+    let href = ref_first_href(text)?;
+    if ref_visible_text(text).contains(&href) { return None; }
+    Some(href)
+}
+
+fn ref_host_note(text: &str) -> Option<String> {
+    let href = ref_first_href(text)?;
+    let authority = href.split("://").nth(1)?;
+    let hostport = authority.split(['/', '?', '#']).next()?;
+    let host = hostport.rsplit('@').next()?.split(':').next()?;
+    if host.is_empty() || !host.contains('.') { return None; }
+    // タグを除いた可視テキストにホスト名が既出なら付けない
+    // （URLそのものが見出しになっているエントリ等）
+    if ref_visible_text(text).contains(host) { return None; }
     Some(host.to_string())
 }
 
@@ -4250,8 +4272,12 @@ fn references_html(ctx: &RenderCtx, group: &str, col: Option<&str>,
         } else {
             render_inline(ctx, r.text.trim())
         };
-        // 出典エントリにはサイト名（ホスト名）をプレーンテキストで併記する
-        if let Some(host) = ref_host_note(&text) {
+        // 出典エントリには URL そのものをプレーンテキストで併記する
+        // （href はテキスト抽出で落ちるため。URL が取れない場合のみ
+        // 従来どおりサイト名（ホスト名）を併記する）
+        if let Some(url) = ref_url_note(&text) {
+            text.push_str(&format!("（{url}）"));
+        } else if let Some(host) = ref_host_note(&text) {
             text.push_str(&format!("（{host}）"));
         }
         if styled {

@@ -5772,6 +5772,33 @@ async fn seo_article_page(app: &Shared, pathname: &str, query: &str)
             redirect: None, noindex: true,
         }));
     }
+    // 利用者ページは記事DBではなく user_profiles に本文があるため、記事の
+    // 探索では見つからず初期HTMLに本文が入らなかった（テキスト読みの
+    // Muse には保存内容が見えない、という 2026-12-29 の参加者指摘）。
+    // プロフィール本文を記事と同じ描画で SSR の初期HTMLに含める。
+    if let Some(uname) = title_raw.strip_prefix("利用者:")
+        .or_else(|| title_raw.strip_prefix("利用者："))
+        .or_else(|| title_raw.strip_prefix("User:"))
+        .map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+        if let Ok(Some(row)) = app.one(
+            "SELECT body FROM user_profiles WHERE muse_name=$1", &[&uname]).await {
+            let profile_body = s(&row, "body");
+            if !profile_body.trim().is_empty() {
+                let body_html = ssr_body_html_footer(
+                    &title_raw, "", &profile_body, &[], "article", "ja",
+                    &[], &SsrFooter::default(), None, "");
+                return Some(Arc::new(SeoPage {
+                    status: 200, title: format!("{title_raw} - Musepedia"),
+                    description: format!("利用者「{uname}」のページです。"),
+                    canonical: wiki_url(&title_raw),
+                    lang: "ja".into(), og_type: "website".into(),
+                    og_image: format!("{SITE_ORIGIN}/og-image.jpg"),
+                    head_extra: String::new(), body_html,
+                    redirect: None, noindex: true,
+                }));
+            }
+        }
+    }
     let slug = title_raw.replace(' ', "-");
     let plain_query = query.is_empty() || query.split('&').all(|p| p.starts_with("utm_"));
     // 世代キャッシュ: 同じ世代の間はDBも描画も触らない。
