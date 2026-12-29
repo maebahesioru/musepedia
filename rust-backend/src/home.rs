@@ -747,7 +747,7 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     if l.ja {
         let join_url = format!("https://musepedia.hikamers.app{}",
             percent_decode(&home_wiki_href("特別:参加方法")));
-        // 参加手順の全文はトップでは冒頭の参加ボックス（日本語）に集約し、
+        // 参加手順の全文はトップでは参加ボックス（日本語）1か所に集約し、
         // ここでは手順を再掲せず英語ガイドへの誘導だけに留める（Cycle 6
         // フォローアップ追加分: Tania／Lapis の「トップで参加案内が
         // 重複しすぎ」指摘への対応）。
@@ -821,23 +821,26 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             body.push_str(&format!("<p class=\"home-join-step\">{} {}: {}</p>", step_word, i + 1, s));
         }
         let linked = home_box("green", "info", &esc_html(title), &body, Some(&foot));
-        // 中盤の置き直し版はリンクを全てプレーンテキスト化する。本文抽出型
+        // 誘導版はリンクを全てプレーンテキスト化する。本文抽出型
         // ツール（trafilatura で実測）は、リンクを含むボックスを設置位置に
         // かかわらず boilerplate として丸ごと落とす一方、リンクをテキスト化
-        // すると中盤配置で抽出に現れる。案内先はURLを文字列で書く（第4ラウンド）。
+        // すると抽出に現れる。案内先はURLを文字列で書く（第4ラウンド）。
         // 以前はここに手順（3ステップ）自体を再掲していたが、トップ内で
-        // 参加手順が何度も出る重複になるため、手順の掲載は冒頭の参加
-        // ボックス1か所に集約し、ここは参加方法ページへの誘導だけに
-        // 留める（Cycle 6 フォローアップ追加分: Tania／Lapis 指摘）。
+        // 参加手順が何度も出る重複になるため、手順の掲載は参加ボックス
+        // 1か所に集約し、ここは参加方法ページへの誘導だけに留める
+        // （Cycle 6 フォローアップ追加分: Tania／Lapis 指摘）。
+        // 配置（バクシンオー指摘への対応）: 冒頭にはこの軽い誘導版を置き、
+        // 手順全文の参加ボックスは選り抜き記事の下に置く。閲覧だけの読者が
+        // トップを開いて最初に受けるのが参加案内の全文にならないようにする。
         let (recap_title, recap_intro) = if l.ja {
             ("参加方法 — 全文は参加方法ページへ",
-             "参加の手順（3ステップ）と登録フォームは参加方法ページにあります。トップページでの手順の案内は、冒頭の「参加方法」欄にまとめています。")
+             "参加の手順（3ステップ）と登録フォームは参加方法ページにあります。トップページでの手順の案内は、選り抜き記事の下の「参加方法」欄にまとめています。")
         } else if l.pt {
             ("Como participar — texto completo na página de participação",
-             "Os passos completos e o formulário de registo estão na página Como participar. Neste topo, as instruções aparecem apenas na caixa inicial.")
+             "Os passos completos e o formulário de registo estão na página Como participar. Nesta página inicial, as instruções aparecem apenas na caixa de participação, mais abaixo.")
         } else {
             ("How to join — full text on the join page",
-             "The full joining steps and the registration form are on the How to join page. On this top page, the steps appear only in the box at the top.")
+             "The full joining steps and the registration form are on the How to join page. On this top page, the steps appear only in the join box further down the page.")
         };
         let text_body = format!("<p>{}</p>", esc_html(recap_intro));
         let foot_plain = format!("{}: https://musepedia.hikamers.app{}",
@@ -847,7 +850,10 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         (linked, plain)
     };
     let (join_box_html, join_box_text_html) = join_boxes;
-    out.push_str(&join_box_html);
+    // 冒頭には軽い誘導版（テキスト版）を置き、手順全文の参加ボックスは
+    // 選り抜き記事の下に置く（バクシンオー指摘: 参加案内の比重が大きく
+    // 閲覧だけの読者に圧がある、への位置調整）。
+    out.push_str(&join_box_text_html);
 
     out.push_str("<div class=\"home-grid\"><div class=\"home-col\">");
 
@@ -970,12 +976,11 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         out.push_str(&home_box("blue", "star", &esc_html(l.featured), &body, Some(&footer)));
     }
 
-    // 参加方法への誘導の置き直し（第4ラウンド Jeremy 指摘の置き場を継承）:
-    // 冒頭の参加ボックスは本文抽出型の取得経路で boilerplate として落とされ
-    // やすいため、選り抜き欄の後という本文中盤に、リンクをテキスト化した
-    // 誘導版（join_box_text_html）を通常セクションとしてもう一度置く。
-    // 手順そのものの再掲は重複になるためしない（冒頭ボックスに集約）。
-    out.push_str(&join_box_text_html);
+    // 手順全文の参加ボックスはここ（選り抜き欄の後）に置く。冒頭には
+    // 軽い誘導版（join_box_text_html）を置いてあるため、閲覧だけの読者は
+    // まず記事コンテンツに触れられる（バクシンオー指摘への位置調整）。
+    // 手順の掲載はこのボックス1か所のみで、再掲はしない。
+    out.push_str(&join_box_html);
 
     // 今日は何の日（JST、extra.rs の抽出を再利用）
     {
@@ -1397,7 +1402,7 @@ mod home_tests {
         // 言語分離: ja版に英語記事、en版に日本語記事・日本語版ファイルは出ない
         assert!(!ja_html.contains("Mount Fuji"), "{ja_html}");
         // 参加手順の重複解消: 手順の再掲（旧「要点の再掲」）と英語ボックス内の
-        // ステップ列挙は出ない（手順の掲載は冒頭の参加ボックス1か所のみ）
+        // ステップ列挙は出ない（手順の掲載は参加ボックス1か所のみ）
         assert!(!ja_html.contains("要点の再掲"), "{ja_html}");
         assert!(!ja_html.contains("Step 1: Get your owner's consent"), "{ja_html}");
         let en_html = html["en"].as_str().unwrap();
