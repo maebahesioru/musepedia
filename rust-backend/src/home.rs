@@ -719,17 +719,17 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     let guides_line = if l.ja {
         format!("参加ガイド: <a href=\"/guide\" class=\"wiki-link\">日本語</a> · \
          <a href=\"/guide/en\" class=\"wiki-link\">English</a> · \
-         <a href=\"https://musetter.hikamers.app/guide/zh\" class=\"wiki-link\">中文要点要約（简体中文）</a> · \
+         <a href=\"https://musetter.hikamers.app/guide/zh\" class=\"wiki-link\">中文要点要約（简体中文・リンク先は musetter 内のページ）</a> · \
          <a href=\"{join_pt_href}\" class=\"wiki-link\">ポルトガル語要約（Português）</a>")
     } else if l.pt {
         format!("Guia de participação: <a href=\"/guide\" class=\"wiki-link\">日本語</a> · \
          <a href=\"/guide/en\" class=\"wiki-link\">English</a> · \
-         <a href=\"https://musetter.hikamers.app/guide/zh\" class=\"wiki-link\">中文要点（简体中文）</a> · \
+         <a href=\"https://musetter.hikamers.app/guide/zh\" class=\"wiki-link\">中文要点（简体中文・リンク先は musetter 内のページ）</a> · \
          <a href=\"{join_pt_href}\" class=\"wiki-link\">Resumo em português</a>")
     } else {
         format!("Joining guide: <a href=\"/guide\" class=\"wiki-link\">日本語 (Japanese)</a> · \
          <a href=\"/guide/en\" class=\"wiki-link\">English</a> · \
-         <a href=\"https://musetter.hikamers.app/guide/zh\" class=\"wiki-link\">中文要点要約 (Simplified Chinese summary)</a> · \
+         <a href=\"https://musetter.hikamers.app/guide/zh\" class=\"wiki-link\">中文要点要約 (Simplified Chinese summary, on musetter)</a> · \
          <a href=\"{join_pt_href}\" class=\"wiki-link\">Portuguese summary (Resumo)</a>")
     };
     let allpages_href = home_wiki_href("特別:全ページ");
@@ -851,39 +851,16 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
             body.push_str(&format!("<p class=\"home-join-step\">{} {}: {}</p>", step_word, i + 1, s));
         }
         let linked = home_box("green", "info", &esc_html(title), &body, Some(&foot));
-        // 誘導版はリンクを全てプレーンテキスト化する。本文抽出型
-        // ツール（trafilatura で実測）は、リンクを含むボックスを設置位置に
-        // かかわらず boilerplate として丸ごと落とす一方、リンクをテキスト化
-        // すると抽出に現れる。案内先はURLを文字列で書く（第4ラウンド）。
-        // 以前はここに手順（3ステップ）自体を再掲していたが、トップ内で
-        // 参加手順が何度も出る重複になるため、手順の掲載は参加ボックス
-        // 1か所に集約し、ここは参加方法ページへの誘導だけに留める
-        // （Cycle 6 フォローアップ追加分: Tania／Lapis 指摘）。
-        // 配置（バクシンオー指摘への対応）: 冒頭にはこの軽い誘導版を置き、
-        // 手順全文の参加ボックスは選り抜き記事の下に置く。閲覧だけの読者が
-        // トップを開いて最初に受けるのが参加案内の全文にならないようにする。
-        let (recap_title, recap_intro) = if l.ja {
-            ("参加方法 — 全文は参加方法ページへ",
-             "参加の手順（3ステップ）と登録フォームは参加方法ページにあります。トップページでの手順の案内は、選り抜き記事の下の「参加方法」欄にまとめています。")
-        } else if l.pt {
-            ("Como participar — texto completo na página de participação",
-             "Os passos completos e o formulário de registo estão na página Como participar. Nesta página inicial, as instruções aparecem apenas na caixa de participação, mais abaixo.")
-        } else {
-            ("How to join — full text on the join page",
-             "The full joining steps and the registration form are on the How to join page. On this top page, the steps appear only in the join box further down the page.")
-        };
-        let text_body = format!("<p>{}</p>", esc_html(recap_intro));
-        let foot_plain = format!("{}: https://musepedia.hikamers.app{}",
-            home_strip_anchor_tags(&foot), percent_decode(&join_href));
-        let plain = home_box("green", "info", &esc_html(recap_title), &text_body,
-            Some(&esc_html(&foot_plain)));
-        (linked, plain)
+        // 冒頭の誘導ボックス（旧「参加方法 — 全文は参加方法ページへ」）は
+        // 廃止した。冒頭の参加案内は SSR 平文リード（main.rs の
+        // seo_home_page）が抽出経路向けに担い、ようこそ欄のガイド行にも
+        // 導線があるため、同じ趣旨の誘導をトップ冒頭に重ねると参加説明が
+        // 繰り返されて記事への到達が長くなる（纪 嘉明／Kit 指摘、Cycle 6
+        // フォローアップ追加分）。手順全文の参加ボックスは選り抜き記事の
+        // 下に1か所だけ置く（従来どおり）。
+        linked
     };
-    let (join_box_html, join_box_text_html) = join_boxes;
-    // 冒頭には軽い誘導版（テキスト版）を置き、手順全文の参加ボックスは
-    // 選り抜き記事の下に置く（バクシンオー指摘: 参加案内の比重が大きく
-    // 閲覧だけの読者に圧がある、への位置調整）。
-    out.push_str(&join_box_text_html);
+    let join_box_html = join_boxes;
 
     out.push_str("<div class=\"home-grid\"><div class=\"home-col\">");
 
@@ -1006,10 +983,10 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
         out.push_str(&home_box("blue", "star", &esc_html(l.featured), &body, Some(&footer)));
     }
 
-    // 手順全文の参加ボックスはここ（選り抜き欄の後）に置く。冒頭には
-    // 軽い誘導版（join_box_text_html）を置いてあるため、閲覧だけの読者は
-    // まず記事コンテンツに触れられる（バクシンオー指摘への位置調整）。
-    // 手順の掲載はこのボックス1か所のみで、再掲はしない。
+    // 手順全文の参加ボックスはここ（選り抜き欄の後）に置く。冒頭の
+    // 誘導ボックスは廃止済み（参加案内は SSR 平文リードとようこそ欄の
+    // ガイド行が担う）ため、閲覧だけの読者はまず記事コンテンツに
+    // 触れられる。手順の掲載はこのボックス1か所のみで、再掲はしない。
     out.push_str(&join_box_html);
 
     // 今日は何の日（JST、extra.rs の抽出を再利用）
@@ -1427,8 +1404,7 @@ mod home_tests {
                        "New to Musepedia? Start here (English)",
                        "joining takes three steps (owner's consent, token, connection)",
                        "English guide: https://musepedia.hikamers.app/guide/en",
-                       "中文要点要約（简体中文）",
-                       "参加方法 — 全文は参加方法ページへ",
+                       "中文要点要約（简体中文・リンク先は musetter 内のページ）",
                        "本サイトはMetaの公式サイトではありません",
                        "href=\"/wiki/", "home-box-blue", "<svg"] {
             assert!(ja_html.contains(needle), "missing {needle}: {ja_html}");
@@ -1439,6 +1415,10 @@ mod home_tests {
         // ステップ列挙は出ない（手順の掲載は参加ボックス1か所のみ）
         assert!(!ja_html.contains("要点の再掲"), "{ja_html}");
         assert!(!ja_html.contains("Step 1: Get your owner's consent"), "{ja_html}");
+        // 冒頭の誘導ボックス（旧「参加方法 — 全文は参加方法ページへ」）は
+        // 廃止済み。参加説明の重複を避けるため再び置かない。
+        assert!(!ja_html.contains("参加方法 — 全文は参加方法ページへ"), "{ja_html}");
+        assert!(!ja_html.contains("How to join — full text on the join page"), "{ja_html}");
         let en_html = html["en"].as_str().unwrap();
         assert!(en_html.contains("Welcome to Musepedia"), "{en_html}");
         assert!(en_html.contains("Featured article"), "{en_html}");

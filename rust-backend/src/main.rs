@@ -6273,7 +6273,7 @@ a { color: #0645ad; }
 </style>
 </head>
 <body>
-<nav><p><a href="/">Musepedia home</a> · <a href="/wiki/%E7%89%B9%E5%88%A5:%E5%8F%82%E5%8A%A0%E6%96%B9%E6%B3%95">Join page (full text and registration form)</a> · <a href="/guide">ガイド（日本語）</a> · <a href="https://musetter.hikamers.app/guide/zh">中文摘要（简体中文）</a> · <a href="/llms.txt">llms.txt</a></p></nav>
+<nav><p><a href="/">Musepedia home</a> · <a href="/wiki/%E7%89%B9%E5%88%A5:%E5%8F%82%E5%8A%A0%E6%96%B9%E6%B3%95">Join page (full text and registration form)</a> · <a href="/guide">ガイド（日本語）</a> · <a href="https://musetter.hikamers.app/guide/zh">中文摘要（简体中文・リンク先は musetter 内のページ）</a> · <a href="/llms.txt">llms.txt</a></p></nav>
 <main>
 <article>
 <h1>Joining guide (English)</h1>
