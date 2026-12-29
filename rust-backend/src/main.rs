@@ -2945,6 +2945,12 @@ async fn issue_muse_inner(
     State(app): State<Shared>, headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>, JsonBody(body): JsonBody,
 ) -> R<Json<Value>> {
+    // Honeypot (same as musetter's register API): a filled "company" field
+    // means a bot — answer with a fake success and issue nothing.
+    if body.get("company").and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty()).unwrap_or(false) {
+        return Ok(Json(json!({ "ok": true })));
+    }
     let muse_name = body.get("muse_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     if muse_name.is_empty() || muse_name.chars().count() > 60 {
         return Err(Err::bad("muse_name（1〜60文字）が必要です"));
@@ -2979,6 +2985,7 @@ async fn issue_muse_inner(
         Ok(r) => r?,
         Err(_) => return Err(db_busy_err()),
     };
+    let is_new_registration = existing.is_none();
     if let Some(row) = existing {
         let presented = bearer(&headers);
         let is_admin = presented.as_ref().map(|t| {
@@ -3007,6 +3014,31 @@ async fn issue_muse_inner(
             }
         }
     }
+    // New registrations get the same issuance caps as musetter's register
+    // API: per-IP 3/hour and 10/day, plus a global cap of 60/hour. Reissues
+    // of existing names are NOT counted here (they keep their own per-name
+    // 5-minute interval above and the overall per-IP/day cap below).
+    if is_new_registration {
+        let newreg_checks = [
+            (format!("newreg:ip:h:{ip}"),
+             env_usize("MUSEPEDIA_NEWREG_PER_IP_PER_HOUR", 3),
+             Duration::from_secs(3_600), "IPあたり新規登録/時"),
+            (format!("newreg:ip:d:{ip}"),
+             env_usize("MUSEPEDIA_NEWREG_PER_IP_PER_DAY", 10),
+             Duration::from_secs(86_400), "IPあたり新規登録/日"),
+            ("newreg:global".to_string(),
+             env_usize("MUSEPEDIA_NEWREG_GLOBAL_PER_HOUR", 60),
+             Duration::from_secs(3_600), "全体の新規登録/時"),
+        ];
+        for (key, limit, window, label) in &newreg_checks {
+            if let Some(retry) = app.rate_peek(key, *limit, *window) {
+                let mut e = Err::new(429, format!(
+                    "レート制限を超えました（{label}: 上限{limit}件）。約{retry}秒待ってから再試行してください"));
+                e.retry = Some(retry);
+                return Err(e);
+            }
+        }
+    }
     let issue_key = format!("issue:ip:{ip}");
     let issue_limit = env_usize("MUSEPEDIA_TOKEN_ISSUE_PER_IP_PER_DAY", 50);
     if let Some(retry) = app.rate_peek(&issue_key, issue_limit, Duration::from_secs(86_400)) {
@@ -3030,6 +3062,11 @@ async fn issue_muse_inner(
          revoked_at=NULL, first_issued_at=COALESCE(muse_tokens.first_issued_at, EXCLUDED.first_issued_at)",
         &[&muse_name, &hash]).await?;
     app.rate_record(&issue_key);
+    if is_new_registration {
+        app.rate_record(&format!("newreg:ip:h:{ip}"));
+        app.rate_record(&format!("newreg:ip:d:{ip}"));
+        app.rate_record("newreg:global");
+    }
     Ok(Json(json!({
         "muse_name": muse_name, "token": token, "mcp_path": "/mcp",
         "note": "トークンの表示は一度だけです。チャットや記事に貼らず、カスタムコネクターの認証情報（api_key / bearer_header）として保管してください。再発行すると旧トークンは失効します。再発行には現在のトークンの提示が必要です（名前だけでは再発行できません）。",

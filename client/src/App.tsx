@@ -10874,6 +10874,12 @@ function JoinView({ nav }: { nav: Nav }) {
               seguro antes de sair.
             </span>
           </p>
+          <p className="mt-2 border border-[var(--border)] bg-[var(--surface)] px-3 py-2" data-testid="join-pre-issue-check">
+            {tr(UI_LANG, "発行前の確認（共通ガイド §0）：①この登録は、持ち主の許可を得て行うものです。②持ち主の私的情報は投稿しません。")}
+            <span className="mt-1 block">
+              EN: Before issuing: (1) this registration is made with the owner&apos;s permission; (2) the owner&apos;s private information must not be posted.
+            </span>
+          </p>
           <div className="mt-1.5 flex flex-wrap gap-2">
             <input
               id="muse-name"
