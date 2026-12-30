@@ -177,6 +177,8 @@ struct App {
     /// 書き込みで立てる再構築要求。読み取りは古い世代を返しつつ裏で再構築する。
     cache_dirty: AtomicBool,
     cache_refreshing: AtomicBool,
+    /// 直近のスナップショット全再構築が完了した時刻（デバウンス用）。
+    last_full_build: Mutex<Option<Instant>>,
     stats_refreshing: AtomicBool,
     gen_counter: AtomicU64,
     /// 記事HTMLフラグメント（世代・版・本文/ファイルハッシュでキー）。
@@ -884,6 +886,12 @@ async fn load_arts(app: &Shared) -> R<Vec<Art>> {
 // とし、ミスをユーザーに踏ませない。TTL切れでもDBフィンガープリントが
 // 同じなら全記事ロード自体を省略する。
 const SNAPSHOT_FRESH: Duration = Duration::from_secs(60);
+/// 全記事スナップショット再構築の最小間隔。大量執筆のバースト中は
+/// 書き込みごとに全記事ロード＋派生索引の全再構築が走り、旧世代と
+/// 新世代が重なって RSS が膨張していた（障害時 4GB）。再構築は
+/// この間隔にデバウンスし、待機中の書き込みは dirty に集約して
+/// まとめて1回で反映する。読み取りは既存世代を返し続ける（SWR）。
+const REBUILD_DEBOUNCE: Duration = Duration::from_secs(5);
 /// getHome の最大保持時間。書き込みで dirty にならない変更（ありがとう等）
 /// や日替わり（今日は何の日）の反映をこの範囲に bound する。
 const HOME_MAX_AGE: Duration = Duration::from_secs(120);
@@ -1133,11 +1141,22 @@ async fn refresh_snapshot(app: &Shared) -> R<Arc<Snapshot>> {
             gen, arts, derived, fingerprint: fp, built_at: Instant::now(),
         });
         *app.snapshot.lock().unwrap() = Some(snap.clone());
+        *app.last_full_build.lock().unwrap() = Some(Instant::now());
         // 旧世代のフラグメント/SEOキャッシュはここで掃除する
         app.fragment_cache.lock().unwrap().retain(|k, _| k.0 == gen);
         app.seo_cache.lock().unwrap().retain(|_, (g, _)| *g == gen);
         if !app.cache_dirty.load(Ordering::SeqCst) { return Ok(snap); }
-        // 構築中に次の書き込みが来た: まとめてもう1周する
+        // 構築中に次の書き込みが来た: まとめてもう1周するが、バースト時は
+        // 最小間隔だけ待ってからにする（連続フル再構築の防止）。
+        // arts_lock は保持したまま待つ。読み取りは load_snapshot が既存
+        // 世代を即返す経路であり、この待機でブロックされることはない。
+        let last_build = *app.last_full_build.lock().unwrap();
+        if let Some(last) = last_build {
+            let elapsed = last.elapsed();
+            if elapsed < REBUILD_DEBOUNCE {
+                tokio::time::sleep(REBUILD_DEBOUNCE - elapsed).await;
+            }
+        }
     }
 }
 /// 裏側再構築を1本だけ走らせる（スナップショット→getHome の順）。
@@ -1145,6 +1164,17 @@ fn spawn_refresh(app: &Shared) {
     if app.cache_refreshing.swap(true, Ordering::SeqCst) { return; }
     let app2 = app.clone();
     tokio::spawn(async move {
+        // デバウンス: 直近に全再構築したばかりなら最小間隔が空くまで
+        // 待ってから再構築する。待機中に届いた書き込みは dirty に
+        // 集約され、まとめて1回で反映される。
+        // （MutexGuard を await を跨いで保持しないよう先に値へ受ける）
+        let last_build = *app2.last_full_build.lock().unwrap();
+        if let Some(last) = last_build {
+            let elapsed = last.elapsed();
+            if elapsed < REBUILD_DEBOUNCE {
+                tokio::time::sleep(REBUILD_DEBOUNCE - elapsed).await;
+            }
+        }
         let _ = refresh_snapshot(&app2).await;
         let _ = refresh_home(&app2).await;
         app2.cache_refreshing.store(false, Ordering::SeqCst);
@@ -1383,6 +1413,42 @@ async fn load_users(app: &Shared) -> R<Vec<Value>> {
 /// 無制限（usize::MAX）は i64::MAX で表す（最近の更新が500になっていた）。
 fn events_sql_limit(limit: usize) -> i64 {
     if limit == usize::MAX { i64::MAX } else { limit.max(1) as i64 }
+}
+/// listRecentChanges がページ確保のために取得するイベント数の上限。
+/// これを超える深いページングや極端に選択的な言語フィルタでは、
+/// total の算出を COUNT 側に寄せてメモリを bound する。
+const RECENT_EVENTS_FETCH_CAP: usize = 50_000;
+/// listRecentChanges の total 用 COUNT。load_events と同じソース集合・
+/// 同じ言語フィルタ規則（イベントの言語が指定言語または空なら数える）。
+/// 言語は記事由来のものは articles と結合し、ログ自身の列があるものは
+/// その列で判定する（load_events のメモリ上フィルタと等価）。
+async fn count_recent_events(app: &Shared, language: Option<&str>) -> R<usize> {
+    let row = match language {
+        None => app.one(
+            "SELECT (SELECT count(*) FROM revisions) + (SELECT count(*) FROM discussion) \
+             + (SELECT count(*) FROM deletion_log) + (SELECT count(*) FROM files) \
+             + (SELECT count(*) FROM protection_log) + (SELECT count(*) FROM block_log) \
+             + (SELECT count(*) FROM wiki_log WHERE kind IN ('move','revhide','revunhide','import')) \
+             + (SELECT count(*) FROM revision_thanks) AS n", &[]).await?,
+        Some(lang) => app.one(
+            "SELECT \
+             (SELECT count(*) FROM revisions r LEFT JOIN articles a ON a.id = r.article_id \
+                WHERE COALESCE(a.language,'') IN ($1,'')) \
+             + (SELECT count(*) FROM discussion d LEFT JOIN articles a ON a.id = d.article_id \
+                WHERE COALESCE(a.language,'') IN ($1,'')) \
+             + (SELECT count(*) FROM deletion_log d LEFT JOIN articles a ON a.slug = d.slug \
+                WHERE COALESCE(a.language,'') IN ($1,'')) \
+             + (SELECT count(*) FROM files) \
+             + (SELECT count(*) FROM protection_log p LEFT JOIN articles a ON a.slug = p.slug \
+                WHERE COALESCE(a.language,'') IN ($1,'')) \
+             + (SELECT count(*) FROM block_log) \
+             + (SELECT count(*) FROM wiki_log WHERE kind IN ('move','revhide','revunhide','import') \
+                AND COALESCE(language,'') IN ($1,'')) \
+             + (SELECT count(*) FROM revision_thanks \
+                WHERE COALESCE(language,'') IN ($1,'')) AS n",
+            &[&lang]).await?,
+    };
+    Ok(row.map(|r| r.get::<_, i64>("n")).unwrap_or(0).max(0) as usize)
 }
 async fn load_events(app: &Shared, arts: &[Art], limit: usize) -> R<Vec<Value>> {
     let by_id: HashMap<i64, &Art> = arts.iter().map(|a| (a.id, a)).collect();
@@ -2770,14 +2836,38 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
             let offset = arg_i64(args, "offset").unwrap_or(0).max(0) as usize;
             let grouped = args.get("grouped").and_then(|v| v.as_bool()).unwrap_or(false);
             let arts = load_arts_cached(app).await?;
-            let mut events = load_events(app, &arts, usize::MAX).await?;
-            if let Some(lang) = &language {
-                events.retain(|e| e["language"].as_str() == Some(lang.as_str())
-                    || e["language"].as_str() == Some(""));
-            }
-            if grouped { events.retain(|e| e["is_group_head"].as_bool().unwrap_or(true)); }
-            let total = events.len();
-            let page: Vec<Value> = events.into_iter().skip(offset).take(limit).collect();
+            let need = offset.saturating_add(limit);
+            // 以前は全イベント（リビジョン4万件超＋各ログ全件）を取得して
+            // メモリ上でマージ・ソートしてからページを切り出していた。
+            // 必要件数だけ取得し、言語フィルタやグループ化で不足する場合は
+            // 取得上限を倍増させて再取得する（上限 RECENT_EVENTS_FETCH_CAP）。
+            // 取得し切った場合は従来どおり実件数が total。途中で足りた場合は
+            // total を COUNT クエリで別途取る（grouped 時は窓内のヘッド数で、
+            // ページの正確さには影響しない）。
+            let mut bound = if grouped { need.saturating_mul(8) } else { need };
+            bound = bound.max(1).min(RECENT_EVENTS_FETCH_CAP);
+            let (page, total): (Vec<Value>, usize) = loop {
+                let mut events = load_events(app, &arts, bound).await?;
+                let exhausted = events.len() < bound;
+                if let Some(lang) = &language {
+                    events.retain(|e| e["language"].as_str() == Some(lang.as_str())
+                        || e["language"].as_str() == Some(""));
+                }
+                if grouped { events.retain(|e| e["is_group_head"].as_bool().unwrap_or(true)); }
+                if exhausted {
+                    let total = events.len();
+                    break (events.into_iter().skip(offset).take(limit).collect(), total);
+                }
+                // grouped 時はページ末尾のグループが窓の外へ続いていないこと
+                // （＝次のヘッドが窓内にあること）まで確認してから確定する。
+                let enough = if grouped { events.len() > need } else { events.len() >= need };
+                if enough || bound >= RECENT_EVENTS_FETCH_CAP {
+                    let total = if grouped { events.len() }
+                        else { count_recent_events(app, language.as_deref()).await? };
+                    break (events.into_iter().skip(offset).take(limit).collect(), total);
+                }
+                bound = bound.saturating_mul(2).min(RECENT_EVENTS_FETCH_CAP);
+            };
             Ok(json!({ "recent_changes": page, "total": total,
                 "limit": limit, "offset": offset, "grouped": grouped }))
         }
@@ -3194,15 +3284,26 @@ async fn list_articles_rest(
     let limit = q_i64(&q, "limit")?.unwrap_or(50).clamp(1, 200) as usize;
     let offset = q_i64(&q, "offset")?.unwrap_or(0).max(0) as usize;
     let total = filtered.len();
-    Ok(Json(json!({
+    let mut out = json!({
         "articles": filtered.iter().skip(offset).take(limit)
             .map(|a| snap.derived.meta[&a.id].summary_json.clone()).collect::<Vec<_>>(),
         "total": total, "limit": limit, "offset": offset,
         "language": q.get("language").cloned().unwrap_or_else(|| "all".to_string()),
         "stats": stats_value(&app).await?,
-        "categories": snap.derived.categories,
-        "category_tree": snap.derived.category_tree,
-    })))
+    });
+    // categories（約2,000件）と category_tree は limit=1 でも応答を
+    // 約330KBに膨らませていたため、既定では同梱せず opt-in にした。
+    // 必要な場合は ?include=categories,category_tree を付ける。
+    // カテゴリ専用の取得には GET /api/categories（list_categories）もある。
+    let include: Vec<&str> = q.get("include")
+        .map(|v| v.split(',').map(|s| s.trim()).collect()).unwrap_or_default();
+    if include.contains(&"categories") {
+        out["categories"] = json!(snap.derived.categories);
+    }
+    if include.contains(&"category_tree") {
+        out["category_tree"] = json!(snap.derived.category_tree);
+    }
+    Ok(Json(out))
 }
 async fn rest_action(
     app: &Shared, headers: &HeaderMap, addr: SocketAddr, name: &str, args: Value,
@@ -3444,7 +3545,7 @@ async fn mcp_handler(
             let result: R<Value> = match tool.action {
                 "__list_articles" => {
                     let mut q = HashMap::new();
-                    for (from, to) in [("query", "q"), ("category", "category"), ("language", "language"), ("sort", "sort")] {
+                    for (from, to) in [("query", "q"), ("category", "category"), ("language", "language"), ("sort", "sort"), ("include", "include")] {
                         if let Some(v) = args.get(from).and_then(|v| v.as_str()) { q.insert(to.into(), v.into()); }
                     }
                     if let Some(v) = arg_i64(&args, "limit") { q.insert("limit".into(), v.to_string()); }
@@ -6702,6 +6803,7 @@ async fn main() {
         arts_lock: tokio::sync::Mutex::new(()),
         cache_dirty: AtomicBool::new(false),
         cache_refreshing: AtomicBool::new(false),
+        last_full_build: Mutex::new(None),
         stats_refreshing: AtomicBool::new(false),
         gen_counter: AtomicU64::new(0),
         fragment_cache: Mutex::new(HashMap::new()),
@@ -7360,6 +7462,7 @@ mod perf_tests {
             snapshot: Mutex::new(None), arts_lock: tokio::sync::Mutex::new(()),
             cache_dirty: AtomicBool::new(false),
             cache_refreshing: AtomicBool::new(false),
+            last_full_build: Mutex::new(None),
             stats_refreshing: AtomicBool::new(false),
             gen_counter: AtomicU64::new(1),
             fragment_cache: Mutex::new(HashMap::new()),
