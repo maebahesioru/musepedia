@@ -897,6 +897,10 @@ const REBUILD_DEBOUNCE: Duration = Duration::from_secs(5);
 const HOME_MAX_AGE: Duration = Duration::from_secs(120);
 
 /// 記事1件分の派生メタ（世代内で1回だけ計算）。
+/// 本文の小文字コピー（旧 body_l）は持たない。全記事分で本文テキスト
+/// 全量（約1,645万字）と同規模になる最大の常駐項目だったため、検索
+/// （SearchCtx::body_word_match 等）が原文照合と一時的な小文字化で
+/// 代替する方式に変えた（照合結果は従来と同一になるよう設計）。
 struct ArtMeta {
     links: Vec<String>,
     link_keys: HashSet<String>,
@@ -909,7 +913,6 @@ struct ArtMeta {
     title_l: String,
     title_key: String,
     summary_l: String,
-    body_l: String,
     cats_l: Vec<String>,
     summary_json: Value,
 }
@@ -994,7 +997,6 @@ impl Derived {
                 title_l: a.title.to_lowercase(),
                 title_key: norm_title_key(&a.title),
                 summary_l: a.summary.to_lowercase(),
-                body_l: a.body.to_lowercase(),
                 cats_l: a.categories.iter().map(|(n, _)| n.to_lowercase()).collect(),
                 links, summary_json,
             });
@@ -7346,6 +7348,69 @@ mod perf_tests {
     }
     fn ms(t: Instant) -> f64 { t.elapsed().as_secs_f64() * 1000.0 }
 
+    /// body_l 廃止に伴う検索照合の等価性テスト。旧方式（本文全体を
+    /// 小文字化して照合）と SearchCtx の高速パス付き照合が、ケース
+    /// 写像の難ケース（ß・Σの語末形・ケルビン記号・İ・全角・丸文字・
+    /// ローマ数字・複数文字への展開）を含む本文×検索語の全組合せで
+    /// 一致することを確認する。
+    #[test]
+    fn search_body_match_equivalence() {
+        let bodies = [
+            "これは[[東京]]の記事である。歴史と地理について述べる。",
+            "The Quick Brown FOX jumps. MUSEPEDIA is a Wiki.",
+            "Die Straße ist alt. STRASSE und Straße.",
+            "ΣΊΣΥΦΟΣ σίσυφος τέλος Σ\n次の行は ΑΒΓ から始まる。",
+            "温度は 300K である。圧力は 1Å。",
+            "İstanbul ist eine Stadt. IĞDIR ve İZMİR.",
+            "ＴＯＫＹＯ ｔｏｋｙｏ Tokyo",
+            "記号 Ⓐ と ⓐ、ローマ数字 Ⅻ と ⅻ。",
+            "ŉ ʼn ǰ の展開を含む行。\nΣ\u{0301}\nΑ で始まる行。",
+            "== 概要 ==\n複数行の本文。\n二行目に Muse と書く。\n三行目。",
+        ];
+        let mut arts: Vec<Art> = bodies.iter().enumerate()
+            .map(|(i, b)| synth_art(100 + i as i64, &format!("記事{i}"), "地理", b.to_string()))
+            .collect();
+        arts.push(synth_art(9999, "東京", "地理", "東京の本文。".to_string()));
+        let derived = Derived::build(1, &arts);
+        let ctx = SearchCtx {
+            arts: &arts, derived: &derived,
+            attached: Arc::new(HashMap::new()),
+            ancestors_cache: std::cell::RefCell::new(HashMap::new()),
+            insource_cache: std::cell::RefCell::new(HashMap::new()),
+        };
+        let words = ["東京", "歴史", "the quick", "fox", "musepedia", "straße", "strasse",
+            "σίσυφος", "σίσυφοσ", "ς", "300k", "1å", "i\u{0307}stanbul", "ığdır",
+            "ｔｏｋｙｏ", "tokyo", "ⓐ", "ⅻ", "\u{02bc}", "\u{0307}", "muse", "二行目",
+            "存在しない", "xyz", ""];
+        for art in &arts {
+            let lowered = art.body.to_lowercase();
+            for w in words {
+                let expected = lowered.contains(w);
+                assert_eq!(ctx.body_word_match(art, w), expected,
+                    "word match mismatch: body={:?} word={:?}", art.body, w);
+            }
+            for p in ["東*", "*京", "the*fox", "ｔｏ*", "σ*", "*muse*", "strasse*", "*"] {
+                // wildcard_match には既存の潜在バグがある: 末尾パーツが
+                // 多バイト文字で、その最初の出現直後が英数字だと再試行
+                // ループが文字境界でない位置をスライスして panic する
+                // （例: 本文「東京の本文。」に "*京"）。旧経路（小文字化
+                // 済み本文）でも同一条件で panic するため、ここでは
+                // 「両方 panic するか、両方同じ結果か」までを等価とする。
+                let expected = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| wildcard_match(p, &lowered)));
+                let actual = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| ctx.body_wildcard_match(art, p)));
+                match (expected, actual) {
+                    (Ok(e), Ok(a)) => assert_eq!(a, e,
+                        "wildcard mismatch: body={:?} pattern={:?}", art.body, p),
+                    (Err(_), Err(_)) => {}
+                    (e, a) => panic!("wildcard panic mismatch: body={:?} pattern={:?} \
+                        expected_panic={} actual_panic={}", art.body, p, e.is_err(), a.is_err()),
+                }
+            }
+        }
+    }
+
     /// 合成コーパスでの旧方式 vs 新方式の比較（手動実行用）。
     /// cargo test --release perf_synthetic -- --ignored --nocapture
     #[test]
@@ -7385,10 +7450,12 @@ mod perf_tests {
         let mut hits_new = 0;
         for a in &arts {
             let m = &derived.meta[&a.id];
+            // 本文は常駐コピーを持たず、本番検索（act_search）と同じく
+            // 実行時に小文字化して照合する。
             if m.title_l.contains("東京") || m.summary_l.contains("東京")
-                || m.body_l.contains("東京") { hits_new += 1; }
+                || a.body.to_lowercase().contains("東京") { hits_new += 1; }
         }
-        println!("new search eval (meta contains): {:.1} ms hits={hits_new}", ms(t));
+        println!("new search eval (meta title/summary + on-demand body): {:.1} ms hits={hits_new}", ms(t));
         assert_eq!(hits_old, hits_new);
 
         // SSR footer: 旧=全記事 extract_links＋カテゴリ走査

@@ -2025,8 +2025,8 @@ fn tokenize_for_morelike(text: &str) -> HashMap<String, f64> {
 }
 struct SearchCtx<'a> {
     arts: &'a [Art],
-    /// 世代共有の派生インデックス（被リンク・カテゴリ親・小文字化済み本文等）。
-    /// 従来はクエリごとに全記事 extract_links＋本文小文字化をやり直していた。
+    /// 世代共有の派生インデックス（被リンク・カテゴリ親等）。
+    /// 従来はクエリごとに全記事 extract_links をやり直していた。
     derived: &'a Derived,
     attached: Arc<HashMap<i64, Vec<(String, String)>>>, // article_id -> (filename, mime)
     ancestors_cache: std::cell::RefCell<HashMap<(String, String), HashSet<String>>>,
@@ -2309,13 +2309,82 @@ fn validate_insource(value: &str) -> R<regex::Regex> {
     regex::Regex::new(&format!("{prefix}{pattern}"))
         .map_err(|e| Err::bad(format!("insource: の正規表現が不正です: {e}")))
 }
+/// 小文字化の像になる文字の集合（自分以外の文字から小文字化で生成される
+/// 文字、および複数文字への小文字化展開に現れる文字）。全コードポイントを
+/// 1回だけ走査して構築する。
+fn case_image_chars() -> &'static HashSet<char> {
+    static SET: std::sync::LazyLock<HashSet<char>> = std::sync::LazyLock::new(|| {
+        let mut set = HashSet::new();
+        for v in 0..=0x10FFFFu32 {
+            let Some(c) = char::from_u32(v) else { continue };
+            let lowered: Vec<char> = c.to_lowercase().collect();
+            if lowered.len() != 1 || lowered[0] != c {
+                for lc in lowered { set.insert(lc); }
+            }
+        }
+        set
+    });
+    &SET
+}
+/// 検索語が「ケース閉」である: 全ての文字が小文字化でも大文字化でも
+/// 変化せず、他の文字の小文字化の像にもならない。この性質を持つ語は
+/// 本文の小文字化によって出現したり消えたりしない（ケース写像は
+/// この種の文字を生成も変換もしない）ため、小文字化済み本文への
+/// 照合と原文への照合が一致する。日本語・数字・記号のみの語が該当し、
+/// 英字を含む語は該当しない。
+fn case_closed(s: &str) -> bool {
+    let image = case_image_chars();
+    s.chars().all(|c| {
+        let mut lo = c.to_lowercase();
+        if lo.next() != Some(c) || lo.next().is_some() { return false; }
+        let mut up = c.to_uppercase();
+        if up.next() != Some(c) || up.next().is_some() { return false; }
+        !image.contains(&c)
+    })
+}
 impl SearchCtx<'_> {
+    /// 本文（小文字化済み）への単語・フレーズ照合。本文のコピーを
+    /// スナップショットに常駐させる旧方式（body_l）の代替で、結果は
+    /// 同一になる:
+    /// 1. 原文にそのまま含まれれば、小文字化後にも含まれる（検索語は
+    ///    parser が小文字化済みで、to_lowercase の固定点）。
+    /// 2. 検索語がケース閉なら、小文字化では出現し得ない。
+    /// 3. それ以外は2行ずつの窓で小文字化しながら照合し、ヒットで
+    ///    早期終了する（改行を含まない検索語の出現は1行内に収まる。
+    ///    窓を2行にするのは、行末の Σ の小文字化（語末形）が次行の
+    ///    先頭文字に依存するため、その文脈を保つため）。
+    /// 改行を含む検索語だけは本文全体を一時的に小文字化して照合する。
+    fn body_word_match(&self, art: &Art, w: &str) -> bool {
+        if art.body.contains(w) { return true; }
+        if case_closed(w) { return false; }
+        if w.contains('\n') { return art.body.to_lowercase().contains(w); }
+        let lines: Vec<&str> = art.body.split_inclusive('\n').collect();
+        for i in 0..lines.len() {
+            let mut window = String::with_capacity(lines[i].len() * 2);
+            window.push_str(lines[i]);
+            if i + 1 < lines.len() { window.push_str(lines[i + 1]); }
+            if window.to_lowercase().contains(w) { return true; }
+        }
+        false
+    }
+    /// 本文（小文字化済み）へのワイルドカード照合。パターンがケース閉
+    /// なら原文への照合と一致する。そうでなければ本文全体を一時的に
+    /// 小文字化して照合する（ワイルドカードは行をまたぎ得るため）。
+    fn body_wildcard_match(&self, art: &Art, p: &str) -> bool {
+        if case_closed(p) { return wildcard_match(p, &art.body); }
+        wildcard_match(p, &art.body.to_lowercase())
+    }
+    /// 本文（小文字化済み）へのあいまい照合。編集距離はケース写像で
+    /// 距離が変わり得るため、常に本文全体を一時的に小文字化する
+    /// （fuzzy は明示指定の低頻度機能で、元々高コスト）。
+    fn body_fuzzy_match(&self, art: &Art, w: &str) -> bool {
+        fuzzy_in_text(w, &art.body.to_lowercase())
+    }
     fn eval(&self, node: &SearchNode, art: &Art, meta: &ArtMeta)
         -> R<Option<(i64, Vec<String>)>>
     {
         let title_l = &meta.title_l;
         let summary_l = &meta.summary_l;
-        let body_l = &meta.body_l;
         let cats_l = &meta.cats_l;
         match node {
             SearchNode::Word(w) | SearchNode::Phrase(w) => {
@@ -2325,7 +2394,7 @@ impl SearchCtx<'_> {
                 else if title_l.contains(w.as_str()) { score += 60; matched.push("title".into()); }
                 if summary_l.contains(w.as_str()) { score += 30; matched.push("summary".into()); }
                 if cats_l.iter().any(|c| c.contains(w.as_str())) { score += 20; matched.push("category".into()); }
-                if body_l.contains(w.as_str()) { score += 10; matched.push("body".into()); }
+                if self.body_word_match(art, w) { score += 10; matched.push("body".into()); }
                 Ok(if score > 0 { Some((score, matched)) } else { None })
             }
             SearchNode::Wildcard(p) => {
@@ -2337,7 +2406,7 @@ impl SearchCtx<'_> {
                 }
                 if wildcard_match(p, summary_l) { score += 30; matched.push("summary".into()); }
                 if cats_l.iter().any(|c| wildcard_match(p, c)) { score += 20; matched.push("category".into()); }
-                if wildcard_match(p, body_l) { score += 10; matched.push("body".into()); }
+                if self.body_wildcard_match(art, p) { score += 10; matched.push("body".into()); }
                 Ok(if score > 0 { Some((score, matched)) } else { None })
             }
             SearchNode::Fuzzy(w) => {
@@ -2346,7 +2415,7 @@ impl SearchCtx<'_> {
                 if fuzzy_in_text(w, title_l) { score += 50; matched.push("title".into()); }
                 if fuzzy_in_text(w, summary_l) { score += 25; matched.push("summary".into()); }
                 if cats_l.iter().any(|c| fuzzy_in_text(w, c)) { score += 15; matched.push("category".into()); }
-                if fuzzy_in_text(w, body_l) { score += 8; matched.push("body".into()); }
+                if self.body_fuzzy_match(art, w) { score += 8; matched.push("body".into()); }
                 Ok(if score > 0 { Some((score, matched)) } else { None })
             }
             SearchNode::Not(inner) => {
