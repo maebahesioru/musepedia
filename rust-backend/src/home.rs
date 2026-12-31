@@ -583,12 +583,14 @@ fn render_home_fragment(lang: &str, arts: &[Art], derived: &Derived, files: &[Va
     // JSTの日付（今日は何の日・日替わり選定の基準）
     let (jst_year, month, day, _, _, _, _) = jst_parts(now);
     let epoch_day = (now.timestamp() + 9 * 3600).div_euclid(86400);
+    // 日付表示には JST を明記する（「今日は何の日」見出し・基準クリア判定日など、
+    // このラベルを使うトップの日付全般。実測フィードバック Cycle 6・Xenon 分）
     let date_label = if l.ja {
-        format!("{month}月{day}日")
+        format!("{month}月{day}日（JST）")
     } else {
         let months = ["January", "February", "March", "April", "May", "June",
                       "July", "August", "September", "October", "November", "December"];
-        format!("{} {}", months[(month - 1) as usize], day)
+        format!("{} {} (JST)", months[(month - 1) as usize], day)
     };
 
     // 言語分離した統計（React scopeHome 相当）
