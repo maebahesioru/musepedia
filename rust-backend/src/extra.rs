@@ -1937,6 +1937,12 @@ fn fuzzy_in_text(term: &str, text_lower: &str) -> bool {
     }
     false
 }
+/// `at` の位置にある文字の直後（次の文字境界）を返す。バイト単位の +1 は
+/// 多バイト文字の途中でスライスして panic するため、必ずこちらを使う。
+fn next_char_boundary(s: &str, at: usize) -> usize {
+    if at >= s.len() { return s.len(); }
+    at + s[at..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)
+}
 fn wildcard_match(pattern: &str, text_lower: &str) -> bool {
     // pattern contains '*'; convert to substring sequence check
     let parts: Vec<&str> = pattern.split('*').filter(|p| !p.is_empty()).collect();
@@ -1952,7 +1958,7 @@ fn wildcard_match(pattern: &str, text_lower: &str) -> bool {
                 let boundary = at == 0 || !text_lower[..at].chars().last()
                     .map(|c| c.is_alphanumeric()).unwrap_or(false);
                 if boundary { found = Some(at); break; }
-                from = at + 1;
+                from = next_char_boundary(text_lower, at);
             }
             match found { Some(at) => pos = at + part.len(), None => return false }
         } else {
@@ -1969,14 +1975,14 @@ fn wildcard_match(pattern: &str, text_lower: &str) -> bool {
                 .map(|c| c.is_alphanumeric()).unwrap_or(false);
             if !boundary {
                 // allow if some later occurrence ends at boundary (simple retry)
-                let mut from = end.saturating_sub(last.len()) + 1;
+                let mut from = next_char_boundary(text_lower, end.saturating_sub(last.len()));
                 loop {
                     match text_lower[from..].find(last) {
                         Some(rel) => {
                             let e = from + rel + last.len();
                             if e >= text_lower.len() || !text_lower[e..].chars().next()
                                 .map(|c| c.is_alphanumeric()).unwrap_or(false) { return true; }
-                            from += rel + 1;
+                            from = next_char_boundary(text_lower, from + rel);
                         }
                         None => return false,
                     }

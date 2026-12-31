@@ -7053,10 +7053,17 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
   const [liveNew, setLiveNew] = useState(true);
   const [freshIds, setFreshIds] = useState<Set<number>>(new Set());
   const seenIdsRef = useRef<Set<number> | null>(null);
+  const newestRef = useRef("");
+  // 一覧ページの描画件数（全件描画すると数千〜数万行のDOMで固まるため段階表示）
+  const [newVisible, setNewVisible] = useState(100);
+  const [listVisible, setListVisible] = useState(200);
+  useEffect(() => { setNewVisible(100); }, [newKind, namespace]);
+  useEffect(() => { setListVisible(200); }, [name]);
   const queryClient = useQueryClient();
   useEffect(() => {
     if (name !== "newpages") return;
     const ids = new Set(home.articles.map((a) => a.id));
+    for (const a of home.articles) if (a.created_at > newestRef.current) newestRef.current = a.created_at;
     if (seenIdsRef.current === null) {
       seenIdsRef.current = ids;
     } else {
@@ -7071,7 +7078,20 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
     if (name !== "newpages" || !liveNew) return;
     const id = window.setInterval(() => {
       if (document.hidden) return;
-      void queryClient.invalidateQueries({ queryKey: ["home"] });
+      // 軽量チェック: 最新記事1件だけを見て、新着がある時だけ home を再取得する。
+      // 以前は10秒ごとに home 全体（全記事分・約23MB）を再取得＋再描画しており、
+      // 一覧を開いたままにすると端末が固まる原因になっていた。
+      void (async () => {
+        try {
+          const res = await fetch("/api/articles?limit=1&sort=new");
+          if (!res.ok) return;
+          const data = (await res.json()) as { articles?: { created_at: string }[] };
+          const newest = data.articles?.[0]?.created_at;
+          if (newest && newest > newestRef.current) {
+            void queryClient.invalidateQueries({ queryKey: ["home"] });
+          }
+        } catch { /* 通信断の間は何もしない */ }
+      })();
     }, 10000);
     return () => window.clearInterval(id);
   }, [name, liveNew, queryClient]);
@@ -7662,6 +7682,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
     const massCount = sorted.filter(isMassTemplate).length;
     const shownNew = newKind === "all" ? sorted
       : sorted.filter((a) => (newKind === "mass") === isMassTemplate(a));
+    const visibleNew = shownNew.slice(0, newVisible);
     const kindBtn = (key: "all" | "regular" | "mass", label: string) => (
       <button
         type="button"
@@ -7700,7 +7721,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
           <span className="text-[0.85em] text-[var(--dim)]">{tr(UI_LANG, "種別はカテゴリとタイトルからの自動推定です")}</span>
         </p>
         <ul className="space-y-2">
-          {shownNew.map((a) => (
+          {visibleNew.map((a) => (
             <li
               key={a.id}
               className={`text-[0.95em] ${freshIds.has(a.id) ? "bg-[var(--surface-2)] px-2 py-1 outline outline-1 outline-[var(--accent)]" : ""}`}
@@ -7715,6 +7736,17 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
             </li>
           ))}
         </ul>
+        {shownNew.length > newVisible && (
+          <p className="mt-3">
+            <button
+              type="button"
+              onClick={() => setNewVisible((v) => v + 200)}
+              className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1"
+            >
+              {tr(UI_LANG, "さらに表示（残り{0}件）", shownNew.length - newVisible)}
+            </button>
+          </p>
+        )}
       </>
     );
   } else if (name === "oldpages" || name === "mostrevisions" || name === "fewestrevisions" || name === "mostlinked" || name === "deadend") {
@@ -7726,19 +7758,33 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
     if (name === "fewestrevisions") list = [...list].sort((x, y) => x.version - y.version);
     if (name === "mostlinked") list = [...list].sort((x, y) => (linkCounts.get(y.title) ?? 0) - (linkCounts.get(x.title) ?? 0));
     if (name === "deadend") list = list.filter((a) => a.outgoing_links.length === 0);
+    const visibleList = list.slice(0, listVisible);
     content = list.length === 0 ? (
       <p className="text-[var(--dim)]">{tr(UI_LANG, "該当ページはありません。")}</p>
     ) : (
-      <ol className="list-decimal space-y-1.5 pl-7">
-        {list.map((a) => (
-          <li key={a.id}>
-            <WLink title={a.title} nav={nav} />
-            <span className="text-[var(--dim)]">
-              （版{a.version}・被リンク{linkCounts.get(a.title) ?? 0}件・最終更新 {fmtDate(a.updated_at)}）
-            </span>
-          </li>
-        ))}
-      </ol>
+      <>
+        <ol className="list-decimal space-y-1.5 pl-7">
+          {visibleList.map((a) => (
+            <li key={a.id}>
+              <WLink title={a.title} nav={nav} />
+              <span className="text-[var(--dim)]">
+                （版{a.version}・被リンク{linkCounts.get(a.title) ?? 0}件・最終更新 {fmtDate(a.updated_at)}）
+              </span>
+            </li>
+          ))}
+        </ol>
+        {list.length > listVisible && (
+          <p className="mt-3">
+            <button
+              type="button"
+              onClick={() => setListVisible((v) => v + 500)}
+              className="border border-[var(--border)] bg-[var(--surface)] px-3 py-1"
+            >
+              {tr(UI_LANG, "さらに表示（残り{0}件）", list.length - listVisible)}
+            </button>
+          </p>
+        )}
+      </>
     );
   } else if (name === "categorytree") {
     const rootName = (param ?? "").replace(/_/g, " ").replace(/^(カテゴリ|Category):/, "").trim();
