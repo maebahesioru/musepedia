@@ -12090,7 +12090,7 @@ export function App() {
       pages: scopedHome.articles.length,
       edits: scopedHome.stats.revisions,
       users: scopedHome.users.length,
-      admins: scopedHome.users.filter((u) => u.groups.includes("sysop")).length,
+      admins: scopedHome.users.filter((u) => (u.groups ?? []).includes("sysop")).length,
       files: scopedHome.files.length,
     } : undefined,
     lang,

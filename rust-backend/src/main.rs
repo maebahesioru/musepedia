@@ -1689,11 +1689,20 @@ fn category_tree(arts: &[Art]) -> Vec<Value> {
 /// 存在判定と言語スコープに使う filename / used_in_languages のみ。
 /// home_html・stats・users・templates・category_tree・recent_events は
 /// そのまま残すので、トップページは軽量版だけで完全に描画できる。
+///
+/// 注意（2027-01-01 の全画面空白化障害の教訓）: クライアントの scopeHome は
+/// 全ページ共通で files.uploader / files.created_at を使って利用者集計を
+/// 組み立て、articles.version / creator / last_author から統計を再計算する。
+/// uploader を落とすと集計用エントリが groups を持たず、App の
+/// `u.groups.includes("sysop")` が例外になって画面全体が落ちる。
+/// そのため files には uploader / created_at、articles には version /
+/// creator / last_author も必須として残す（いずれも短い項目で軽量化の
+/// 趣旨は損なわない）。
 fn home_lite_projection(value: &Value) -> Value {
-    const ARTICLE_KEEP: [&str; 13] = [
+    const ARTICLE_KEEP: [&str; 16] = [
         "id", "slug", "title", "sort_key", "language", "page_type",
         "concept_key", "redirect_to", "summary", "category", "categories",
-        "featured", "short_code",
+        "featured", "short_code", "version", "creator", "last_author",
     ];
     let mut lite = value.clone();
     if let Some(arts) = lite.get_mut("articles").and_then(|v| v.as_array_mut()) {
@@ -1706,7 +1715,10 @@ fn home_lite_projection(value: &Value) -> Value {
     if let Some(files) = lite.get_mut("files").and_then(|v| v.as_array_mut()) {
         for f in files.iter_mut() {
             if let Some(obj) = f.as_object_mut() {
-                obj.retain(|k, _| k == "filename" || k == "used_in_languages");
+                obj.retain(|k, _| {
+                    k == "filename" || k == "used_in_languages"
+                        || k == "uploader" || k == "created_at"
+                });
             }
         }
     }
