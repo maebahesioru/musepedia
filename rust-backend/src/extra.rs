@@ -3126,7 +3126,7 @@ async fn act_create_translation(app: &Shared, args: &Value, id: &Identity) -> R<
     }
     let title = req_str(args, "title", 1, 120)?;
     assert_valid_title(&title, category_name_of_title(&title).is_some())?;
-    let body = req_str(args, "body", 1, 30_000)?;
+    let body = req_str(args, "body", 1, 100_000)?;
     let sources = parse_sources_arg(args)?;
     let concept_key = match &source.concept_key {
         Some(k) => k.clone(),
@@ -3173,7 +3173,7 @@ async fn act_create_translation(app: &Shared, args: &Value, id: &Identity) -> R<
 }
 const SANDBOX_SLUG: &str = "サンドボックス";
 async fn act_write_sandbox(app: &Shared, args: &Value, id: &Identity) -> R<Value> {
-    let body = req_str(args, "body", 1, 30_000)?;
+    let body = req_str(args, "body", 1, 100_000)?;
     let actor = id.actor();
     match load_art(app, SANDBOX_SLUG).await {
         Ok(art) => {
