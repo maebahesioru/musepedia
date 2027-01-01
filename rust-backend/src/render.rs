@@ -8153,13 +8153,162 @@ fn render_article_fragment(ctx: &RenderCtx, summary: &str, body: &str,
 
 /// 派生インデックスから末尾UI（被リンク・Navbox・関連項目）を作る。
 /// 従来は毎リクエスト全記事 extract_links＋カテゴリ全件走査だった。
-fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> SsrFooter {
+/// 出自行の出典一覧を、本文の脚注（出典グループ）そのものから作る。
+///
+/// Cycle 6 フォローアップ（dudu king 項目6）の確定結果: 従来の出自行は
+/// sources メタデータ由来で、本文マーカー数と出典数の一致を保証する
+/// 仕組みはコード上のどこにも無かった（長野県の 13 件一致は版13で
+/// 手動で合わせたもの）。ここでは描画時と同一経路
+/// （convert_footnote_defs → ssr_extract_refs）で本文から脚注を抽出し、
+/// 実際に出典リストへ描画されるエントリ（used かつ group なし）と
+/// 同じ集合・同じ順序の一覧を返す。出自行の件数と一覧はこの結果から
+/// 作るため、レンダリングの時点で「マーカー数＝出自行の出典数＝
+/// 出典リストの件数」が構造的に一致する（件数ガード）。
+/// あわせて各エントリの URL を平文で併記できる形にし、リンクを
+/// 落とすテキスト抽出でも出典の URL が出自行に残るようにする。
+fn provenance_ref_listing(body: &str, lang: &str) -> Vec<(String, Option<String>)> {
+    let converted = convert_footnote_defs(body);
+    let (_, refs) = ssr_extract_refs(&converted, lang);
+    let mut used: Vec<&RefEntry> = refs.iter()
+        .filter(|r| r.used && r.group.is_empty()).collect();
+    used.sort_by_key(|r| r.order);
+    used.iter().map(|r| {
+        let url = ref_text_url(&r.text);
+        let name = ref_text_name(&r.text, url.as_deref());
+        (name, url)
+    }).collect()
+}
+
+/// 脚注テキストから URL を平文で取り出す。cite テンプレート由来の
+/// テキストでは題名が Markdown リンク [題名](URL) になっているため
+/// その URL を優先し、無ければ本文中の最初の http(s) URL を拾う。
+fn ref_text_url(text: &str) -> Option<String> {
+    if let Some(start) = text.find("](http") {
+        let rest = &text[start + 2..];
+        if let Some(end) = rest.find(')') {
+            let u = &rest[..end];
+            if u.starts_with("http://") || u.starts_with("https://") {
+                return Some(u.to_string());
+            }
+        }
+    }
+    for scheme in ["https://", "http://"] {
+        if let Some(pos) = text.find(scheme) {
+            let rest = &text[pos..];
+            let end = rest.find(|c: char| c.is_whitespace()
+                || ['|', ']', ')', '"', '<', '}', '（', '）'].contains(&c))
+                .unwrap_or(rest.len());
+            if end > scheme.len() {
+                return Some(rest[..end].to_string());
+            }
+        }
+    }
+    None
+}
+
+/// 脚注テキストの「見える文字列」（リンクはラベル化、テンプレートと
+/// タグと強調記号を除去）を作る。空なら URL のホスト名で代用する。
+fn ref_text_name(text: &str, url: Option<&str>) -> String {
+    // Markdown リンク [label](url) → label
+    let mut t = String::new();
+    let mut rest = text;
+    loop {
+        match rest.find("](") {
+            Some(p) => {
+                let before = &rest[..p];
+                match before.rfind('[') {
+                    Some(lb) => {
+                        t.push_str(&before[..lb]);
+                        t.push_str(&before[lb + 1..]);
+                        let after = &rest[p + 2..];
+                        rest = match after.find(')') {
+                            Some(e) => &after[e + 1..],
+                            None => "",
+                        };
+                    }
+                    None => {
+                        t.push_str(&rest[..p + 1]);
+                        rest = &rest[p + 1..];
+                    }
+                }
+            }
+            None => { t.push_str(rest); break; }
+        }
+    }
+    // [[target|label]] → label、[[target]] → target
+    let mut w = String::new();
+    let mut rest2 = t.as_str();
+    loop {
+        match rest2.find("[[") {
+            Some(p) => {
+                match rest2[p + 2..].find("]]") {
+                    Some(e) => {
+                        let inner = &rest2[p + 2..p + 2 + e];
+                        w.push_str(&rest2[..p]);
+                        w.push_str(inner.rsplit('|').next().unwrap_or(inner));
+                        rest2 = &rest2[p + 2 + e + 2..];
+                    }
+                    None => { w.push_str(rest2); break; }
+                }
+            }
+            None => { w.push_str(rest2); break; }
+        }
+    }
+    let t = strip_templates(&w).replace("'''", "").replace("''", "");
+    let mut vis = String::new();
+    let mut in_tag = false;
+    for c in t.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => vis.push(c),
+            _ => {}
+        }
+    }
+    let mut name: String = vis.split_whitespace().collect::<Vec<_>>().join(" ");
+    name = name.trim().trim_end_matches('。').trim().to_string();
+    if name.is_empty() {
+        if let Some(u) = url {
+            name = u.split("://").nth(1).unwrap_or(u)
+                .split(['/', '?', '#']).next().unwrap_or("").to_string();
+        }
+    }
+    if name.chars().count() > 100 {
+        name = name.chars().take(100).collect::<String>() + "…";
+    }
+    name
+}
+
+/// 出自行の出典一覧部分の整形（日本語／英語）。各エントリは
+/// 「名前（URL）」の平文で、区切りは日本語「／」・英語「 / 」。
+/// 表示は先頭 30 件まで（件数自体は呼び出し側で実数を出す）。
+fn provenance_refs_note(listing: &[(String, Option<String>)], ja: bool) -> String {
+    if listing.is_empty() { return String::new(); }
+    let sep = if ja { "／" } else { " / " };
+    let shown: Vec<String> = listing.iter().take(30).map(|(name, url)| {
+        match url {
+            Some(u) if !u.is_empty() && !name.contains(u.as_str()) => {
+                format!("{name}（{u}）")
+            }
+            _ => name.clone(),
+        }
+    }).collect();
+    let mut note = shown.join(sep);
+    if listing.len() > shown.len() {
+        note.push_str(if ja { "／ほか" } else { " / etc." });
+    }
+    if ja { format!("（{note}）") } else { format!(" ({note})") }
+}
+
+fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String,
+                       ref_listing: &[(String, Option<String>)]) -> SsrFooter {
     let mut f = SsrFooter { last_updated, ..Default::default() };
     // 記事の出自表示（項目: 誰が・いつ書いたか／出典数／検証状態）。
     // 生成方法（大量取り込みか Muse 執筆か）は版ごとの記録が無いため出せない
     // （docs/feedback-2026-12-26.md の設計メモ参照）。
     {
-        let sources_count = if art.body_hidden { 0 } else {
+        // 検証状態の判定は従来どおり sources メタデータ基準。
+        let meta_sources_count = if art.body_hidden { 0 } else {
             art.sources.as_array().map(|a| a.len()).unwrap_or(0)
         };
         let meta = derived.meta.get(&art.id);
@@ -8194,20 +8343,34 @@ fn footer_from_derived(derived: &Derived, art: &Art, last_updated: String) -> Ss
             if source_names.len() > shown.len() { note.push_str("／ほか"); }
             format!("（{note}）")
         };
+        // 件数ガード（Cycle 6 フォローアップ・dudu king 項目6）:
+        // 本文から抽出した脚注一覧（provenance_ref_listing）が得られて
+        // いれば、出自行の件数と一覧はそちらを正とする。これにより
+        // 件数は「実際に出典リストへ描画されるエントリ数」と常に一致し、
+        // 一覧には各エントリの URL が平文で入るため、テキスト抽出でも
+        // URL が残る。脚注が無い記事では従来の sources 由来に落とす。
+        let (sources_count, names_note, names_note_en) =
+            if !art.body_hidden && !ref_listing.is_empty() {
+                (ref_listing.len(),
+                 provenance_refs_note(ref_listing, true),
+                 provenance_refs_note(ref_listing, false))
+            } else {
+                let names_note_en = if names_note.is_empty() { String::new() }
+                    else { format!(" ({})", source_names.iter().take(8).cloned()
+                        .collect::<Vec<_>>().join(" / ")
+                        + if source_names.len() > 8 { " / etc." } else { "" }) };
+                (meta_sources_count, names_note, names_note_en)
+            };
         f.provenance = if art.language == "ja" {
-            let status = if sources_count == 0 { "未検証（出典なし）" }
+            let status = if meta_sources_count == 0 { "未検証（出典なし）" }
                 else if warned { "要検証（注意書きテンプレートあり）" }
                 else { "出典あり（検証は出典を参照）" };
             format!("この記事の出自: 作成 {}（{}）・最終編集 {}・全{}版・出典{}件{}・検証状態: {}",
                 art.creator, created, art.last_author, art.version, sources_count, names_note, status)
         } else {
-            let status = if sources_count == 0 { "Unverified (no sources)" }
+            let status = if meta_sources_count == 0 { "Unverified (no sources)" }
                 else if warned { "Needs checking (warning template present)" }
                 else { "Sourced (see references to verify)" };
-            let names_note_en = if names_note.is_empty() { String::new() }
-                else { format!(" ({})", source_names.iter().take(8).cloned()
-                    .collect::<Vec<_>>().join(" / ")
-                    + if source_names.len() > 8 { " / etc." } else { "" }) };
             format!("Provenance: created by {} ({}) · last edited by {} · {} revisions · {} sources{} · status: {}",
                 art.creator, created, art.last_author, art.version, sources_count, names_note_en, status)
         };
@@ -9328,21 +9491,57 @@ mod render_tests {
     }
 
     #[test]
-    fn reflist_entries_carry_plain_text_host() {
-        // リンクだけの出典エントリにはホスト名がプレーンテキストで併記され、
-        // リンクを落とす抽出でも出典（サイト名）がテキストとして残る
+    fn reflist_entries_carry_plain_text_url() {
+        // リンクだけの出典エントリには URL そのものがプレーンテキストで併記され、
+        // リンクを落とす抽出でも出典 URL がテキストとして残る
         let html = render_body_only(&ctx(),
-            "本文{{cite web|url=https://www.britannica.com/biography/X|title=項目名 - Britannica}}。\\n\\n{{reflist}}");
+            "本文{{cite web|url=https://www.britannica.com/biography/X|title=項目名 - Britannica}}。\n\n{{reflist}}");
         assert!(html.contains(">項目名 - Britannica</a>"), "{html}");
-        assert!(html.contains("（www.britannica.com）</li>"), "{html}");
+        assert!(html.contains("（https://www.britannica.com/biography/X）</li>"), "{html}");
         // URL自体が見出しのエントリは二重に付けない
         let html = render_body_only(&ctx(),
-            "本文{{cite web|url=https://example.com/a}}。\\n\\n{{reflist}}");
+            "本文{{cite web|url=https://example.com/a}}。\n\n{{reflist}}");
         assert!(!html.contains("（example.com）"), "{html}");
         // リンクの無い脚注には付けない
         let html = render_body_only(&ctx(),
-            "本文<ref>山田太郎『書名』出版社、2020年</ref>。\\n\\n{{reflist}}");
+            "本文<ref>山田太郎『書名』出版社、2020年</ref>。\n\n{{reflist}}");
         assert!(html.contains("山田太郎『書名』出版社、2020年</li>"), "{html}");
+    }
+
+    #[test]
+    fn provenance_listing_count_matches_reflist() {
+        // 件数ガード: 出自行用一覧の件数は、描画される出典リストの
+        // エントリ数と必ず一致する（名前付き脚注の再利用は1件）
+        let body = "本文{{cite web|url=https://example.com/a|title=資料A}}と\
+            <ref name=\"b\">資料B</ref>と<ref name=\"b\"/>と\
+            {{cite web|url=https://example.com/c|title=資料C}}。\n\n{{reflist}}";
+        let listing = provenance_ref_listing(body, "ja");
+        assert_eq!(listing.len(), 3, "{listing:?}");
+        let html = render_body_only(&ctx(), body);
+        let entries = html.matches("<li id=\"cite_note-").count();
+        assert_eq!(entries, 3, "{html}");
+        assert_eq!(listing.len(), entries);
+    }
+
+    #[test]
+    fn provenance_listing_carries_plain_url() {
+        // 出自行の一覧には各エントリの URL が平文で入り、名前は
+        // リンクのラベル（題名）になる
+        let body = "本文{{cite web|url=https://www.pref.nagano.lg.jp/tokei/x.pdf|title=令和7年国勢調査結果|author=長野県}}。\\n\\n{{reflist}}";
+        let listing = provenance_ref_listing(body, "ja");
+        assert_eq!(listing.len(), 1);
+        let (name, url) = &listing[0];
+        assert_eq!(url.as_deref(), Some("https://www.pref.nagano.lg.jp/tokei/x.pdf"));
+        assert!(name.contains("令和7年国勢調査結果"), "{name}");
+        assert!(name.contains("長野県"), "{name}");
+        let note = provenance_refs_note(&listing, true);
+        assert!(note.contains("https://www.pref.nagano.lg.jp/tokei/x.pdf"), "{note}");
+        // URL の無い脚注は名前だけ
+        let body2 = "本文<ref>山田太郎『書名』出版社、2020年</ref>。\\n\\n{{reflist}}";
+        let listing2 = provenance_ref_listing(body2, "ja");
+        assert_eq!(listing2.len(), 1);
+        assert_eq!(listing2[0].1, None);
+        assert!(listing2[0].0.contains("山田太郎"), "{:?}", listing2[0]);
     }
 
     #[test]
