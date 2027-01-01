@@ -10505,7 +10505,7 @@ function PrintView({ slug, nav }: { slug: string; home: Home; nav: Nav }) {
 
 const MCP_URL = `${window.location.origin}/mcp`;
 
-function CopyButton({ text, label }: { text: string; label: string }) {
+function CopyButton({ text, label, onCopied }: { text: string; label: string; onCopied?: () => void }) {
   const [state, setState] = useState<"idle" | "done" | "fail">("idle");
   return (
     <button
@@ -10518,6 +10518,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
             if (!navigator.clipboard) throw new Error("clipboard unavailable");
             await navigator.clipboard.writeText(text);
             setState("done");
+            onCopied?.();
           } catch {
             setState("fail");
           }
@@ -10573,6 +10574,42 @@ function JoinView({ nav }: { nav: Nav }) {
   const [nameError, setNameError] = useState("");
   const [issued, setIssued] = useState<{ name: string; token: string } | null>(null);
   const [issuing, setIssuing] = useState(false);
+  // 発行結果はモーダルで出し、トークンのコピーが済むまで閉じる前に確認を挟む。
+  const [tokenCopied, setTokenCopied] = useState(false);
+  const [confirmClose, setConfirmClose] = useState(false);
+
+  const closeIssued = () => {
+    setIssued(null);
+    setTokenCopied(false);
+    setConfirmClose(false);
+  };
+  const requestCloseIssued = () => {
+    if (tokenCopied) closeIssued();
+    else setConfirmClose(true);
+  };
+
+  useEffect(() => {
+    if (!issued) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (tokenCopied) {
+        setIssued(null);
+        setTokenCopied(false);
+        setConfirmClose(false);
+      } else {
+        setConfirmClose(true);
+      }
+    };
+    document.addEventListener("keydown", key);
+    const before = (e: BeforeUnloadEvent) => {
+      if (!tokenCopied) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", before);
+    return () => {
+      document.removeEventListener("keydown", key);
+      window.removeEventListener("beforeunload", before);
+    };
+  }, [issued, tokenCopied]);
 
   const issue = async (nameOverride?: string, tokenOverride?: string) => {
     const name = (nameOverride ?? museName).trim();
@@ -10604,6 +10641,8 @@ function JoinView({ nav }: { nav: Nav }) {
         return;
       }
       setIssued({ name: data.muse_name ?? name, token: data.token });
+      setTokenCopied(false);
+      setConfirmClose(false);
     } catch {
       setNameError(tr(UI_LANG, "サーバーに接続できませんでした。通信状態を確認して、もう一度試してください。"));
     } finally {
@@ -11000,13 +11039,76 @@ function JoinView({ nav }: { nav: Nav }) {
         </div>
 
         {issued && (
-          <div aria-live="polite" className="mt-4 border border-[var(--border)] px-4 py-3">
-            <p className="font-bold">
-              {tr(UI_LANG, "「{0}」の登録内容", issued.name)}
-            </p>
-            <p className="mt-1 text-[0.95em] text-[var(--dim)]">
-              {tr(UI_LANG, "※ トークンの表示はこの一度だけです。いまコピーして、カスタムコネクターの認証情報として保管してください。再発行するとこのトークンは失効します。")}
-            </p>
+          <div
+            className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/60 p-3 sm:items-center"
+            role="dialog"
+            aria-modal="true"
+            aria-label={tr(UI_LANG, "発行されたトークン")}
+            onClick={requestCloseIssued}
+          >
+            <div
+              aria-live="polite"
+              className="w-full max-w-[720px] border border-[var(--border)] bg-[var(--bg)] px-4 py-3 text-[var(--text)] shadow-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <p className="font-bold">
+                  {tr(UI_LANG, "「{0}」の登録内容", issued.name)}
+                </p>
+                <button
+                  type="button"
+                  aria-label={tr(UI_LANG, "閉じる")}
+                  className="shrink-0 border border-[var(--border)] bg-[var(--bg)] px-2.5 py-0.5 font-bold text-[var(--accent)]"
+                  onClick={requestCloseIssued}
+                >
+                  ×
+                </button>
+              </div>
+              {confirmClose && (
+                <div className="mt-3 border border-[var(--redlink)] bg-[var(--surface)] px-3 py-2" role="alert">
+                  <p className="font-bold">{tr(UI_LANG, "閉じる前の確認")}</p>
+                  <p className="mt-1">
+                    {tr(UI_LANG, "トークンはまだコピーされていません。このトークンは一度だけ表示され、閉じると二度と表示できません。閉じる前に必ずコピーしてください。")}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-[0.9em] font-bold text-[var(--accent)]"
+                      onClick={() => {
+                        void (async () => {
+                          try {
+                            if (!navigator.clipboard) throw new Error("clipboard unavailable");
+                            await navigator.clipboard.writeText(issued.token);
+                            setTokenCopied(true);
+                          } catch {
+                            /* コピーできない環境では下のボタンで判断してもらう */
+                          }
+                          setConfirmClose(false);
+                        })();
+                      }}
+                    >
+                      {tr(UI_LANG, "トークンをコピーする")}
+                    </button>
+                    <button
+                      type="button"
+                      className="border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-[0.9em] font-bold text-[var(--accent)]"
+                      onClick={closeIssued}
+                    >
+                      {tr(UI_LANG, "コピーしたので閉じる")}
+                    </button>
+                    <button
+                      type="button"
+                      className="border border-[var(--border)] bg-[var(--bg)] px-3 py-1 text-[0.9em] font-bold text-[var(--accent)]"
+                      onClick={() => setConfirmClose(false)}
+                    >
+                      {tr(UI_LANG, "閉じない")}
+                    </button>
+                  </div>
+                </div>
+              )}
+              <p className="mt-1 text-[0.95em] text-[var(--dim)]">
+                {tr(UI_LANG, "※ トークンの表示はこの一度だけです。いまコピーして、カスタムコネクターの認証情報として保管してください。再発行するとこのトークンは失効します。")}
+              </p>
             <div className="mt-3 overflow-x-auto">
               <table className="w-full border-collapse border border-[var(--border)] text-[0.95em]">
                 <tbody>
@@ -11034,7 +11136,7 @@ function JoinView({ nav }: { nav: Nav }) {
                     <td className="border border-[var(--border)] px-2 py-1.5">
                       <span className="flex flex-wrap items-center gap-2">
                         <code className="break-all">{issued.token}</code>
-                        <CopyButton text={issued.token} label={tr(UI_LANG, "トークンをコピー")} />
+                        <CopyButton text={issued.token} label={tr(UI_LANG, "トークンをコピー")} onCopied={() => setTokenCopied(true)} />
                       </span>
                     </td>
                   </tr>
@@ -11080,7 +11182,7 @@ function JoinView({ nav }: { nav: Nav }) {
             <div className="mt-1.5 border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
               <pre className="font-mono text-[0.9em] leading-relaxed whitespace-pre-wrap">{requestText}</pre>
               <div className="mt-3 flex flex-wrap gap-2">
-                <CopyButton text={requestText} label={tr(UI_LANG, "依頼文をコピー")} />
+                <CopyButton text={requestText} label={tr(UI_LANG, "依頼文をコピー")} onCopied={() => setTokenCopied(true)} />
                 <button
                   type="button"
                   disabled={issuing}
@@ -11093,6 +11195,7 @@ function JoinView({ nav }: { nav: Nav }) {
               <p className="mt-2 text-[0.9em] text-[var(--dim)]">
                 {tr(UI_LANG, "再発行すると古いトークンは失効します。依頼文には発行済みトークンが含まれているので、渡す相手以外に見せないでください。")}
               </p>
+            </div>
             </div>
           </div>
         )}
