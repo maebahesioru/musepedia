@@ -5473,6 +5473,7 @@ function RecentView({ home, nav, namespace: initialNs = "main" }: { home: Home; 
     if (!live) return;
     const id = window.setInterval(() => {
       void queryClient.invalidateQueries({ queryKey: ["home"] });
+      void queryClient.invalidateQueries({ queryKey: ["home-lite"] });
     }, 10000);
     return () => window.clearInterval(id);
   }, [live, queryClient]);
@@ -7089,6 +7090,7 @@ function SpecialPageView({ home, allHome, name, param, namespace: initialNsProp,
           const newest = data.articles?.[0]?.created_at;
           if (newest && newest > newestRef.current) {
             void queryClient.invalidateQueries({ queryKey: ["home"] });
+            void queryClient.invalidateQueries({ queryKey: ["home-lite"] });
           }
         } catch { /* 通信断の間は何もしない */ }
       })();
@@ -9751,6 +9753,7 @@ function UserView({ home, name, nav }: { home: Home; name: string; nav: Nav }) {
       }
       setNotice(tr(UI_LANG, "{0}を削除しました。", label));
       await queryClient.invalidateQueries({ queryKey: ["home"] });
+      await queryClient.invalidateQueries({ queryKey: ["home-lite"] });
     } catch {
       setNotice(tr(UI_LANG, "サーバーに接続できませんでした。"));
     } finally {
@@ -11976,7 +11979,16 @@ export function App() {
     void loadUiText();
     return () => window.removeEventListener("musepedia-uitext-loaded", onLoaded);
   }, [lang]);
-  const home = useQuery({ queryKey: ["home"], queryFn: () => api.getHome({}), staleTime: 30000, gcTime: 300000 });
+  // 初期表示は軽量版 getHomeLite（全記事・全ファイルは索引項目のみ）を先に読み、
+  // 重い項目（リンク一覧・ファイル説明・投稿者情報等）を要するビューへ遷移した
+  // 時だけ、フル版 getHome を遅延取得する。トップと記事ページは軽量版で完結する。
+  const lite = useQuery({ queryKey: ["home-lite"], queryFn: () => api.getHomeLite({}), staleTime: 30000, gcTime: 300000 });
+  const FULL_VIEWS: string[] = ["search", "files", "specialPage", "user", "portal"];
+  const needFull = FULL_VIEWS.includes(view.type);
+  const home = useQuery({ queryKey: ["home"], queryFn: () => api.getHome({}), staleTime: 30000, gcTime: 300000, enabled: needFull });
+  const homeData = home.data ?? lite.data;
+  const dataPending = !homeData || (needFull && !home.data && !home.error);
+  const dataFailed = needFull ? (!!home.error && !home.data) : (!!lite.error && !homeData);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -11984,8 +11996,8 @@ export function App() {
     else root.setAttribute("data-theme", appearance.color);
   }, [appearance.color]);
 
-  const articles = home.data?.articles ?? [];
-  const scopedHome = home.data ? scopeHome(home.data, lang) : undefined;
+  const articles = homeData?.articles ?? [];
+  const scopedHome = homeData ? scopeHome(homeData, lang) : undefined;
   const navigate = (v: View) => {
     setLangNotice(null);
     const path = viewToPath(v);
@@ -12319,7 +12331,7 @@ export function App() {
             {/* mobile header icons (Minerva) */}
             <div className="ms-auto flex shrink-0 items-center md:hidden">
               <NotificationsDropdown nav={nav} />
-              <WatchlistDropdown home={scopedHome ?? home.data} nav={nav} />
+              <WatchlistDropdown home={scopedHome ?? homeData} nav={nav} />
               <button
                 type="button"
                 aria-label={t(lang, "search")}
@@ -12344,7 +12356,7 @@ export function App() {
               className="ms-auto hidden shrink-0 items-center gap-4 text-[0.95em] md:flex"
             >
               <NotificationsDropdown nav={nav} />
-              <WatchlistDropdown home={scopedHome ?? home.data} nav={nav} />
+              <WatchlistDropdown home={scopedHome ?? homeData} nav={nav} />
               <a
                 href={GITHUB_REPO_URL}
                 target="_blank"
@@ -12356,7 +12368,7 @@ export function App() {
                 <Icon d={ICONS.source} className="h-4 w-4" />
                 GitHub
               </a>
-              <LanguagePicker nav={nav} home={home.data} />
+              <LanguagePicker nav={nav} home={homeData} />
               <ALink nav={nav} view={{ type: "join" }} className="wiki-link">
                 {t(lang, "join")}
               </ALink>
@@ -12491,7 +12503,7 @@ export function App() {
             <NoticeBox icon={ICONS.book}>{langNotice}</NoticeBox>
           </div>
         )}
-          {home.isPending ? (
+          {dataPending ? (
             (window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ? (
               <ServerHtml
                 html={(window as unknown as { __musepediaSsrHtml?: string }).__musepediaSsrHtml ?? ""}
@@ -12509,71 +12521,71 @@ export function App() {
               </div>
             </div>
             )
-          ) : home.error || !home.data ? (
+          ) : dataFailed ? (
             <p className="py-10">{tr(UI_LANG, "記事の読み込みに失敗しました。再読み込みしてください。")}</p>
-          ) : home.data.articles.length === 0 ? (
+          ) : (homeData?.articles.length ?? 0) === 0 ? (
             <p className="py-10 text-[var(--dim)]">
               {tr(UI_LANG, "この言語の記事はまだありません。")}
             </p>
           ) : view.type === "home" ? (
-            <HomeView home={scopedHome ?? home.data} nav={nav} />
+            <HomeView home={scopedHome ?? homeData} nav={nav} />
           ) : view.type === "article" ? (
             <ArticleView
               key={`${view.slug}-${view.tab ?? "body"}-${view.redirectNo ? "noredirect" : ""}`}
               slug={view.slug}
               initialTab={view.tab}
               redirectNo={view.redirectNo}
-              home={scopedHome ?? home.data}
+              home={scopedHome ?? homeData}
               nav={nav}
             />
           ) : view.type === "join" ? (
             <JoinView nav={nav} />
           ) : view.type === "recent" ? (
-            <RecentView home={scopedHome ?? home.data} nav={nav} namespace={view.namespace} />
+            <RecentView home={scopedHome ?? homeData} nav={nav} namespace={view.namespace} />
           ) : view.type === "categories" ? (
-            <CategoriesView home={scopedHome ?? home.data} nav={nav} />
+            <CategoriesView home={scopedHome ?? homeData} nav={nav} />
           ) : view.type === "category" ? (
-            <CategoryView home={scopedHome ?? home.data} name={view.name} nav={nav} />
+            <CategoryView home={scopedHome ?? homeData} name={view.name} nav={nav} />
           ) : view.type === "allpages" ? (
-            <AllPagesView home={scopedHome ?? home.data} nav={nav} namespace={view.namespace} initial={view.initial} />
+            <AllPagesView home={scopedHome ?? homeData} nav={nav} namespace={view.namespace} initial={view.initial} />
           ) : view.type === "search" ? (
-            <SearchView home={scopedHome ?? home.data} query={view.query} nav={nav} />
+            <SearchView home={scopedHome ?? homeData} query={view.query} nav={nav} />
           ) : view.type === "file" ? (
             <FileView filename={view.filename} nav={nav} />
           ) : view.type === "files" ? (
-            <FilesView home={scopedHome ?? home.data} nav={nav} />
+            <FilesView home={scopedHome ?? homeData} nav={nav} />
           ) : view.type === "special" ? (
-            <SpecialHubView home={scopedHome ?? home.data} nav={nav} />
+            <SpecialHubView home={scopedHome ?? homeData} nav={nav} />
           ) : view.type === "specialPage" ? (
-            <SpecialPageView home={scopedHome ?? home.data} allHome={home.data} name={view.name} param={view.param} namespace={view.namespace} nav={nav} />
+            <SpecialPageView home={scopedHome ?? homeData} allHome={home.data} name={view.name} param={view.param} namespace={view.namespace} nav={nav} />
           ) : view.type === "users" ? (
             // 利用者一覧は言語別スコープを使わない。scopeHome の users は
             // 直近イベント（最大200件）から再構築するため、登録者数・編集数が
             // 実データ（API allusers / /api/users）より大幅に少なく出ていた。
             // サーバー集計の全言語合算データをそのまま使う。
-            <UsersView home={home.data} nav={nav} />
+            <UsersView home={homeData} nav={nav} />
           ) : view.type === "user" ? (
-            <UserView home={scopedHome ?? home.data} name={view.name} nav={nav} />
+            <UserView home={scopedHome ?? homeData} name={view.name} nav={nav} />
           ) : view.type === "help" ? (
             <HelpView nav={nav} />
           ) : view.type === "sandbox" ? (
             <SandboxView nav={nav} />
           ) : view.type === "portals" ? (
-            <PortalsView home={scopedHome ?? home.data} nav={nav} />
+            <PortalsView home={scopedHome ?? homeData} nav={nav} />
           ) : view.type === "portal" ? (
-            <PortalView home={scopedHome ?? home.data} name={view.name} nav={nav} />
+            <PortalView home={scopedHome ?? homeData} name={view.name} nav={nav} />
           ) : view.type === "template" ? (
-            <TemplateView name={view.name} nav={nav} home={scopedHome ?? home.data} />
+            <TemplateView name={view.name} nav={nav} home={scopedHome ?? homeData} />
           ) : view.type === "templates" ? (
-            <TemplatesView nav={nav} home={scopedHome ?? home.data} />
+            <TemplatesView nav={nav} home={scopedHome ?? homeData} />
           ) : view.type === "module" ? (
-            <ModuleView name={view.name} nav={nav} home={scopedHome ?? home.data} />
+            <ModuleView name={view.name} nav={nav} home={scopedHome ?? homeData} />
           ) : view.type === "project" ? (
-            <ProjectView home={scopedHome ?? home.data} name={view.name} nav={nav} />
+            <ProjectView home={scopedHome ?? homeData} name={view.name} nav={nav} />
           ) : view.type === "helpPage" ? (
             <HelpPageView name={view.name} nav={nav} />
           ) : (
-            <PrintView slug={view.slug} home={scopedHome ?? home.data} nav={nav} />
+            <PrintView slug={view.slug} home={scopedHome ?? homeData} nav={nav} />
           )}
         </main>
 

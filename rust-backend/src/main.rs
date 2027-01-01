@@ -1067,6 +1067,10 @@ struct HomeEntry {
     home_json: Arc<String>,
     payload: Arc<String>,
     etag: String,
+    lite_value: Arc<Value>,
+    lite_json: Arc<String>,
+    lite_payload: Arc<String>,
+    lite_etag: String,
 }
 /// (世代, 記事ID, 版, 種別 0=SSR 1=API, 本文系ハッシュ, ファイル系ハッシュ)
 type FragmentKey = (u64, i64, i32, u8, u64, u64);
@@ -1241,8 +1245,12 @@ fn article_fragment(app: &Shared, snap: &Snapshot, art: &Art, body: &str,
     let category_html = category_html.to_string();
     fragment_cached(app, key, move || {
         let ctx = render_ctx_for(&derived, &art.language, &art.title, files);
+        // 出自行の件数ガード用に、本文の脚注を描画と同一経路で抽出する
+        let ref_listing = if art.body_hidden { Vec::new() }
+            else { provenance_ref_listing(&body, &art.language) };
         let footer = footer_from_derived(&derived, &art,
-            last_updated_text(&art.language, art.updated_at, &art.last_author, art.version));
+            last_updated_text(&art.language, art.updated_at, &art.last_author, art.version),
+            &ref_listing);
         render_article_fragment(&ctx, &art.summary, &body, &art.page_type,
             &cats, &footer, &category_html)
     })
@@ -1669,8 +1677,42 @@ fn category_tree(arts: &[Art]) -> Vec<Value> {
 /// 再利用し、組み立て＋シリアライズ（CPU仕事）はブロッキングプールで行う。
 /// ペイロード削減の検討結果: templates[].body は React の templateMapOf が
 /// 使うため維持。modules[].body と html（home_html.ja の複製）は現行
-/// クライアント未使用だが、getHome は公開API/MCP互換面でもあるため今回は
-/// 削らず、GET /api/home の ETag/304 で再転送自体を避ける方針とした。
+/// クライアント未使用だが、getHome は公開API/MCP互換面でもあるため
+/// getHome 自体は削らず、GET /api/home の ETag/304 で再転送自体を避ける。
+/// SPA の初期表示については別途 getHomeLite（GET /api/home-lite）を用意し、
+/// 全記事・全ファイルは「索引」項目だけに絞った軽量版を先に読ませる。
+/// 重い項目を要するビュー（検索・ファイル一覧・特別ページ等）へ遷移した
+/// 時点で、クライアントが getHome（フル）を遅延取得する（home_lite_projection）。
+/// getHomeLite 用の射影: SPA の初期表示と全ビュー共通の索引用途に要る
+/// 項目だけ残す。記事はタイトル解決・検索候補・カテゴリ判定・言語切替に
+/// 使う項目のみ（本文系メタ・リンク一覧・出典数等は落とす）。ファイルは
+/// 存在判定と言語スコープに使う filename / used_in_languages のみ。
+/// home_html・stats・users・templates・category_tree・recent_events は
+/// そのまま残すので、トップページは軽量版だけで完全に描画できる。
+fn home_lite_projection(value: &Value) -> Value {
+    const ARTICLE_KEEP: [&str; 13] = [
+        "id", "slug", "title", "sort_key", "language", "page_type",
+        "concept_key", "redirect_to", "summary", "category", "categories",
+        "featured", "short_code",
+    ];
+    let mut lite = value.clone();
+    if let Some(arts) = lite.get_mut("articles").and_then(|v| v.as_array_mut()) {
+        for a in arts.iter_mut() {
+            if let Some(obj) = a.as_object_mut() {
+                obj.retain(|k, _| ARTICLE_KEEP.contains(&k.as_str()));
+            }
+        }
+    }
+    if let Some(files) = lite.get_mut("files").and_then(|v| v.as_array_mut()) {
+        for f in files.iter_mut() {
+            if let Some(obj) = f.as_object_mut() {
+                obj.retain(|k, _| k == "filename" || k == "used_in_languages");
+            }
+        }
+    }
+    lite
+}
+
 async fn refresh_home(app: &Shared) -> R<Arc<HomeEntry>> {
     let _guard = app.home_lock.lock().await;
     let snap = load_snapshot(app).await?;
@@ -1739,10 +1781,16 @@ async fn refresh_home(app: &Shared) -> R<Arc<HomeEntry>> {
         let home_json = serde_json::to_string(&value).unwrap();
         let payload = format!("{{\"result\":{home_json},\"invalidate\":false}}");
         let etag = format!("W/\"mpd-home-{gen}-{}\"", &sha256_hex(&home_json)[..16]);
+        let lite_value = home_lite_projection(&value);
+        let lite_json = serde_json::to_string(&lite_value).unwrap();
+        let lite_payload = format!("{{\"result\":{lite_json},\"invalidate\":false}}");
+        let lite_etag = format!("W/\"mpd-home-lite-{gen}-{}\"", &sha256_hex(&lite_json)[..16]);
         HomeEntry {
             gen, built_at: Instant::now(), jst_date: jst_today(),
             value: Arc::new(value), home_json: Arc::new(home_json),
             payload: Arc::new(payload), etag,
+            lite_value: Arc::new(lite_value), lite_json: Arc::new(lite_json),
+            lite_payload: Arc::new(lite_payload), lite_etag,
         }
     }).await.map_err(|e| Err::new(500, format!("home build failed: {e}")))?;
     let entry = Arc::new(entry);
@@ -1767,6 +1815,9 @@ async fn act_get_home_cached(app: &Shared) -> R<(Arc<HomeEntry>, bool)> {
 }
 async fn act_get_home(app: &Shared) -> R<Value> {
     Ok((*act_get_home_cached(app).await?.0.value).clone())
+}
+async fn act_get_home_lite(app: &Shared) -> R<Value> {
+    Ok((*act_get_home_cached(app).await?.0.lite_value).clone())
 }
 /// If-None-Match が ETag に一致するか（弱い比較）。
 fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
@@ -1793,6 +1844,23 @@ async fn api_home(State(app): State<Shared>, headers: HeaderMap) -> R<Response> 
          (header::HeaderName::from_static("x-musepedia-cache"),
           if hit { "hit".to_string() } else { "miss".to_string() })],
         (*entry.home_json).clone()).into_response())
+}
+/// GET /api/home-lite: getHomeLite と同内容（SPA初期表示用の軽量版）。
+/// ETag/304 と Cache-Control は /api/home と同じ扱い。
+async fn api_home_lite(State(app): State<Shared>, headers: HeaderMap) -> R<Response> {
+    let (entry, hit) = act_get_home_cached(&app).await?;
+    let cache = "public, max-age=30, stale-while-revalidate=120";
+    if etag_matches(&headers, &entry.lite_etag) {
+        return Ok((StatusCode::NOT_MODIFIED,
+            [(header::ETAG, entry.lite_etag.clone()),
+             (header::CACHE_CONTROL, cache.to_string())]).into_response());
+    }
+    Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+         (header::ETAG, entry.lite_etag.clone()),
+         (header::CACHE_CONTROL, cache.to_string()),
+         (header::HeaderName::from_static("x-musepedia-cache"),
+          if hit { "hit".to_string() } else { "miss".to_string() })],
+        (*entry.lite_json).clone()).into_response())
 }
 /// Page Previews 用: 本文冒頭のプレーンテキスト抜粋。
 /// テンプレート（入れ子含む）・ファイル/カテゴリリンク・見出し・脚注を除き、
@@ -2764,7 +2832,7 @@ fn is_autoconfirmed(id: &Identity, edits: i64) -> bool {
         .map(|f| Utc::now() - f >= chrono::Duration::days(4)).unwrap_or(false)
 }
 
-const READ_ACTIONS: [&str; 22] = ["getHome", "getArticle", "listRevisions", "renderWikitext", "searchArticles", "listUsers",
+const READ_ACTIONS: [&str; 23] = ["getHome", "getHomeLite", "getArticle", "listRevisions", "renderWikitext", "searchArticles", "listUsers",
     "listLogs", "listRecentChanges", "listDiscussion", "getFile", "listModules", "getModule",
     "listGeoArticles", "getOnThisDay", "listDeletionRequests", "listForum", "getForumThread",
     "getUserPage", "invokeModule", "listConcepts", "getConcept", "listThanks"];
@@ -2810,6 +2878,7 @@ async fn run_action(app: &Shared, name: &str, args: &Value, id: &Option<Identity
     let wid = write_id.as_ref();
     let result = match name {
         "getHome" => act_get_home(app).await,
+        "getHomeLite" => act_get_home_lite(app).await,
         "getArticle" => act_get_article(app, args, id).await,
         "listRevisions" => act_list_revisions(app, args, id).await,
         "renderWikitext" => act_render_wikitext(app, args).await,
@@ -2989,6 +3058,14 @@ async fn actions_handler(
             (header::HeaderName::from_static("x-musepedia-cache"),
              if hit { "hit".to_string() } else { "miss".to_string() })],
             (*entry.payload).clone()).into_response());
+    }
+    if name == "getHomeLite" {
+        let (entry, hit) = act_get_home_cached(&app).await?;
+        return Ok(([(header::CONTENT_TYPE, "application/json; charset=utf-8".to_string()),
+            (header::ETAG, entry.lite_etag.clone()),
+            (header::HeaderName::from_static("x-musepedia-cache"),
+             if hit { "hit".to_string() } else { "miss".to_string() })],
+            (*entry.lite_payload).clone()).into_response());
     }
     let id = authenticate(&app, &headers).await;
     let args = body.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -6841,6 +6918,7 @@ async fn main() {
         .route("/api/muses", post(issue_muse))
         .route("/api/me", get(me))
         .route("/api/home", get(api_home))
+        .route("/api/home-lite", get(api_home_lite))
         .route("/api/stats", get(api_stats))
         .route("/api/preview/{slug}", get(api_preview))
         .route("/api/articles", get(list_articles_rest).post(
@@ -7472,7 +7550,7 @@ mod perf_tests {
         println!("old footer parts: {:.1} ms incoming={} members={}",
             ms(t), inc_old.len(), members_old.len());
         let t = Instant::now();
-        let footer = footer_from_derived(&derived, tokyo, "最終更新".into());
+        let footer = footer_from_derived(&derived, tokyo, "最終更新".into(), &[]);
         println!("new footer_from_derived: {:.2} ms incoming={} navboxes={}",
             ms(t), footer.incoming.len(), footer.navboxes.len());
         assert_eq!(footer.incoming.len(), inc_old.len());

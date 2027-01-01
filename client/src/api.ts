@@ -9,7 +9,11 @@
 import type { Actions } from "../../server/src/actions";
 import { createActionClient } from "@hatch/space-sdk/client";
 
-export const api = createActionClient<typeof Actions>({ endpoint: "/actions" });
+// getHomeLite は Rust バックエンド側のアクション（getHome の軽量版）。
+// 返却の型は getHome と同形（記事・ファイルは索引項目のみに射影される）。
+type ActionsWithHomeLite = typeof Actions & { getHomeLite: (typeof Actions)["getHome"] };
+
+export const api = createActionClient<ActionsWithHomeLite>({ endpoint: "/actions" });
 
 // Re-exported for convenience so client code can do
 //
